@@ -21,8 +21,21 @@
 .quality{position:absolute;right:20px;top:82px;display:flex;gap:8px;align-items:center;font-size:11px;color:var(--ink2)}.quality select{font-size:12px;min-height:36px}
 #renderer-status{top:auto;bottom:74px;font-size:11px;pointer-events:none;max-width:70%}
 .journey{grid-column:1/-1;border-top:1px solid var(--rule);padding:16px 24px}.journey>span{font-size:11px;color:var(--self)}.journey p{font-size:13px;margin-top:8px}
+.journey button,#activate-starter-plan{margin-top:12px}
+#route-preview,#route-risk{font-size:12px}
+.extinction-report button{margin:12px 8px 0 0}.previous-extinction{margin-top:12px;font-size:12px}
+.account-controls{display:flex;align-items:center;flex-wrap:wrap;gap:8px 14px;padding-bottom:16px}.account-controls p{font-size:12px}.account-controls p:empty{display:none}
+.hazards{grid-column:1/-1;border-top:1px solid var(--rule);padding:16px 24px}.hazards h2{font-size:14px;font-weight:500}.hazards p{font-size:13px;margin-top:6px}.hazards button{margin-top:10px;font-size:13px}#b1-countdown{font-family:ui-monospace,monospace}
+@media(max-width:800px){.hazards{padding:16px 12px}}
 @media(max-width:800px){.quality{right:8px;top:80px}.quality>span{display:none}.journey{padding:16px 12px}#renderer-status{max-width:90%;bottom:90px}.map-bottom p{max-width:70%}}
 
 .coordination-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}.coordination-actions button{font-size:12px;flex:1}
 
 .retry-graphics{position:absolute;left:24px;top:50%;font-size:12px}.observatory[data-presentation=unavailable] #renderer-status{top:36%;bottom:auto;max-width:75%}
+
+.survey{grid-column:1/-1;border-top:1px solid var(--rule);padding:16px 24px}
+.survey h2{font-size:16px;font-weight:500}.survey h3{margin:0 0 6px;color:var(--ink2);font-size:13px;font-weight:500}
+.survey p,.survey button{font-size:13px}.survey small{color:var(--ink2);font-variant-numeric:tabular-nums}
+.survey-sites{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;list-style:none;margin:12px 0 0;padding:0}
+.survey-sites li{border-left:2px solid var(--selfDim);padding-left:12px}.survey-sites p{margin:4px 0}
+@media(max-width:800px){.survey{padding:16px 12px}.survey-sites{grid-template-columns:1fr;gap:14px}}

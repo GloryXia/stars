@@ -3,6 +3,7 @@ import { KAPPA_T,seatViewSchema,type SeatCommandEnvelope } from '@stars/contract
 import { createCivilization,createSimulation,advanceToRealSeconds,acceptCommand,projectSeat,fixtureCommand,serializeSimulation,restoreSimulation,scheduleNodeReport,type SimulationState } from './index.js';
 import { createInstability,instabilityRates,nextInstability,syncInstability } from './instability.js';
 import { YEAR_MS } from './growth.js';
+import { legacySnapshot } from './legacy-test-snapshot.js';
 
 const telemetry=(state:SimulationState)=>projectSeat(state)['self.telemetry'];
 function command(state:SimulationState,id:number,action:SeatCommandEnvelope['action']):SeatCommandEnvelope {
@@ -53,7 +54,8 @@ describe('civilization instability lifecycle',()=>{
     advanceMs(state,due);
     expect(state.extinction).toEqual({extinct:true,cause:'ColdWar_SelfDestruct',t_extinct_sim_s:due/1000,posthumous_callbacks:[]});
     expect(telemetry(state)).toMatchObject({active_construction:null,build_queue:[],allocation_plan:{enabled:false},v_e_rate_per_sim_yr:0,pi_productivity:{total:0},tech_levels_5:{obs:0}});
-    expect(state.evolution.spent_points).toBe(1);
+    expect(state.evolution.spent_points).toBe(0);
+    expect(projectSeat(state)['self.network'].home_freight!.stock).toBeLessThan(60);
     expect(acceptCommand(state,build)).toEqual(result);
     const saved=serializeSimulation(state);
     for(const action of [{type:'allocate_evolution_point',dimension:'world_up'},{type:'dispatch_expedition',target_node_id:'B'},{type:'configure_allocation_plan',enabled:true,items:[]},{type:'set_node_coordination',node_id:'B',mode:'sync'}] satisfies SeatCommandEnvelope['action'][]){
@@ -73,7 +75,7 @@ describe('civilization instability lifecycle',()=>{
     const final=projectSeat(state),queued=state.events.length;
     expect(queued).toBeGreaterThan(0);
     advanceToRealSeconds(state,3000);
-    expect(state.expedition_arrived).toBe(true);
+    expect(state.expeditions[0]?.arrived).toBe(true);
     expect(state.events.length).toBe(0);
     expect(projectSeat(state)['self.network']).toEqual(final['self.network']);
     expect(projectSeat(state)['extinction.report']).toEqual(final['extinction.report']);
@@ -101,14 +103,16 @@ describe('civilization instability lifecycle',()=>{
     const state=createCivilization({seed:'secede',evolution:{n_worlds:2,tech_levels_5:{persist:1},growth:{seed:'secede',d_self:1.15}}});
     acceptCommand(state,fixtureCommand());
     state.instability!.fatal_remaining=1000;state.instability!.crisis_remaining=1000;
-    advanceToRealSeconds(state,6000);
+    advanceToRealSeconds(state,2640);
+    acceptCommand(state,command(state,3,{type:'set_node_coordination',node_id:'B',mode:'sync'}));
+    advanceToRealSeconds(state,6300);
     expect(state.extinction.extinct).toBe(false);
     expect(telemetry(state).instability.last_event?.kind).toBe('secession');
     expect(state.nodes.find(node=>node.node_id==='B')?.last_confirmed_status).toBe('seceded');
     expect(telemetry(state)).toMatchObject({n_eff_stars:1,active_sync_span_ly:0.05});
     expect(()=>acceptCommand(state,command(state,2,{type:'set_node_coordination',node_id:'B',mode:'sync'}))).toThrow('INVALID_NODE');
     scheduleNodeReport(state,{event_id:'late-confirm',status:'confirmed',t_source_sim_s:state.t_sim_ms/1000,t_arrive_sim_s:(state.t_sim_ms+4*YEAR_MS)/1000});
-    advanceToRealSeconds(state,6240);
+    advanceToRealSeconds(state,6540);
     expect(state.nodes.find(node=>node.node_id==='B')?.last_confirmed_status).toBe('seceded');
     expect(()=>restoreSimulation(serializeSimulation(state))).not.toThrow();
   });
@@ -135,7 +139,7 @@ describe('civilization instability lifecycle',()=>{
   });
   it('preserves old v6 SDI-only saves and fixed M1 references without enabling hazards',()=>{
     const state=createCivilization({instability:false});advanceToRealSeconds(state,317);
-    const legacy=JSON.parse(serializeSimulation(state));legacy.snapshot_version=6;
+    const legacy=JSON.parse(JSON.stringify(legacySnapshot(state,6)));
     delete legacy.instability;delete legacy.extinction;delete legacy.evolution.halted_sim_ms;
     const restored=restoreSimulation(legacy);
     expect(restored.instability).toBeNull();expect(createSimulation().instability).toBeNull();

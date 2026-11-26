@@ -16,7 +16,7 @@ export async function readJson(url:string,init?:RequestInit):Promise<unknown>{
 export const webTransport:ClientTransport={
   request:(path,request)=>readJson(path,{
     method:request.method,
-    headers:{Authorization:`Bearer ${request.token}`,...(request.body?{'Content-Type':'application/json'}:{})},
+    headers:{...(request.token === undefined ? {} : {Authorization:`Bearer ${request.token}`}),...(request.body?{'Content-Type':'application/json'}:{})},
     ...(request.body?{body:request.body}:{}),
   }),
 };

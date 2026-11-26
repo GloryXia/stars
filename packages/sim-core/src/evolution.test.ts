@@ -4,6 +4,7 @@ import {
   acceptCommand, advanceToRealSeconds, createSimulation, fixtureCommand,
   projectSeat, restoreSimulation, serializeSimulation, type SimulationState,
 } from './index.js';
+import { legacySnapshot } from './legacy-test-snapshot.js';
 
 const telemetry=(state:SimulationState)=>projectSeat(state)['self.telemetry'];
 function allocation(state:SimulationState,dimension:EvolutionDimension,id:number,removeAt?:number):SeatCommandEnvelope {
@@ -33,7 +34,7 @@ describe('evolution ledger and FIFO construction',()=>{
     const before=serializeSimulation(state);
     expect(acceptCommand(state,command)).toEqual(result);
     expect(serializeSimulation(state)).toBe(before);
-    const finish=state.evolution.active_construction!.finishes_sim_ms;
+    const finish=state.evolution.active_construction!.finishes_sim_ms!;
     advanceToRealSeconds(state,finish/(KAPPA_T*1000)+0.001);
     expect(telemetry(state).tech_levels_5.persist).toBe(1);
     expect(state.evolution.spent_points).toBe(1);
@@ -149,7 +150,7 @@ describe('evolution ledger and FIFO construction',()=>{
     const original=createSimulation();
     acceptCommand(original,fixtureCommand());
     advanceToRealSeconds(original,2400);
-    const {evolution:_,...old}=JSON.parse(serializeSimulation(original));
+    const {evolution:_,...old}=legacySnapshot(original,2);
     const restored=restoreSimulation({...old,snapshot_version:2});
     expect(restored.events).toEqual(original.events);
     expect(restored.receipts).toEqual(original.receipts);

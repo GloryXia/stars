@@ -1,6 +1,7 @@
 import { describe,expect,it } from 'vitest';
 import type { AllocationPlanConfig } from '@stars/contracts';
 import { acceptCommand,advanceToRealSeconds,createSimulation,fixtureCommand,projectSeat,restoreSimulation,serializeSimulation,type SimulationState } from './index.js';
+import { legacySnapshot } from './legacy-test-snapshot.js';
 
 const view=(state:SimulationState)=>projectSeat(state)['self.telemetry'];
 function configure(state:SimulationState,config:AllocationPlanConfig,id=10) {
@@ -117,8 +118,7 @@ describe('long term allocation plan',()=>{
     const state=createSimulation({evolution:{initial_points:2}});
     acceptCommand(state,manual(state,'obs',1));
     advanceToRealSeconds(state,30);
-    const old=JSON.parse(serializeSimulation(state));
-    old.snapshot_version=3;
+    const old=JSON.parse(JSON.stringify(legacySnapshot(state,3)));
     delete old.evolution.allocation_plan;
     delete old.evolution.plan_target_level;
     const restored=restoreSimulation(old);

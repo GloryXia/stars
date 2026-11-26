@@ -1,0 +1,115 @@
+{
+  "sites": [
+    {
+      "id": "ice_ocean",
+      "name": {
+        "zh-CN": "冰下海洋",
+        "en": "Subsurface ocean"
+      },
+      "outcomes": [
+        {
+          "id": "single_cells",
+          "name": {
+            "zh-CN": "单细胞生命",
+            "en": "Single-celled life"
+          },
+          "description": {
+            "zh-CN": "冰隙喷流的影像里，一个半透明的细胞一分为二。两个子细胞随冰下水流缓缓分开。",
+            "en": "In the plume footage, a translucent cell divides. Its two daughters drift apart under the ice."
+          },
+          "home": 4500000,
+          "away": 4500000,
+          "ancient_ruin": false
+        },
+        {
+          "id": "brine_vents",
+          "name": {
+            "zh-CN": "盐水热泉",
+            "en": "Brine vents"
+          },
+          "description": {
+            "zh-CN": "冰壳底部的裂隙拖出暗色条带。光谱显示，那是富含矿物质的温热盐水。",
+            "en": "Dark streaks spread from a fissure beneath the ice. The spectra trace them to warm, mineral-rich brine."
+          },
+          "home": 5500000,
+          "away": 5500000,
+          "ancient_ruin": false
+        }
+      ]
+    },
+    {
+      "id": "dry_basin",
+      "name": {
+        "zh-CN": "干涸湖盆",
+        "en": "Dry lakebed"
+      },
+      "outcomes": [
+        {
+          "id": "microbial_fossils",
+          "name": {
+            "zh-CN": "微生物席化石",
+            "en": "Fossil microbial mats"
+          },
+          "description": {
+            "zh-CN": "古湖岸的岩层剖面里，一层层褶皱记录着微生物群落在岸边生长、被掩埋、再度生长的痕迹。",
+            "en": "A cross-section of the old shoreline shows wrinkled layers built by successive generations of microbial mats."
+          },
+          "home": 2500000,
+          "away": 2500000,
+          "ancient_ruin": false
+        },
+        {
+          "id": "salt_layers",
+          "name": {
+            "zh-CN": "盐层里的湖岸线",
+            "en": "A lake written in salt"
+          },
+          "description": {
+            "zh-CN": "浅色盐带在盆底一圈圈收拢。每一圈都留下了湖水退去前最后一条岸线。",
+            "en": "Pale salt bands mark a succession of shorelines. Each retreat left a smaller lake inside the last."
+          },
+          "home": 7500000,
+          "away": 7500000,
+          "ancient_ruin": false
+        }
+      ]
+    },
+    {
+      "id": "debris_belt",
+      "name": {
+        "zh-CN": "轨道碎片带",
+        "en": "Orbital debris belt"
+      },
+      "outcomes": [
+        {
+          "id": "ancient_array",
+          "name": {
+            "zh-CN": "远古文明的轨道阵列遗迹",
+            "en": "Ruins of an orbital array"
+          },
+          "description": {
+            "zh-CN": "几块残片恰好能拼成一段圆弧。密布撞击坑的表面下，一排排安装槽仍以相同的间距对齐。",
+            "en": "Several fragments fit along one arc. Identical mounting sockets survive under an ancient layer of impact scars."
+          },
+          "home": 1,
+          "away": 200,
+          "ancient_ruin": true
+        },
+        {
+          "id": "impact_fragments",
+          "name": {
+            "zh-CN": "破碎卫星的残片",
+            "en": "Fragments of a shattered moon"
+          },
+          "description": {
+            "zh-CN": "散落各处的岩块有着相同的矿物光谱。沿轨道向过去回推，它们交会在同一次碰撞。",
+            "en": "The fragments share a mineral signature. Their orbits trace back to a single collision."
+          },
+          "home": 9999999,
+          "away": 9999800,
+          "ancient_ruin": false
+        }
+      ]
+    }
+  ]
+}

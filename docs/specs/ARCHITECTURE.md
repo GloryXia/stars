@@ -1,9 +1,9 @@
 # 《光锥之外》技术架构
 
-> 2026-11-17 客户端路线调整：先完成基础玩法与共享 `client-core`，再接入 Cocos Creator 发布 Web 与 iOS/Android 原生包；所有受支持平台保留基础 3D，Web 与 App 均按设备能力增减特效和渲染精度，规则和进度一致。当前尚无 Cocos 工程，现有 Three.js/DOM Web 为过渡实现。下文 Capacitor 与客户端技术栈描述保留为原阶段设计，后续实施以 [客户端分层](../implementation/CLIENT-FOUNDATION.md) 为准；服务端权威、协议与因果隔离约束不变。
-
 
 设计基线为 **GDD v0.17.0**。本文定义 M1–M4 的模块边界、**银河系尺度（100,000 ly）万级同服架构**、**海外 Web-First + Google 登录交付链路**、数据流与验收条件。规则与数值查 GDD，席位投影、幂等指令与预留 Agent 扩展总线查配套席位契约；技术选型、内部数据结构与待定口径默认方案属于实施提案。[GDD §9](../../DESIGN.md#implementation-and-acceptance) · [席位契约规格](SEAT-CONTRACT.md)
+
+**当前交付（2026-11-19）**　桌面与移动端均使用 Vue 3 / Three.js Web 客户端、Google OIDC 和 HTTP 席位接口，每个账号运行独立四星场景。下文的共享银河、分片与 WSS 描述目标架构。移动原生交付待 Web 稳定后评估，Capacitor 仅有方案占位。[实施基线](../implementation/FOUNDATION.md)
 
 ---
 
@@ -27,11 +27,11 @@ flowchart LR
 
 | 层 | 推荐技术栈 | 交付与部署方式 |
 | --- | --- | --- |
-| **Web 游戏客户端（主交付）** | TypeScript、Three.js（WebGL2 / InstancedMesh + Camera-Relative Floating Origin）、原生响应式 HTML/CSS 暗室 HUD、Vite | 单套现代 Web 工程直出 PC 桌面浏览器与移动 Safari / Chrome，零应用商店包体审批周期，随海外 CDN 瞬时灰度更新。 |
+| **Web 游戏客户端（主交付）** | TypeScript、Three.js（WebGL2 / InstancedMesh + Camera-Relative Floating Origin）、Vue 3 响应式 HUD、Vite | 单套现代 Web 工程直出 PC 桌面浏览器与移动 Safari / Chrome，零应用商店包体审批周期，随海外 CDN 瞬时灰度更新。 |
 | **移动端辅端（iOS / Android）** | Capacitor（复用 Web 工程构建产物 + 系统 Haptics / 安全区 / App-Switch PKCE 插件） | 辅端交付渠道；iOS 端在提供 Google 登录的同时按 App Store Guideline 4.8 预留 `Sign in with Apple` OIDC 对等槽位，与 Web 端账号体系互通。 |
 | **海外边缘与鉴权** | Overseas Cloud + Global CDN + Anycast WSS + Google OAuth 2.0 / OIDC | 脱离微信小程序／小游戏与内地 ICP／白名单体系；采用海外域名、TLS 1.3、`httpOnly` 会话 Cookie + WSS 短期票据，无微信运行时依赖。 |
 | **万级单图仿真集群** | TypeScript / Node.js Worker Threads 或 Rust / Go 高吞吐分片算核（M1–M2 先用 TS `sim-core` 统一参考语义） | 按三维星图八叉树将万级席位切分至多台扇区计算节点；相邻分片借助物理最大作用视界与 $c$ 有限光速建立**因果前瞻幽灵带（$\Delta t_{\text{lookahead}}=L_{\text{ghost}}/c$）**，保证分片结算与全图单线程参考结果逐比特一致。 |
-| **星表与稀疏增量存储** | 2,700 扇区宏观编号注册表（`SEC-Rxx-Axx-Zx`）+ 确定性子细胞星表生成器 + PostgreSQL（稀疏增量与快照） + Redis（扇区路由与热缓存） | **不将 $\sim 1.5\times 10^{11}$ 颗恒星落库或常驻内存**：仅常驻 `25×36×3 = 2,700` 个宏观星域编号的物理摘要（恒星密度 $\rho_*$、星域不稳定性指数 $\mathcal{I}_{\text{sec}}$、原生诞生权重 $W_{\text{birth}}$、前身星比例与金属丰度梯度），局部恒星坐标与光谱仅按 `(galaxy_seed, sector_id, subcell_id)` 按需推导即弃；数据库与 WAL 仅持久化文明态、被占/修改/毁伤节点与既建信标设施（Sparse Delta Overlay）、在途波前与事件提交水位。 |
+| **星表与稀疏增量存储** | 9,999 扇区宏观编号注册表（`SEC-Rxx-Axxx-Zx`）+ 确定性子细胞星表生成器 + PostgreSQL（稀疏增量与快照） + Redis（扇区路由与热缓存） | **不将 $\sim 1.5\times 10^{11}$ 颗恒星落库或常驻内存**：仅常驻 `3,333 × 3 = 9,999` 个等体积宏观星域的物理摘要（恒星密度 $\rho_*$、星域不稳定性指数 $\mathcal{I}_{\text{sec}}$、原生诞生权重 $W_{\text{birth}}$、前身星比例与金属丰度梯度），局部恒星坐标与光谱仅按 `(galaxy_seed, sector_id, subcell_id)` 按需推导即弃；数据库与 WAL 仅持久化文明态、被占/修改/毁伤节点与既建信标设施（Sparse Delta Overlay）、在途波前与事件提交水位。 |
 | **离线队列、加点托管、L1 哨兵与预留 Agent 接口** | 服务端 5 槽 `build_queue` + 20 步 `allocation_plan` 托管 + 3 槽确定性白名单 L1 哨兵自动机（M1–M4）；M4+ 可插拔 `external_agent` 网关 | **M1–M4 移除所有大模型运行时与 MCP Server**；以统一 `ActorPrincipal` 与 `SeatCommandEnvelope` 保留离线加点托管、哨兵规则防御与未来扩展面。[席位契约 §4](SEAT-CONTRACT.md#4-l1-离线确定性护航与-m4-外部-agent-扩展边界) |
 
 | 代码目录 | 职责 |
@@ -42,7 +42,7 @@ flowchart LR
 | `packages/i18n` | 双语本地化词典与格式化规则（首期支持 `en` 与 `zh-CN`，隔离机器契约字段与展示文案）。 |
 | `apps/sim-cli`、`scenarios/m1` | 固定种子 CLI、M1 夹具复跑、单机万级空间分片差分校验、§9.2 大过滤器五策略蒙特卡洛回归对照。 |
 | `apps/game-server` | 海外 OIDC 鉴权、Anycast WSS 网关、因果扇区分片调度器、稀疏持久化、内置生态 AI、全速离线队列与 L1 护航。 |
-| `apps/web-client`、`apps/capacitor-shell` | Web-first 游戏主端（Three.js + Responsive HUD）与 iOS/Android Capacitor 原生薄壳打包工程。 |
+| `apps/web-client`、`apps/capacitor-shell` | Web 游戏主端（Vue 3 + Three.js）；Capacitor 目录记录早期壳端方案。 |
 | `website/` | 独立静态官网、游玩说明页（`/guide/`）及登录/注册/进入游戏/下载应用预留静态路由。 |
 
 ---
@@ -51,13 +51,15 @@ flowchart LR
 
 | 状态域 | 内容、存储位置及更新条件 |
 | --- | --- |
-| **宏观星域注册表与按需背景星表** | 先由 `(galaxy_seed, sector_id)` 维护 `2,700` 个编号星域（`SEC-R00..R24-A00..A35-ZS/ZM/ZN`）的连续物理底图参数（$\rho_*$、$\mathcal I_{\text{sec}}$ 不稳定性、$W_{\text{birth}}$ 诞生权重、金属丰度与前身星占比）；局域恒星坐标、光谱型、系统年龄与光度权重 $\omega_i$ 再按子细胞哈希无状态按需计算，只读公开。 |
+| **宏观星域注册表与按需背景星表** | 先由 `(galaxy_seed, sector_id)` 维护 `9,999` 个编号星域（`SEC-Rxx-Axxx-Zx`，每环的方位扇区数随半径增加）的连续物理底图参数（$\rho_*$、$\mathcal I_{\text{sec}}$ 不稳定性、$W_{\text{birth}}$ 诞生权重、金属丰度与前身星占比）；局域恒星坐标、光谱型、系统年龄与光度权重 $\omega_i$ 再按子细胞哈希无状态按需计算，只读公开。 |
 | **长期运行稀疏世界状态** | **仅存储偏离基准底图的稀疏增量**（Sparse Delta Overlay）：被占据/纳入/毁伤的恒星节点、行星据点数 $N_{\text{worlds}}$、文明包络轨迹段、既建物理引力波信标（`信标 Lv.4`）、灭绝废墟/死域与在途信号/武器；由物理仲裁与分片计算核持有。 |
 | **节点当地状态** | 已部署设备、当地产能/冗余台账、当地已知链路与有效期、已抵达指令、L1 哨兵预授权规则（含 `b1_warning -> deflect_b1`、`vent_sink` 等）及当地观测采样。仅按该恒星系节点自身因果事件序更新。 |
 | **指挥核知识状态** | 已确认受控节点与已确认能力摘要（`k_value`、`k_max_confirmed`、`r_persist`）、`links` 有向链路报告、`pending_frontier_requests`、多历元观测/星历证据、可见 SDI 分项、连续演化点流 `evo_points_avail` / $\Pi(t)$、预设建造队列 `build_queue` 与长线加点托管计划 `allocation_plan`。仅在指挥核当地事件与送达报告后更新，禁止远端物理损毁超光速同步 `k_value` 或资源可用状态。 |
 | **席位视图投影** | 由指挥核知识裁剪生成的授权视图（应用世代局部 $SO(3)$ 旋转、隔离目标 ID 与字段白名单）。Web HUD、Capacitor 壳端、内置 AI 及未来外部 Agent 消费同一视图版本。[席位契约 §2](SEAT-CONTRACT.md#2-同口径席位视图投影read-projections) |
 
 ### 2.1 唯一时间倍率、全速离线队列与排程
+
+无 Tier 目标规则沿用事件时钟。当地账本记录可用库存、预留流量和已完成工作量；供给、设备或许可发生变化时，先结清旧速率下的进度，再重排完工事件。世界真值与指挥核已知报告独立存储。快照与席位契约随世代固定规则版本，旧回放沿用原输入。本文 M1 表中的 Tier 信号源是旧标定样例。[六项能力与工程结算](CIVILIZATION-CAPABILITIES.md) 新世代在分配能力点时扣款，工程开工时结算材料。下文按科技升级扣点的排程仅适用于旧规则。
 
 - **物理模拟钟（`*_sim_s`）**负责波前传播、恒星自行、相对论载具轨迹、SDI 脉冲/应变衰减（$\tau_{\text{pulse}}=40\ \mathrm{sim\ yr},\,\tau_{\text{lag}}=15\ \mathrm{sim\ yr}$）、人类拟合生产力随机叠加步进（三模态周期 / OU 漂移 / Poisson 跃迁）与热力学积分。内部几何使用 IEEE-754 双精度光年坐标（在 $50{,}000\ \mathrm{ly}$ 处精度优于 $10^{-11}\ \mathrm{ly}$）。
 - **现实操作钟（`*_real_s`）**与物理模拟钟通过**全服唯一锁定倍速 $\kappa_t = 525{,}960$（`1 real min = 1.00 sim yr`，$1\ \mathrm{ly}$ 光行时间 $\equiv 1\ \mathrm{real\ min} = 60\ \mathrm{real\ s}$）**严格换算：科技、`world_up` 施工、冷却与热沉窗口等**权威工期锚定 `sim_yr`**，`*_real_s` 只提供人机节奏换算读数；凝视驻留（$\tau_0=2.5\ \mathrm{real\ s}$）与 Lv.4 焦点轨重构（`45 real s = 0.75 sim yr`）为即时仪器阻尼反馈。[GDD §3.4](../../DESIGN.md#space-and-geometry) · [GDD §5.2](../../DESIGN.md#traits-and-tech)
@@ -84,7 +86,7 @@ flowchart LR
 
 ### 3.1 Web 优先、移动壳端共享工程
 
-放弃微信小程序与小游戏生态、`wx.*` API 与重型传统引擎包袱；采用 **`apps/web-client`（TypeScript + Three.js WebGL2 + 响应式 HTML/CSS HUD + Vite）作为第一主端**，移动端发布通过 **`apps/capacitor-shell`（Capacitor 包装同一套 Web 构建产物）作为辅端**。两套交付共享 `packages/sim-core`、`packages/contracts`、`packages/ui-tokens` 及完整触控/键鼠交互逻辑：
+放弃微信小程序与小游戏生态、`wx.*` API 与重型传统引擎包袱；采用 **`apps/web-client`（TypeScript + Three.js WebGL2 + Vue 3 响应式 HUD + Vite）作为第一主端**，移动端发布通过 **`apps/capacitor-shell`（Capacitor 包装同一套 Web 构建产物）作为辅端**。两套交付共享 `packages/sim-core`、`packages/contracts`、`packages/ui-tokens` 及完整触控/键鼠交互逻辑：
 
 | 发布目标 | 优先级与阶段 | 交付形态与主要验收 |
 | --- | --- | --- |

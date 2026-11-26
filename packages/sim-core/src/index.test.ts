@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { timelineSchema } from '@stars/contracts';
 import {
-  createSimulation, acceptCommand, advanceToRealSeconds, projectSeat,
+  createSimulation, createCivilization, acceptCommand, advanceToRealSeconds, projectSeat,
   serializeSimulation, restoreSimulation, fixtureCommand, scheduleNodeReport,
-  buildM1Timeline, realToSimSeconds, lightTravelRealSeconds, KAPPA_T,
+  buildM1Timeline, realToSimSeconds, lightTravelRealSeconds, KAPPA_T, SIM_SECONDS_PER_YEAR,
 } from './index.js';
+import { legacySnapshot } from './legacy-test-snapshot.js';
 const telemetry = (state:ReturnType<typeof createSimulation>) => projectSeat(state)['self.telemetry'];
 function started(branch:'success'|'no-ack'|'unavailable' = 'success') {
   const state = createSimulation({branch});
@@ -25,7 +26,7 @@ describe('single-clock causal reference',()=>{
   it('separates local joining from the 4-year return receipt',()=>{
     const state = started();
     advanceToRealSeconds(state,2400);
-    expect(state.b_joined).toBe(true);
+    expect(state.expeditions[0]?.joined).toBe(true);
     expect(telemetry(state).controlled_node_count).toBe(1);
     advanceToRealSeconds(state,2639);
     expect(telemetry(state).controlled_node_count).toBe(1);
@@ -59,13 +60,19 @@ describe('single-clock causal reference',()=>{
     for (const t of [2639,2640,2760,3000]) expect(advanceToRealSeconds(restored,t)).toEqual(advanceToRealSeconds(original,t));
     expect(restoreSimulation(serializeSimulation(restored))).toEqual(original);
   });
+  it('migrates an in-flight v7 expedition without changing its confirmation clock',()=>{
+    const original=started();
+    advanceToRealSeconds(original,100);
+    const restored=restoreSimulation(legacySnapshot(original,7));
+    for(const time of [2400,2639.99,2640]) expect(advanceToRealSeconds(restored,time)).toEqual(advanceToRealSeconds(original,time));
+  });
   it('waits for late authorization even when the frontier is already present',()=>{
     const state = createSimulation({authorization_delay_real_s:2400});
     acceptCommand(state,fixtureCommand());
     advanceToRealSeconds(state,2400);
-    expect(state.b_joined).toBe(false);
+    expect(state.expeditions[0]?.joined).toBe(false);
     advanceToRealSeconds(state,2640);
-    expect(state.b_joined).toBe(true);
+    expect(state.expeditions[0]?.joined).toBe(true);
     expect(telemetry(state).controlled_node_count).toBe(1);
     advanceToRealSeconds(state,2760);
     expect(projectSeat(state)['self.network'].pending_frontier_requests[0]?.status).toBe('timeout');
@@ -110,7 +117,7 @@ describe('single-clock causal reference',()=>{
     advanceToRealSeconds(state,100);
     acceptCommand(state,fixtureCommand());
     advanceToRealSeconds(state,2500);
-    expect(state.b_joined).toBe(true);
+    expect(state.expeditions[0]?.joined).toBe(true);
     advanceToRealSeconds(state,2739);
     expect(telemetry(state).controlled_node_count).toBe(1);
     advanceToRealSeconds(state,2740);
@@ -136,7 +143,7 @@ describe('command arbitration',()=>{
     expect(()=>acceptCommand(state,{...command,civ_gen:2})).toThrow('SEAT_CONTEXT_MISMATCH');
     expect(()=>acceptCommand(state,{...command,base_view_version:5})).toThrow('STALE_VIEW_VERSION');
     expect(()=>acceptCommand(state,{...command,principal:{...command.principal,granted_scopes:['READ_SEAT_VIEW']}})).toThrow('MISSING_SCOPE');
-    expect(state.command_started).toBe(false);
+    expect(state.expeditions).toHaveLength(0);
     acceptCommand(state,command);
     expect(()=>acceptCommand(state,{...command,command_id:'019a8700-0000-7000-8000-000000000002',base_view_version:1})).toThrow('The M1 fixture accepts one expedition');
   });
@@ -152,7 +159,7 @@ describe('node coordination',()=>{
     const detach = coordination(state,'detach_outer_node','2');
     const result = acceptCommand(state,detach);
     expect(acceptCommand(state,detach)).toEqual(result);
-    expect(state.b_joined).toBe(true);
+    expect(state.expeditions[0]?.joined).toBe(true);
     expect(telemetry(state)).toMatchObject({controlled_node_count:1,detached_autonomous_node_count:1,active_sync_span_ly:0.01,r_persist:1});
     acceptCommand(state,coordination(state,'sync','3'));
     advanceToRealSeconds(state,3119);
@@ -208,5 +215,78 @@ describe('node coordination',()=>{
     expect(telemetry(state).controlled_node_count).toBe(1);
     expect(projectSeat(state)['self.network'].nodes[1]?.last_confirmed_status).toBe('destroyed');
     expect(()=>acceptCommand(state,coordination(state,'sync','4'))).toThrow('INVALID_NODE');
+  });
+});
+
+describe('station access agreements',()=>{
+  function frontier(branch:'success'|'no-ack'|'unavailable' = 'success') {
+    const state = createCivilization({seed:'flight-0',humanReference:true,instability:false,branch,evolution:{n_worlds:2,tech_levels_5:{persist:1}}});
+    acceptCommand(state,fixtureCommand(state.context));
+    return state;
+  }
+  function command(state:ReturnType<typeof createCivilization>,id:number,action:ReturnType<typeof fixtureCommand>['action']) {
+    return {...fixtureCommand(state.context),command_id:`019a8700-0000-7000-8000-${id.toString().padStart(12,'0')}`,base_view_version:state.view_version,action};
+  }
+  it('records a new settlement as autonomous on receipt without granting survey or dispatch rights',()=>{
+    const state = frontier();
+    advanceToRealSeconds(state,2640);
+    const view = projectSeat(state);
+    expect(view['self.telemetry']).toMatchObject({controlled_node_count:1,detached_autonomous_node_count:1,known_reachable_node_count:1});
+    expect(view['self.network'].nodes[1]).toMatchObject({node_id:'B',last_confirmed_status:'detached_autonomous'});
+    expect(view['self.exploration']?.systems).toEqual(['A']);
+    expect(view['self.network'].station_access).toEqual({});
+  });
+  it('validates station access parameters, caps offered freight to local stock, and times out silent stations',()=>{
+    expect(()=>acceptCommand(createSimulation(),command(createSimulation() as ReturnType<typeof createCivilization>,2,
+      {type:'request_station_access',node_id:'B',dispatch_t:10,share_survey:true,term_years:10}))).toThrow('STATION_ACCESS_UNAVAILABLE');
+    const success = frontier('success'), silent = frontier('no-ack');
+    advanceToRealSeconds(success,2640);
+    scheduleNodeReport(silent,{event_id:'B:join:1',node_id:'B',t_source_sim_s:40*SIM_SECONDS_PER_YEAR,t_arrive_sim_s:44*SIM_SECONDS_PER_YEAR,status:'confirmed'});
+    advanceToRealSeconds(silent,2640);
+    expect(()=>acceptCommand(success,command(success,2,{type:'request_station_access',node_id:'B',dispatch_t:0,share_survey:false,term_years:10}))).toThrow('EMPTY_ACCESS_REQUEST');
+    expect(()=>acceptCommand(success,command(success,2,{type:'request_station_access',node_id:'A',dispatch_t:10,share_survey:false,term_years:10}))).toThrow('INVALID_NODE');
+    expect(()=>acceptCommand(success,command(success,2,{type:'request_station_access',node_id:'C',dispatch_t:10,share_survey:false,term_years:10}))).toThrow('INVALID_NODE');
+
+    // At year 44 B has 0 t; when the request arrives at year 48 B has 8 t.
+    const req = {type:'request_station_access' as const,node_id:'B',dispatch_t:50,share_survey:true,term_years:10};
+    acceptCommand(success,command(success,3,req));
+    acceptCommand(silent,command(silent,3,req));
+    expect(()=>acceptCommand(success,command(success,4,req))).toThrow('ACCESS_REQUEST_PENDING');
+    for (const real of [2641,2880,3119.999]) {
+      expect(advanceToRealSeconds(success,real)).toEqual(advanceToRealSeconds(silent,real));
+    }
+    const savedMidFlight = restoreSimulation(serializeSimulation(success));
+    const granted = advanceToRealSeconds(savedMidFlight,3120);
+    expect(advanceToRealSeconds(success,3120)).toEqual(granted);
+    expect(granted['self.exploration']?.systems).toEqual(['A','B']);
+    expect(granted['self.network'].station_access?.B).toEqual({
+      survey_received:true, last_reply_sim_s:52*SIM_SECONDS_PER_YEAR,
+      dispatch:{remaining_t:8, valid_until_sim_s:58*SIM_SECONDS_PER_YEAR},
+    });
+
+    advanceToRealSeconds(silent,3239.999);
+    expect(projectSeat(silent)['self.network'].station_access?.B?.pending).toBeDefined();
+    advanceToRealSeconds(silent,3240);
+    expect(projectSeat(silent)['self.network'].station_access?.B).toEqual({timed_out:true});
+  });
+  it('expires dispatch allowances, revokes grants on destruction, and rejects corrupt station_access snapshots',()=>{
+    const state = frontier();
+    advanceToRealSeconds(state,70*60); // B has accumulated 52 t since year 44.
+    acceptCommand(state,command(state,2,{type:'request_station_access',node_id:'B',dispatch_t:40,share_survey:false,term_years:10}));
+    advanceToRealSeconds(state,78*60); // Approved at 74 yr, valid until 84 yr.
+    expect(projectSeat(state)['self.network'].station_access?.B?.dispatch).toEqual({remaining_t:40,valid_until_sim_s:84*SIM_SECONDS_PER_YEAR});
+    // At year 80, a 4-year command to B arrives at 84 yr (at expiry), so A must serve D instead of B and renewal is open.
+    advanceToRealSeconds(state,80*60);
+    acceptCommand(state,command(state,3,{type:'request_station_access',node_id:'B',dispatch_t:45,share_survey:true,term_years:20}));
+    advanceToRealSeconds(state,88*60);
+    expect(projectSeat(state)['self.network'].station_access?.B?.dispatch).toEqual({remaining_t:45,valid_until_sim_s:104*SIM_SECONDS_PER_YEAR});
+
+    scheduleNodeReport(state,{event_id:'B:destroyed',node_id:'B',t_source_sim_s:88*SIM_SECONDS_PER_YEAR,t_arrive_sim_s:92*SIM_SECONDS_PER_YEAR,status:'destroyed'});
+    advanceToRealSeconds(state,92*60);
+    expect(projectSeat(state)['self.network'].station_access?.B).toEqual({survey_received:true,last_reply_sim_s:88*SIM_SECONDS_PER_YEAR});
+
+    const raw = JSON.parse(serializeSimulation(frontier()));
+    expect(()=>restoreSimulation({...raw,station_access:{A:{survey_received:true,last_reply_sim_s:0}}})).toThrow('INVALID_STATION_ACCESS');
+    expect(()=>restoreSimulation({...raw,station_access:{B:{survey_received:true,last_reply_sim_s:0}}})).toThrow('INVALID_STATION_ACCESS');
   });
 });

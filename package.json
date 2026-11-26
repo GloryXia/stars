@@ -17,6 +17,7 @@
     "db:seed": "pnpm --filter @stars/database seed",
     "sim:m1": "pnpm --filter @stars/sim-cli start",
     "sim:growth": "pnpm --filter @stars/sim-cli exec node --import tsx src/growth.ts",
+    "sim:capabilities": "vitest run apps/sim-cli/src/capability-trial.test.ts packages/sim-core/src/b1a.test.ts --reporter=verbose",
     "fixtures": "pnpm sim:m1 && node scripts/export-web-fixtures.mjs",
     "dev:web": "pnpm fixtures && pnpm --filter @stars/web-client dev"
   },

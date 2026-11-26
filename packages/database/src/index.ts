@@ -8,6 +8,8 @@ export interface SeatContext {
   civ_gen: number;
 }
 
+export type SeatSelection = Omit<SeatContext, 'civ_gen'> & { civ_gen?: number };
+
 export interface StoredGeneration extends SeatContext {
   account_id: string;
   current_civ_gen: number;
@@ -44,21 +46,24 @@ export class SeatNotFoundError extends Error {
 /** Mutations, command receipts, and projections must commit in this same callback. */
 export function withLockedSeat<T>(
   pool: Pool,
-  context: SeatContext,
+  context: SeatSelection,
   operation: (client: PoolClient, generation: StoredGeneration) => Promise<T>,
 ): Promise<T> {
   return withTransaction(pool, async (client) => {
-    const result = await client.query<StoredGeneration>(
-      `SELECT g.*, s.account_id, s.current_civ_gen
-       FROM civilization_generations g
-       JOIN seats s USING (epoch_id, seat_id)
-       WHERE g.epoch_id = $1 AND g.seat_id = $2 AND g.civ_gen = $3
-       FOR UPDATE OF s, g`,
-      [context.epoch_id, context.seat_id, context.civ_gen],
+    const scope = [context.epoch_id, context.seat_id];
+    // Take the seat lock first so a waiter sees the generation selected by a committed restart.
+    const seats = await client.query<Pick<StoredGeneration, 'account_id' | 'current_civ_gen'>>(
+      `SELECT account_id, current_civ_gen FROM seats WHERE epoch_id = $1 AND seat_id = $2 FOR UPDATE`, scope,
+    );
+    const seat = seats.rows[0];
+    if (!seat) throw new SeatNotFoundError();
+    const result = await client.query<Omit<StoredGeneration, keyof typeof seat>>(
+      `SELECT * FROM civilization_generations WHERE epoch_id = $1 AND seat_id = $2 AND civ_gen = $3 FOR UPDATE`,
+      [...scope, context.civ_gen ?? seat.current_civ_gen],
     );
     const generation = result.rows[0];
     if (!generation) throw new SeatNotFoundError();
-    return operation(client, generation);
+    return operation(client, { ...generation, ...seat });
   });
 }
 

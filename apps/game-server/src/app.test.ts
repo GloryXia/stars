@@ -9,7 +9,7 @@ class TestRepository implements SeatRepository {
   async transaction<T>(_context:unknown,_account:string,fn:Parameters<SeatRepository['transaction']>[2]):Promise<T>{
     const prior=this.queue;let unlock!:()=>void;this.queue=new Promise<void>(r=>{unlock=r;});await prior;
     const receipts=new Map(this.receipts);let saved=structuredClone(this.snapshot);
-    try{const value=await fn({snapshot:saved,receipt:async(kind,id)=>receipts.get(kind+id),save:async(state:StoredState)=>{saved=structuredClone(state);},record:async(kind,id,r)=>{receipts.set(kind+id,r);}});this.snapshot=saved;this.receipts=receipts;return value as T;}finally{unlock();}
+    try{const value=await fn({context:DEV_CONTEXT,isCurrent:true,snapshot:saved,receipt:async(kind,id)=>receipts.get(kind+id),save:async(state:StoredState)=>{saved=structuredClone(state);},record:async(kind,id,r)=>{receipts.set(kind+id,r);}});this.snapshot=saved;this.receipts=receipts;return value as T;}finally{unlock();}
   }
 }
 const token='test-token-for-local-fixture-only-12345';
@@ -44,12 +44,16 @@ describe('HTTP gateway',()=>{
     expect(repository.receipts.size).toBe(2);
     await restarted.close();
   });
-  it('creates real Tier 1 seats by default and restores their seeded growth after restart',async()=>{
+  it('creates seats with local engineering and restores their seeded growth after restart',async()=>{
     let time=0;
     const repository=new TestRepository();
     const {app}=createApp({repository,devToken:token,now:()=>time});
     const initial=(await app.inject({url:'/api/dev/bootstrap',headers})).json().view;
-    expect(initial['self.telemetry']).toMatchObject({k_tier:1,k_value:0.56,n_worlds:1,evo_points_avail:0});
+    const startK=initial['self.telemetry'].birth_k;
+    expect(startK).toBeGreaterThanOrEqual(0.548);
+    expect(startK).toBeLessThanOrEqual(0.572);
+    expect(initial['self.telemetry']).toMatchObject({progression_model:'local_engineering_v1',k_value:startK,n_worlds:1});
+    expect(initial['self.telemetry']).not.toHaveProperty('k_tier');
     const locked=await app.inject({method:'POST',url:'/api/commands',headers,payload:command});
     expect(locked.statusCode).toBe(409);expect(locked.json().error.code).toBe('EXPEDITION_LOCKED');
     const build={...command,command_id:'019a8700-0000-7000-8000-000000000002',action:{type:'allocate_evolution_point' as const,dimension:'world_up' as const}};
@@ -58,9 +62,9 @@ describe('HTTP gateway',()=>{
     const restarted=createApp({repository,devToken:token,now:()=>time});
     const view=(await restarted.app.inject({url:'/api/dev/bootstrap',headers})).json().view;
     const reference=createCivilization();acceptCommand(reference,build);
-    expect(view).toEqual(advanceToRealSeconds(reference,1800));
+    expect(view).toEqual(advanceToRealSeconds(reference,time/1000));
     expect(view['self.telemetry'].n_worlds).toBe(2);
-    expect(view['self.telemetry'].k_value).toBeGreaterThan(0.56);
+    expect(view['self.telemetry'].k_value).toBeGreaterThan(startK);
     await restarted.app.close();
   });
   it('authenticates before reading, rejects cross-seat and forged worker principals, blocks external agents',async()=>{

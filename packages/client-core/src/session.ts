@@ -1,10 +1,10 @@
 import {
-  actorPrincipalSchema, commandResultSchema, publicCatalogSchema, seatContextSchema,
+  actorPrincipalSchema, archivedExtinctionSchema, commandResultSchema, publicCatalogSchema, seatContextSchema,
   seatViewSchema, seatCommandSchema, type ActorPrincipal, type PublicCatalog,
-  type SeatCommandEnvelope, type SeatContext, type SeatViewProjection,
+  type ArchivedExtinction, type SeatCommandEnvelope, type SeatContext, type SeatViewProjection,
 } from '@stars/contracts';
 
-export interface TransportRequest {token:string; method:'GET'|'POST'; body?:string}
+export interface TransportRequest {token?:string; method:'GET'|'POST'; body?:string}
 export interface ClientTransport {request(path:string, request:TransportRequest):Promise<unknown>}
 export class RequestError extends Error {
   constructor(message:string, readonly httpStatus:number){super(message);}
@@ -16,11 +16,28 @@ export interface SessionState {
   readonly busy:boolean;
   readonly pending:boolean;
   readonly error:string;
+  readonly canRestart:boolean;
+  readonly previousExtinction?:ArchivedExtinction;
 }
-interface Connection {token:string; context:SeatContext; principal:ActorPrincipal}
-const emptyState=():SessionState=>({status:'disconnected',view:undefined,catalog:[],busy:false,pending:false,error:''});
-const sameSeat=(a:SeatContext,b:SeatContext)=>a.epoch_id===b.epoch_id&&a.seat_id===b.seat_id&&a.civ_gen===b.civ_gen;
+interface Connection {token?:string; context:SeatContext; principal:ActorPrincipal}
+const emptyState=():SessionState=>({status:'disconnected',view:undefined,catalog:[],busy:false,pending:false,error:'',canRestart:false,previousExtinction:undefined});
+const sameSeat=(a:SeatContext,b:SeatContext)=>a.epoch_id===b.epoch_id&&a.seat_id===b.seat_id;
+const sameGeneration=(a:SeatContext,b:SeatContext)=>sameSeat(a,b)&&a.civ_gen===b.civ_gen;
 const message=(error:unknown)=>error instanceof Error?error.message:String(error);
+
+function parseBootstrap(raw:unknown,token?:string) {
+  const payload=raw as Record<string,unknown>;
+  const context=seatContextSchema.parse(payload.context),principal=actorPrincipalSchema.parse(payload.principal);
+  const view=seatViewSchema.parse(payload.view),catalog=publicCatalogSchema.parse(payload.catalog);
+  const previousExtinction=archivedExtinctionSchema.optional().parse(payload.previous_extinction);
+  if(!sameGeneration(context,view) || previousExtinction && previousExtinction.civ_gen!==context.civ_gen-1)throw new Error('SEAT_CONTEXT_MISMATCH');
+  return {connection:{token,context,principal},view,catalog,canRestart:payload.can_restart===true,previousExtinction};
+}
+
+function isSuccessor(current:Connection,next:Connection,minimumGeneration:number):boolean {
+  return sameSeat(current.context,next.context) && next.context.civ_gen>=minimumGeneration
+    && current.principal.subject_id===next.principal.subject_id && current.principal.kind===next.principal.kind;
+}
 
 /** Renderer-independent session. Hosts supply networking and UUIDv7 generation.
  * Tokens and unresolved command bodies stay private and in memory.
@@ -40,22 +57,30 @@ export class GameSession {
     this.current={...this.current,...patch};
     for(const listener of this.listeners)listener();
   }
-  async connect(token:string):Promise<boolean>{
+  private async readBootstrap(token?:string) {
+    const path=token===undefined?'/api/session/bootstrap':'/api/dev/bootstrap';
+    return parseBootstrap(await this.transport.request(path,{token,method:'GET'}),token);
+  }
+  private adoptBootstrap({connection,...state}:ReturnType<typeof parseBootstrap>):void {
+    this.connection=connection;
+    this.errorSource=undefined;
+    this.patch({...state,status:'connected',error:''});
+  }
+  async connect(token?:string):Promise<boolean>{
     // Changing sessions must not silently discard an order whose outcome is unknown.
     if(this.current.busy||this.pendingCommand)return false;
     const revision=++this.revision;
     this.connection=undefined;this.errorSource=undefined;
     this.patch({...emptyState(),status:'connecting'});
     try{
-      const raw=await this.transport.request('/api/dev/bootstrap',{token,method:'GET'}) as Record<string,unknown>;
-      const context=seatContextSchema.parse(raw.context),principal=actorPrincipalSchema.parse(raw.principal);
-      const view=seatViewSchema.parse(raw.view),catalog=publicCatalogSchema.parse(raw.catalog);
-      if(!sameSeat(context,view))throw new Error('SEAT_CONTEXT_MISMATCH');
+      const bootstrap=await this.readBootstrap(token);
       if(revision!==this.revision)return false;
-      this.connection={token,context,principal};
-      this.patch({status:'connected',view,catalog});return true;
+      this.adoptBootstrap(bootstrap);return true;
     }catch(error){
-      if(revision===this.revision)this.patch({...emptyState(),error:message(error)});
+      if(revision===this.revision){
+        const signedOut = token === undefined && error instanceof RequestError && error.httpStatus === 401;
+        this.patch({...emptyState(),error:signedOut ? '' : message(error)});
+      }
       return false;
     }
   }
@@ -74,11 +99,40 @@ export class GameSession {
     try{
       const view=seatViewSchema.parse(await this.transport.request(`/api/seats/${connection.context.seat_id}/view`,{token:connection.token,method:'GET'}));
       if(this.connection!==connection)return;
-      if(!sameSeat(view,connection.context))throw new Error('SEAT_CONTEXT_MISMATCH');
+      if(!sameGeneration(view,connection.context)){
+        if(!sameSeat(view,connection.context) || view.civ_gen<=connection.context.civ_gen)throw new Error('SEAT_CONTEXT_MISMATCH');
+        if(this.current.busy||this.pendingCommand)return;
+        // Verify the current generation and account before replacing local state.
+        const bootstrap=await this.readBootstrap(connection.token);
+        if(this.connection!==connection||this.current.busy||this.pendingCommand)return;
+        if(!isSuccessor(connection,bootstrap.connection,view.civ_gen))throw new Error('SEAT_CONTEXT_MISMATCH');
+        this.adoptBootstrap(bootstrap);
+        return;
+      }
       const old=this.current.view;
       if(!old||view.view_version>=old.view_version&&view.t_sim_s>=old.t_sim_s)this.patch({view});
       if(this.errorSource==='view'){this.errorSource=undefined;this.patch({error:''});}
     }catch(error){if(this.connection===connection){this.errorSource='view';this.patch({error:message(error)});}}
+  }
+  async restartCivilization():Promise<boolean>{
+    const connection=this.connection;
+    if(!connection||this.current.busy||this.pendingCommand||!this.current.canRestart||!this.current.view?.['extinction.report'].extinct)return false;
+    const {seat_id,civ_gen}=connection.context;
+    this.errorSource=undefined;
+    this.patch({busy:true,error:''});
+    try {
+      const raw=await this.transport.request(`/api/seats/${seat_id}/restart`,{token:connection.token,method:'POST',body:JSON.stringify({civ_gen})});
+      const bootstrap=parseBootstrap(raw,connection.token);
+      if(!isSuccessor(connection,bootstrap.connection,civ_gen+1))throw new Error('SEAT_CONTEXT_MISMATCH');
+      this.adoptBootstrap(bootstrap);
+      return true;
+    } catch(error) {
+      this.errorSource='command';
+      this.patch({error:message(error)});
+      return false;
+    } finally {
+      this.patch({busy:false});
+    }
   }
   async send(action?:SeatCommandEnvelope['action']):Promise<boolean>{
     const connection=this.connection,view=this.current.view;

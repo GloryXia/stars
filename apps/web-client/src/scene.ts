@@ -51,7 +51,7 @@ export class Observatory {
     this.renderer=new THREE.WebGLRenderer({antialias:profile.antialias,alpha:false});
     this.renderer.setPixelRatio(Math.min(devicePixelRatio,profile.maxPixelRatio));
     this.renderer.setClearColor(color.void0);
-    if(profile.glowLayers)this.glowTexture=this.createGlowTexture();
+    if(profile.glowLayers||profile.trailParticles)this.glowTexture=this.createGlowTexture();
     this.renderer.domElement.dataset.quality=profile.tier;
     this.renderer.domElement.setAttribute('aria-hidden','true');
     host.append(this.renderer.domElement);
@@ -109,7 +109,7 @@ export class Observatory {
       if(time-drawn<1000/profile.maxFps)return;drawn=time;
       const begin=performance.now();
       if(this.mode==='bubble')this.controls.update();
-      if(profile.tier==='enhanced'&&profile.animateEffects){
+      if(profile.glowLayers>1&&profile.animateEffects){
         for(const object of this.stars.children)if(object instanceof THREE.Sprite)
           object.material.opacity=object.userData.baseOpacity*(.92+.08*Math.sin(time*.001+object.position.length()));
       }
@@ -166,8 +166,8 @@ export class Observatory {
       if(step!==this.gridStep){this.gridStep=step;this.rebuild();}
     }
   }
-  update(view:SeatViewProjection,selected:string|undefined,currentSimTime:number):void{
-    const changed=this.view?.view_version!==view.view_version||this.view?.seat_id!==view.seat_id||this.selected!==selected||this.view!==view;
+  update(view:SeatViewProjection|undefined,selected:string|undefined,currentSimTime:number):void{
+    const changed=this.view?.view_version!==view?.view_version||this.view?.seat_id!==view?.seat_id||this.selected!==selected||this.view!==view;
     this.view=view;this.selected=selected;if(changed)this.rebuild();
     for(const child of this.route.children){const exp=child.userData.expedition as SeatViewProjection['self.network']['active_expeditions'][number]|undefined;if(!exp)continue;
       const fraction=Math.max(0,Math.min(1,(currentSimTime-exp.t_launch_sim_s)/(exp.eta_sim_s-exp.t_launch_sim_s)));
@@ -200,7 +200,7 @@ export class Observatory {
     for(const item of this.catalog){
       const p=this.position(item);if(this.mode==='celestial'&&p.lengthSq()===0)continue;
       const report=network?.nodes.find(n=>n.node_id===item.catalog_id);
-      const request=network?.pending_frontier_requests.find(r=>r.target_node_id===item.catalog_id);
+      const request=network?.pending_frontier_requests.filter(r=>r.target_node_id===item.catalog_id).at(-1);
       const confirmed=report?.last_confirmed_status==='confirmed';
       const tint=confirmed?color.self:color.star[item.spectral_type];
       const mesh=new THREE.Mesh(new THREE.SphereGeometry(this.mode==='celestial'?.07:.045,this.profile.sphereSegments,Math.max(6,this.profile.sphereSegments/2)),new THREE.MeshBasicMaterial({color:tint}));
@@ -218,7 +218,12 @@ export class Observatory {
     }
     if(this.mode==='bubble'){
       for(let r=1;r<=6;r++){const points=Array.from({length:97},(_,i)=>new THREE.Vector3(Math.cos(i/96*Math.PI*2)*r,Math.sin(i/96*Math.PI*2)*r,0));this.grid.add(this.line(points,color.rule));}
-      for(const link of network?.links??[]){if(!link.available||link.valid_until_sim_s<(this.view?.t_sim_s??0))continue;const a=this.catalog.find(s=>s.catalog_id===link.from_node_id),b=this.catalog.find(s=>s.catalog_id===link.to_node_id);if(a&&b&&network?.nodes.some(n=>n.node_id===b.catalog_id))this.route.add(this.line([this.position(a),this.position(b)],color.selfDim));}
+      const activeIds=new Set(network?.nodes.filter(node=>node.last_confirmed_status==='confirmed').map(node=>node.node_id));
+      for(const link of network?.links??[]){
+        if(!link.available||link.valid_until_sim_s<(this.view?.t_sim_s??0)||!activeIds.has(link.from_node_id)||!activeIds.has(link.to_node_id))continue;
+        const a=this.catalog.find(s=>s.catalog_id===link.from_node_id),b=this.catalog.find(s=>s.catalog_id===link.to_node_id);
+        if(a&&b)this.route.add(this.line([this.position(a),this.position(b)],color.selfDim));
+      }
       for(const exp of network?.active_expeditions??[]){
         if(exp.status!=='in_flight')continue;
         const start=new THREE.Vector3(...exp.origin_local_pos_vec3).sub(this.origin),end=new THREE.Vector3(...exp.target_local_pos_vec3).sub(this.origin);

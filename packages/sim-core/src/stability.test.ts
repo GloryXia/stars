@@ -2,9 +2,10 @@ import { describe,expect,it } from 'vitest';
 import type { SeatCommandEnvelope } from '@stars/contracts';
 import { acceptCommand,advanceToRealSeconds,createCivilization as createLiveCivilization,fixtureCommand,projectSeat,restoreSimulation,serializeSimulation,type SimulationState } from './index.js';
 import { YEAR_MS } from './growth.js';
+import { legacySnapshot } from './legacy-test-snapshot.js';
 
 // Numerical reference tests isolate growth/SDI from the competing fatal clock.
-const createCivilization=(options:Parameters<typeof createLiveCivilization>[0]={})=>createLiveCivilization({...options,instability:false});
+const createCivilization=(options:Parameters<typeof createLiveCivilization>[0]={})=>createLiveCivilization({...options,instability:false,humanReference:true});
 const view=(state:SimulationState)=>projectSeat(state)['self.telemetry'];
 function submit(state:SimulationState,id:number,action:SeatCommandEnvelope['action']) {
   return acceptCommand(state,{...fixtureCommand(),command_id:`019a8700-0000-7000-8000-${id.toString().padStart(12,'0')}`,base_view_version:state.view_version,action});
@@ -57,16 +58,18 @@ describe('causal, sampled civilization stability',()=>{
     const state=createCivilization({evolution:{n_worlds:2,tech_levels_5:{persist:1}}});
     acceptCommand(state,fixtureCommand());
     advanceToRealSeconds(state,2640); // Receipt at 44 sim yr, not physical arrival at 40.
+    submit(state,3,{type:'set_node_coordination',node_id:'B',mode:'sync'});
+    advanceToRealSeconds(state,3120);
     const initial=view(state).sdi_breakdown.lag_strain_u;
     expect(initial).toBeLessThan(0.001);
     expect(view(state).active_sync_span_ly).toBe(4);
-    advanceToRealSeconds(state,3600); // 60 sim yr.
+    advanceToRealSeconds(state,4200); // 18 years after B's synchronization acknowledgment, on an SDI tick.
     const before=view(state),target=(4/2.1)**2;
-    expect(before.sdi_breakdown.lag_strain_u).toBeCloseTo(target+(initial-target)*Math.exp(-16/15),12);
+    expect(before.sdi_breakdown.lag_strain_u).toBeCloseTo(target+(initial-target)*Math.exp(-18/15),12);
     submit(state,2,{type:'set_node_coordination',node_id:'B',mode:'detach_outer_node'});
     expect(view(state).active_sync_span_ly).toBe(0.05);
     expect(view(state).sdi_breakdown.lag_strain_u).toBeCloseTo(before.sdi_breakdown.lag_strain_u,12);
-    advanceToRealSeconds(state,4500);
+    advanceToRealSeconds(state,5100);
     const cradle=(0.05/2.1)**2;
     expect(view(state).sdi_breakdown.lag_strain_u).toBeCloseTo(cradle+(before.sdi_breakdown.lag_strain_u-cradle)/Math.E,12);
   });
@@ -95,7 +98,7 @@ describe('causal, sampled civilization stability',()=>{
   it('migrates v5 growth saves without changing their fixed SDI or accrued balances',()=>{
     const state=createCivilization({evolution:{inputs:{sdi_fraction:0.27}}});
     advanceToRealSeconds(state,317);
-    const old=JSON.parse(serializeSimulation(state));old.snapshot_version=5;delete old.evolution.stability;
+    const old=JSON.parse(JSON.stringify(legacySnapshot(state,5)));delete old.evolution.stability;
     const restored=restoreSimulation(old);
     expect(view(restored).sdi_mode).toBe('fixed');
     expect(advanceToRealSeconds(restored,60000)).toEqual(advanceToRealSeconds(state,60000));

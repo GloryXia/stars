@@ -18,9 +18,13 @@ describe('public contract boundary', () => {
     const command={...DEV_CONTEXT,command_id:'019a8700-0000-7000-8000-000000000001',base_view_version:0,principal:{kind:'human',subject_id:'dev',granted_scopes:HUMAN_SCOPES}};
     const action={type:'allocate_evolution_point',dimension:'persist'};
     expect(seatCommandSchema.safeParse({...command,action}).success).toBe(true);
+    expect(seatCommandSchema.safeParse({...command,action:{...action,dimension:'workshop',unit_mass_t:3.5}}).success).toBe(true);
     expect(seatCommandSchema.safeParse({...command,action:{...action,queue_op:'remove_at',queue_index:0}}).success).toBe(true);
     for (const invalid of [
       {...action,queue_op:'remove_at'}, {...action,queue_index:0},
+      {...action,unit_mass_t:1}, {...action,dimension:'workshop',unit_mass_t:0},
+      {...action,dimension:'power_plant',unit_mass_t:1,queue_op:'remove_at',queue_index:0},
+      {type:'configure_allocation_plan',enabled:true,items:[{dimension:'workshop',unit_mass_t:1,target_level:4}]},
       {...action,queue_op:'remove_at',queue_index:5}, {...action,queue_op:'remove_at',queue_index:0.5},
       {...action,dimension:'unknown'}, {...action,price:0}, {...action,target_level:4}, {...action,finishes_sim_ms:0},
     ]) expect(seatCommandSchema.safeParse({...command,action:invalid}).success).toBe(false);
