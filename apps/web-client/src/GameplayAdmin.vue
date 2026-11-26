@@ -20,7 +20,10 @@ function chance(weight: number) {
   return '平均约 ' + (SURVEY_WEIGHT_TOTAL / weight).toLocaleString('zh-CN',{maximumFractionDigits:1}) + ' 次调查出现一次';
 }
 function setWeight(event: Event, outcome: ReturnType<typeof emptyOutcome>, region: typeof regions[number]) {
-  outcome[region] = Math.round((event.target as HTMLInputElement).valueAsNumber * (SURVEY_WEIGHT_TOTAL / 100));
+  const value = (event.target as HTMLInputElement).valueAsNumber;
+  outcome[region] = Number.isFinite(value)
+    ? Math.min(SURVEY_WEIGHT_TOTAL, Math.max(0, Math.round(value * (SURVEY_WEIGHT_TOTAL / 100))))
+    : 0;
 }
 function addSite() {
   if (!release.value) return;

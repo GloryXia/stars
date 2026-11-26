@@ -189,6 +189,23 @@ export class Observatory {
     const material=dashed?new THREE.LineDashedMaterial({color:tint,dashSize:.12,gapSize:.12}):new THREE.LineBasicMaterial({color:tint});
     const line=new THREE.Line(new THREE.BufferGeometry().setFromPoints(points),material);line.computeLineDistances();return line;
   }
+  private arc(radius:number,startDeg:number,endDeg:number,steps:number,tint:string,dashed=false):THREE.Line{
+    const start=THREE.MathUtils.degToRad(startDeg),span=THREE.MathUtils.degToRad(endDeg-startDeg);
+    const points=Array.from({length:steps+1},(_,i)=>new THREE.Vector3(Math.cos(start+span*i/steps)*radius,Math.sin(start+span*i/steps)*radius,0));
+    return this.line(points,tint,dashed);
+  }
+  private nodeRing(radius:number,status:string|undefined,requestStatus:string|undefined):THREE.Object3D{
+    if(status==='confirmed')return this.arc(radius,0,360,64,color.selfDim);
+    if(status==='detached_autonomous'||status==='lost')return this.arc(radius,35,325,52,color.selfDim);
+    if(status==='destroyed'){
+      const group=new THREE.Group();
+      for(let q=0;q<4;q++)group.add(this.arc(radius,q*90+12.5,q*90+77.5,14,color.ink3));
+      return group;
+    }
+    if(status==='seceded')return this.arc(radius,0,360,64,color.ink3,true);
+    if(requestStatus&&requestStatus!=='confirmed')return this.arc(radius,0,360,64,requestStatus==='timeout'?color.ink3:color.selfDim,true);
+    return this.arc(radius,0,360,64,color.ink2);
+  }
   private position(item:PublicCatalog[number]):THREE.Vector3{
     // Subtract in JS float64 before writing any coordinates into GPU float32 buffers.
     const relative=new THREE.Vector3(...item.local_pos_vec3).sub(this.origin);
@@ -201,8 +218,9 @@ export class Observatory {
       const p=this.position(item);if(this.mode==='celestial'&&p.lengthSq()===0)continue;
       const report=network?.nodes.find(n=>n.node_id===item.catalog_id);
       const request=network?.pending_frontier_requests.filter(r=>r.target_node_id===item.catalog_id).at(-1);
-      const confirmed=report?.last_confirmed_status==='confirmed';
-      const tint=confirmed?color.self:color.star[item.spectral_type];
+      const status=report?.last_confirmed_status;
+      const confirmed=status==='confirmed';
+      const tint=confirmed?color.self:status==='destroyed'||status==='seceded'?color.ink3:color.star[item.spectral_type];
       const mesh=new THREE.Mesh(new THREE.SphereGeometry(this.mode==='celestial'?.07:.045,this.profile.sphereSegments,Math.max(6,this.profile.sphereSegments/2)),new THREE.MeshBasicMaterial({color:tint}));
       mesh.position.copy(p);mesh.userData.catalogId=item.catalog_id;this.stars.add(mesh);
       // Cosmetic glow is attached only to already-public catalog stars.
@@ -213,8 +231,7 @@ export class Observatory {
         glow.userData.baseOpacity=opacity;this.stars.add(glow);
       }
       const radius=this.selected===item.catalog_id?.24:.15;
-      const points=Array.from({length:65},(_,i)=>new THREE.Vector3(Math.cos(i/64*Math.PI*2)*radius,Math.sin(i/64*Math.PI*2)*radius,0));
-      const ring=this.line(points,confirmed?color.selfDim:color.ink2,!!request&&request.status!=='confirmed');ring.position.copy(p);if(this.mode==='celestial')ring.lookAt(0,0,0);this.stars.add(ring);
+      const ring=this.nodeRing(radius,status,request?.status);ring.position.copy(p);if(this.mode==='celestial')ring.lookAt(0,0,0);this.stars.add(ring);
     }
     if(this.mode==='bubble'){
       for(let r=1;r<=6;r++){const points=Array.from({length:97},(_,i)=>new THREE.Vector3(Math.cos(i/96*Math.PI*2)*r,Math.sin(i/96*Math.PI*2)*r,0));this.grid.add(this.line(points,color.rule));}

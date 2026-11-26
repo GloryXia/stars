@@ -192,7 +192,7 @@ export const seatViewSchema = seatContextSchema.extend({
   'self.telemetry':z.object({...evolutionTelemetryShape,cradle_span_ly:nonnegative,active_sync_span_ly:nonnegative,expeditions_in_flight_count:version,controlled_node_count:version,detached_autonomous_node_count:version,known_reachable_node_count:version,r_persist:nonnegative}).strict()
     .refine(t=>(t.progression_model===undefined)!==(t.k_tier===undefined),'Expected a local engineering model or a legacy tier'),
   'self.network':z.object({nodes:z.array(nodeReportSchema),links:z.array(linkReportSchema),active_expeditions:z.array(expeditionSchema),pending_frontier_requests:z.array(frontierRequestSchema),freight_draws:z.record(nonnegative).optional(),
-    station_access:z.record(stationAccessSchema).optional(),freight_remainders:z.record(nonnegative).optional(),home_freight:z.object({stock:nonnegative,construction_rate:nonnegative,packing_rate:nonnegative,
+    station_access:z.record(stationAccessSchema).optional(),freight_remainders:z.record(nonnegative).optional(),home_freight:z.object({stock:nonnegative,capacity_t:nonnegative.optional(),construction_rate:nonnegative,packing_rate:nonnegative,
       feedstock:z.object({stock_t:nonnegative,capacity_t:nonnegative,extraction_power_fraction:fraction,mining_t_per_year:nonnegative,components_t_per_year:nonnegative}).strict().optional()}).strict().optional()}).strict(),
   'self.exploration':z.object({systems:z.array(z.string()),journal:z.array(surveyFindingSchema),sites:z.array(surveySiteInfoSchema).optional(),revision:surveyRevisionSchema.optional()}).strict().optional(),
   'lightcone.wavefronts':z.array(observationSchema),

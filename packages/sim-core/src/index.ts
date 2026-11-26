@@ -277,7 +277,6 @@ function requestStationAccess(state:SimulationState,action:Extract<SeatCommandEn
   const old=state.station_access[node_id];
   if (old?.pending) throw new SimError('ACCESS_REQUEST_PENDING',409);
   const now=state.t_sim_ms/1000,oneWay=cradleDistance(state,node_id)*SIM_SECONDS_PER_YEAR;
-  if (dispatch_t>0 && old?.dispatch?.remaining_t && old.dispatch.valid_until_sim_s>now+oneWay) throw new SimError('DISPATCH_GRANT_ACTIVE',409);
   const arrival=dueMs(now+oneWay),timeout=dueMs(now+2*oneWay+2*SIM_SECONDS_PER_YEAR);
   dueMs(now+oneWay+term_years*SIM_SECONDS_PER_YEAR);
   const access=(state.station_access[node_id]??={});
@@ -293,7 +292,9 @@ function settleAccessEvent(state:SimulationState,event:z.infer<typeof eventSchem
   const pending=access.pending,now=event.due_sim_ms/1000;
   if (event.kind==='access_request') {
     if (state.branch!=='success' || !state.expeditions.some(e=>e.joined && e.route.target_node_id===node)) return;
-    const stock=stationFreightStock(now,state.freight_draws![node]!,state.freight_remainders?.[node]);
+    const anchor=state.freight_draws?.[node] ?? state.nodes.find(n=>n.node_id===node)?.t_arrive_sim_s;
+    if (anchor===undefined) return;
+    const stock=stationFreightStock(now,anchor,state.freight_remainders?.[node]);
     enqueue(state,{kind:'access_reply',due_sim_ms:dueMs(now+cradleDistance(state,node)*SIM_SECONDS_PER_YEAR),phase_rank:2,
       request_id:pending.id,access_node:node,offered_t:Math.min(pending.dispatch_t,stock),valid_until_sim_s:now+pending.term_years*SIM_SECONDS_PER_YEAR});
     return;
@@ -473,7 +474,7 @@ function settleInstability(state:SimulationState,due?:InstabilityKind):void {
   if(projectStability(evolution,confirmedStarCount(state)).sdi_raw<100)hazard.collapse_armed=true;
   syncInstability(hazard,now,evolution.inputs.sdi_fraction);
 }
-export function advanceToRealSeconds(state:SimulationState,absoluteRealS:number):SeatViewProjection {
+export function advanceSimulation(state:SimulationState,absoluteRealS:number):void {
   const target = Math.floor(realToSimSeconds(absoluteRealS)*1000);
   if (target < state.t_sim_ms) throw new SimError('TIME_REVERSAL',422);
   while (true) {
@@ -547,7 +548,10 @@ export function advanceToRealSeconds(state:SimulationState,absoluteRealS:number)
   }
   state.t_sim_ms = target;
   state.t_real_s = absoluteRealS;
-  return projectSeat(state);
+}
+export function advanceToRealSeconds(state:SimulationState,absoluteRealS:number,surveyRelease = LAUNCH_SURVEY):SeatViewProjection {
+  advanceSimulation(state,absoluteRealS);
+  return projectSeat(state,surveyRelease);
 }
 /** This is the only world-to-client conversion. Hidden local fields never escape. */
 export function projectSeat(state:SimulationState, surveyRelease = LAUNCH_SURVEY):SeatViewProjection {

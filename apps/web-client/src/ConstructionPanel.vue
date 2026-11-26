@@ -49,6 +49,7 @@ function applyCharge() {
   if (canSetCharge.value) void submit({type:'set_storage_charge',fraction:chargeFraction.value});
 }
 const freeStock=computed(()=>props.view?.['self.network'].home_freight?.stock??0);
+const depotCapacity=computed(()=>props.view?.['self.network'].home_freight?.capacity_t);
 const partsInput=ref('');
 const partsTonnes=computed(()=>Number(partsInput.value));
 const validParts=computed(()=>props.writable && Number.isFinite(partsTonnes.value) && partsTonnes.value>0);
@@ -303,14 +304,14 @@ function togglePlan() {
           <p v-if="capacityAfterBuild!==undefined">{{ t('capacityAfterBuild') }} · {{ t(dimension==='island_power'?'independentCapacity':dimension==='power_plant'?'normalPowerCapacity':'homeIndustryCapacity') }} ×{{ capacityAfterBuild.toLocaleString(undefined,{maximumSignificantDigits:5}) }}</p>
           <p v-if="dimension==='energy_storage' && estimate && storage">{{ t('capacityAfterBuild') }} · {{ storageRating((facilities?.energy_storage?.installed_t??0)+Number(facilityMass)).capacity.toLocaleString() }} {{ t('powerYears') }}</p>
           <p v-if="dimension==='extractor' && estimate">{{ t('extractionCapacity') }} · {{ (FREIGHT_T_PER_YEAR*installedCapacity((facilities?.extractor?.installed_t??0)+Number(facilityMass))).toLocaleString() }} {{ t('tonnesPerYear') }}</p>
-          <p v-if="estimate?.material_shortage_t">{{ t('freightShortage') }} {{ estimate.material_shortage_t.toLocaleString(undefined,{maximumSignificantDigits:5}) }} t</p>
+          <p v-if="estimate?.material_shortage_t">{{ t('freightShortage') }} {{ estimate.material_shortage_t.toLocaleString(undefined,{maximumSignificantDigits:5}) }} t<template v-if="estimate.material_cost_t!==undefined && depotCapacity!==undefined && estimate.material_cost_t>depotCapacity"> · {{ t('exceedsDepotCapacity') }}</template></p>
           <button id="build-enqueue" :disabled="!writable || queue.length >= 5 || (!!telemetry?.construction_estimates && !estimate)">{{ t('enqueue') }}</button>
         </form>
         <div class="build-list-heading"><h3>{{ t('buildQueue') }}</h3><span id="queue-count" class="eyebrow">{{ queue.length }} / 5</span></div>
         <ol id="build-queue">
           <li v-if="!queue.length">{{ t('emptyQueue') }}</li>
           <li v-for="(item, index) in queue" :key="index">
-            <span>{{ t(dimensionKey(item.dimension)) }}<template v-if="isHomeFacility(item.dimension)"> · {{ item.unit_mass_t??FACILITY_REFERENCE_T }} t</template><small>{{ t(item.status) }}<template v-if="item.material_shortage_t"> · {{ t('freightShortage') }} {{ item.material_shortage_t.toLocaleString(undefined,{maximumSignificantDigits:5}) }} t</template></small></span>
+            <span>{{ t(dimensionKey(item.dimension)) }}<template v-if="isHomeFacility(item.dimension)"> · {{ item.unit_mass_t??FACILITY_REFERENCE_T }} t</template><small>{{ t(item.status) }}<template v-if="item.material_shortage_t"> · {{ t('freightShortage') }} {{ item.material_shortage_t.toLocaleString(undefined,{maximumSignificantDigits:5}) }} t<template v-if="depotCapacity!==undefined && freeStock+item.material_shortage_t>depotCapacity"> · {{ t('exceedsDepotCapacity') }}</template></template></small></span>
             <button :disabled="!writable" :aria-label="`${t('removeItem')} ${index + 1} · ${t(dimensionKey(item.dimension))}`"
               @click="submit({ type: 'allocate_evolution_point', dimension: item.dimension, queue_op: 'remove_at', queue_index: index })">{{ t('removeItem') }}</button>
           </li>

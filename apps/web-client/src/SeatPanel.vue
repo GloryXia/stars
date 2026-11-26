@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { coordinationControls, type expeditionRoute } from '@stars/client-core';
-import { SIM_SECONDS_PER_YEAR, type PublicCatalog, type SeatViewProjection } from '@stars/contracts';
+import { SIM_SECONDS_PER_YEAR, stationFreightStock, type PublicCatalog, type SeatViewProjection } from '@stars/contracts';
 import type { TranslationKey } from '@stars/i18n';
 
 const props = defineProps<{
@@ -43,6 +43,11 @@ const accessBook=computed(()=>props.view?.['self.network'].station_access);
 const agreement=computed(()=>props.selected ? accessBook.value?.[props.selected] : undefined);
 const dispatchTonnes=ref('0'),termYears=ref('20'),shareSurvey=ref(true);
 const eligibleStation=computed(()=>!!accessBook.value && props.selected!=='A' && !!report.value && ['confirmed','detached_autonomous'].includes(starStatus.value));
+const stationStock=computed(()=>{
+  const id=props.selected,net=props.view?.['self.network'];
+  if (!eligibleStation.value || !id || !report.value || !net?.freight_draws) return;
+  return stationFreightStock(props.nowSim,net.freight_draws[id]??report.value.t_arrive_sim_s,net.freight_remainders?.[id]);
+});
 function requestAccess() {
   if (!eligibleStation.value || !props.writable || !props.selected || agreement.value?.pending) return;
   const tonnes=Number(dispatchTonnes.value),years=Number(termYears.value);
@@ -84,7 +89,7 @@ const year = (seconds: number) => `${(seconds / SIM_SECONDS_PER_YEAR).toFixed(2)
     <details v-if="homeFreight" open>
       <summary>{{ t('homeIndustry') }}</summary>
       <dl class="readouts">
-        <div><dt>{{ t('homeStores') }}</dt><dd>{{ homeFreight.stock.toFixed(1) }} t</dd></div>
+        <div><dt>{{ t('homeStores') }}</dt><dd>{{ homeFreight.stock.toFixed(1) }}<template v-if="homeFreight.capacity_t !== undefined"> / {{ tonnes.format(homeFreight.capacity_t) }}</template> t</dd></div>
         <div><dt>{{ t('constructionUse') }}</dt><dd>{{ homeFreight.construction_rate.toFixed(2) }} {{ t('tonnesPerYear') }}</dd></div>
         <div><dt>{{ t('packingCapacity') }}</dt><dd>{{ homeFreight.packing_rate.toFixed(2) }} {{ t('tonnesPerYear') }}</dd></div>
         <template v-if="raw">
@@ -121,6 +126,7 @@ const year = (seconds: number) => `${(seconds / SIM_SECONDS_PER_YEAR).toFixed(2)
       <section v-if="eligibleStation">
         <h3>{{ t('stationAccess') }}</h3>
         <p>{{ t(agreement?.survey_received?'stationSurveyReceived':'stationSurveyAbsent') }}</p>
+        <p v-if="stationStock !== undefined">{{ t('stationEstimatedStock') }} {{ tonnes.format(stationStock) }} t</p>
         <p v-if="agreement?.dispatch">{{ t('authorizedFreight') }} {{ tonnes.format(nowSim<agreement.dispatch.valid_until_sim_s ? agreement.dispatch.remaining_t : 0) }} t · {{ t('accessExpiry') }} {{ year(agreement.dispatch.valid_until_sim_s) }}</p>
         <p v-if="agreement?.pending" role="status">{{ t('accessPending') }}</p>
         <p v-if="agreement?.timed_out" role="status">{{ t('accessTimeout') }}</p>

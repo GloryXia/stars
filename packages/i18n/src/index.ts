@@ -1,9 +1,9 @@
 export type Locale = 'zh-CN' | 'en';
 const en = {
-  stationAccess:'Station cooperation',stationSurveyReceived:'Local survey data received.',stationSurveyAbsent:'Local survey data has yet to arrive.',authorizedFreight:'Remaining dispatch allowance',accessExpiry:'Expires in simulation year',accessPending:'Awaiting the station’s reply.',accessTimeout:'No reply arrived before the deadline.',requestSurvey:'Request local survey data',requestFreight:'Requested freight including flight stores (t)',accessTerm:'Allowance duration from local approval (years)',requestAccess:'Send cooperation request',
+  stationAccess:'Station cooperation',stationEstimatedStock:'Estimated local freight stock',stationSurveyReceived:'Local survey data received.',stationSurveyAbsent:'Local survey data has yet to arrive.',authorizedFreight:'Remaining dispatch allowance',accessExpiry:'Expires in simulation year',accessPending:'Awaiting the station’s reply.',accessTimeout:'No reply arrived before the deadline.',requestSurvey:'Request local survey data',requestFreight:'Requested freight including flight stores (t)',accessTerm:'Allowance duration from local approval (years)',requestAccess:'Send cooperation request',
   extractor:'Raw material extractor',extractionCapacity:'Rated extraction capacity',rawInventory:'Raw material inventory',rawMined:'Actual extraction',componentsMade:'Actual component output',miningPower:'Materials line power to extraction (%)',applyMiningPower:'Apply power split',
   energy_storage:'Energy storage',storedEnergy:'Stored energy',powerYears:'cradle power-years',chargeBudget:'Generation share for charging (%)',chargeHelp:'Surplus generation charges automatically. Raising this share can divert power from production.',chargeRate:'Charging power',dischargeRate:'Discharging power',storageRuntime:'Time to depletion at current load',saveCharge:'Apply charging share',
-  projectMaterials:'Materials at start',waiting_materials:'Waiting for materials',
+  projectMaterials:'Materials at start',waiting_materials:'Waiting for materials',exceedsDepotCapacity:'Exceeds available home depot capacity (invest in Spaceflight or release repair reserve)',
   projectCost:'Point cost',netBuildTime:'Work time after start',allProjectsScheduled:'All available projects in this category are built or scheduled.',
   constructionSupply:'Home construction throughput',workCompleted:'Work completed',ratedPower:'Power / rated demand',ratedIndustry:'Machining / rated demand',
   allocatedPower:'Power available to the project (%)',allocatedIndustry:'Machining available to the project (%)',applySupply:'Apply allocation',
@@ -50,7 +50,7 @@ const en = {
   stabilitySpan:'Active / supported span',percentagePoints:'pp',
   sdiDensity:'Population pressure',sdiConcentration:'Single-system concentration',sdiColony:'World logistics',sdiLag:'Synchronization strain',sdiTech:'Technology & governance, net',sdiFixed:'Decaying adjustment / fixed input',
   stabilityDynamic:'Updated every 5 simulation years and on confirmed changes. A higher index slows growth.',
-  instabilityEnabled:'Instability is active: crises can reduce K, and cold-war breakdown or overload can end the civilization. Natural disasters are not active yet.',
+  instabilityEnabled:'Instability is active: crises can reduce K, and cold-war breakdown or overload can end the civilization. Regional impacts appear in the hazards panel when enabled.',
   instabilityDisabled:'This reference or legacy save has no instability events.',
   instabilityCrisis:'Local crisis',instabilitySecession:'Outer node permanently seceded',instabilityShield:'One-use shield absorbed overload',shieldAvailable:'One-use collapse shield ready',simulationYears:'sim yr',
   civilizationExtinct:'Civilization ended',extinctionColdWar:'Cold-war self-destruction',extinctionCollapse:'System collapse',
@@ -103,10 +103,10 @@ const en = {
 } as const;
 type Key = keyof typeof en;
 const zh:Record<Key,string> = {
-  stationAccess:'据点协作',stationSurveyReceived:'当地调查数据已抵达。',stationSurveyAbsent:'尚未收到当地调查数据。',authorizedFreight:'剩余派遣额度',accessExpiry:'到期模拟年份',accessPending:'等待当地回信。',accessTimeout:'等待期内未收到回信。',requestSurvey:'申请共享当地调查数据',requestFreight:'申请调拨吨数（含航行耗材）',accessTerm:'当地批准后的有效年数',requestAccess:'发送协作请求',
+  stationAccess:'据点协作',stationEstimatedStock:'当地估算可用库存',stationSurveyReceived:'当地调查数据已抵达。',stationSurveyAbsent:'尚未收到当地调查数据。',authorizedFreight:'剩余派遣额度',accessExpiry:'到期模拟年份',accessPending:'等待当地回信。',accessTimeout:'等待期内未收到回信。',requestSurvey:'申请共享当地调查数据',requestFreight:'申请调拨吨数（含航行耗材）',accessTerm:'当地批准后的有效年数',requestAccess:'发送协作请求',
   extractor:'原料采集站',extractionCapacity:'额定开采能力',rawInventory:'原料库存',rawMined:'实际开采速度',componentsMade:'实际构件产量',miningPower:'物资产线用于开采的电力（%）',applyMiningPower:'应用电力分配',
   energy_storage:'储能站',storedEnergy:'已存电量',powerYears:'摇篮基准功率年',chargeBudget:'发电量中可拨给充电的比例（%）',chargeHelp:'多余发电会自动充入。提高这个比例可以从生产用电中拨出更多功率。',chargeRate:'充电功率',dischargeRate:'放电功率',storageRuntime:'按当前负载预计还能供电',saveCharge:'应用充电比例',
-  projectMaterials:'开工用料',waiting_materials:'等待备料',
+  projectMaterials:'开工用料',waiting_materials:'等待备料',exceedsDepotCapacity:'超出当前母系通用仓容上限（需投入空间能力或退回维修储备）',
   projectCost:'开工点数',netBuildTime:'开工后预计用时',allProjectsScheduled:'该类现有工程已全部建成或排入队列。',
   constructionSupply:'母系施工速度',workCompleted:'已完成工作量',ratedPower:'供电／额定需求',ratedIndustry:'加工／额定需求',
   allocatedPower:'施工可用供电比例（%）',allocatedIndustry:'施工可用加工比例（%）',applySupply:'应用分配',
@@ -152,7 +152,7 @@ const zh:Record<Key,string> = {
   stabilitySpan:'活跃／可支持跨度',percentagePoints:'百分点',
   sdiDensity:'人口压力',sdiConcentration:'单星集中压力',sdiColony:'行星后勤',sdiLag:'同步张力',sdiTech:'科技与治理净负荷',sdiFixed:'衰减调整／固定输入',
   stabilityDynamic:'每 5 个模拟年及确认变化时更新。指数越高，增长越慢。',
-  instabilityEnabled:'失稳事件已启用：局部危机可降低 K，冷战自毁或超载崩解可终结文明。自然天灾尚未启用。',
+  instabilityEnabled:'失稳事件已启用：局部危机可降低 K，冷战自毁或超载崩解可终结文明；启用天灾的世代在上方预警面板显示区域撞击。',
   instabilityDisabled:'此参考场景或旧存档未启用失稳事件。',
   instabilityCrisis:'局部危机',instabilitySecession:'外围节点永久解列',instabilityShield:'一次性护盾已吸收超载',shieldAvailable:'一次性崩解护盾可用',simulationYears:'模拟年',
   civilizationExtinct:'文明已终结',extinctionColdWar:'冷战自毁',extinctionCollapse:'系统崩解',

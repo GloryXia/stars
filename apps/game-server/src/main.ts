@@ -1,4 +1,4 @@
-import { createDatabasePool } from '@stars/database';
+import { createDatabasePool, SeatNotFoundError } from '@stars/database';
 import { createApp } from './app.js';
 import { PostgresSeatRepository } from './repository.js';
 import { googleIdentityProvider } from './google-oidc.js';
@@ -39,9 +39,14 @@ const admin=process.env.GAME_ADMIN_TOKEN ? {token:process.env.GAME_ADMIN_TOKEN,d
 const {app,tick}=createApp({admin,repository:new PostgresSeatRepository(pool),devToken,webAuth,logger:true,clientOrigins});
 let timer: NodeJS.Timeout | undefined;
 if (developmentAuth) {
-  await tick();
-  timer=setInterval(()=>{void tick().catch(error=>app.log.error(error,'fixture worker tick failed'));},1000);
-  timer.unref();
+  try {
+    await tick();
+    timer=setInterval(()=>{void tick().catch(error=>app.log.error(error,'fixture worker tick failed'));},1000);
+    timer.unref();
+  } catch (error) {
+    if (error instanceof SeatNotFoundError) app.log.warn('Development fixture seat is not seeded; run pnpm db:seed to enable background fixture ticks.');
+    else throw error;
+  }
 }
 app.addHook('onClose',async()=>{clearInterval(timer);await pool.end();});
 for(const signal of ['SIGINT','SIGTERM'] as const)process.once(signal,()=>{void app.close();});

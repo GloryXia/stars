@@ -6,11 +6,17 @@ export function progression(view:SeatViewProjection|undefined):{stage:ProgressSt
   if(!view)return {stage:'unavailable',canDispatch:false};
   if(view['extinction.report'].extinct)return {stage:'extinct',canDispatch:false};
   const telemetry=view['self.telemetry'],network=view['self.network'];
+  const occupiedTargets=new Set([
+    ...network.nodes.filter(node=>node.node_id!=='A').map(node=>node.node_id),
+    ...network.active_expeditions.filter(route=>!permitsFollowup(route.status)).map(route=>route.target_node_id),
+  ]).size;
+  const maxRemoteTargets=network.freight_draws ? 3 : 1;
+  const hasRemainingTargets=occupiedTargets<maxRemoteTargets;
   const last=network.active_expeditions.filter(expedition=>expedition.status==='scheduled'||expedition.status==='in_flight'||expedition.status==='awaiting_receipt').at(-1)
     ?? network.active_expeditions.at(-1);
   if(last){
-    if(last.status==='confirmed')return {stage:'develop_network',canDispatch:false};
-    if(last.status==='timeout')return {stage:'unconfirmed',canDispatch:false};
+    if(last.status==='confirmed')return {stage:'develop_network',canDispatch:hasRemainingTargets};
+    if(last.status==='timeout')return {stage:'unconfirmed',canDispatch:hasRemainingTargets};
     if(permitsFollowup(last.status))return {stage:last.status,canDispatch:true};
     return {stage:last.status,canDispatch:false};
   }

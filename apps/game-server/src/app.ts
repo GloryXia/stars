@@ -2,8 +2,8 @@ import Fastify, { LogController } from 'fastify';
 import { registerGameplayAdmin } from './gameplay-config.js';
 import { SeatNotFoundError, type DatabasePool } from '@stars/database';
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { LAUNCH_SURVEY, DEV_CONTEXT, HUMAN_SCOPES, restartCivilizationSchema, seatCommandSchema, seatViewSchema, type ArchivedExtinction, type SeatContext, type SeatViewProjection, type PublicCatalog } from '@stars/contracts';
-import { acceptCommand, advanceToRealSeconds, createSimulation, createCivilization, projectSeat, publicCatalog, restoreSimulation, SimError } from '@stars/sim-core';
+import { LAUNCH_SURVEY, DEV_CONTEXT, HUMAN_SCOPES, restartCivilizationSchema, seatCommandSchema, type ArchivedExtinction, type SeatContext, type SeatViewProjection, type PublicCatalog } from '@stars/contracts';
+import { acceptCommand, advanceSimulation, createSimulation, createCivilization, projectSeat, publicCatalog, restoreSimulation, SimError } from '@stars/sim-core';
 import { RepositoryError, type SeatRepository, type SeatTransaction, type StoredState } from './repository.js';
 import { GOOGLE_CALLBACK_PATH } from './google-oidc.js';
 import { registerWebAuth, type WebAuthOptions } from './web-auth.js';
@@ -47,7 +47,7 @@ export function createApp(options:AppOptions){
     if(!Number.isFinite(saved.anchor_real_ms))throw new Error('Invalid snapshot clock');
     const state=restoreSimulation(saved.simulation);
     if (!sameContext(state.context, tx.context)) throw new Error('Persisted snapshot context mismatch');
-    advanceToRealSeconds(state,Math.max(state.t_real_s,(now()-saved.anchor_real_ms!)/1000));
+    advanceSimulation(state,Math.max(state.t_real_s,(now()-saved.anchor_real_ms!)/1000));
     return {state,anchor_real_ms:saved.anchor_real_ms!};
   };
   app.setErrorHandler((error,_req,reply)=>{
@@ -92,7 +92,7 @@ export function createApp(options:AppOptions){
   const webAuth = options.webAuth && registerWebAuth(app, options.webAuth, now);
   const currentSeat=<T>(player:WebPlayer,fn:(tx:SeatTransaction)=>Promise<T>)=>options.repository.transaction(seatScope(player.context),player.accountId,fn);
   const describeSeat=(state:ReturnType<typeof createCivilization>,anchor_real_ms:number,surveyRelease = LAUNCH_SURVEY)=>({
-    state:{simulation:state,anchor_real_ms},view:seatViewSchema.parse(projectSeat(state,surveyRelease)),catalog:publicCatalog(state),
+    state:{simulation:state,anchor_real_ms},view:projectSeat(state,surveyRelease),catalog:publicCatalog(state),
   });
   const readSeat=async(tx:SeatTransaction,player:WebPlayer)=>{
     const runtime=load(tx,player);
@@ -162,7 +162,7 @@ export function createApp(options:AppOptions){
         if(!(error instanceof SimError))throw error;
         http_status=error.statusCode;result={error:{code:error.code}};
       }
-      const projection=seatViewSchema.parse(projectSeat(runtime.state,release));
+      const projection=projectSeat(runtime.state,release);
       await tx.save({simulation:runtime.state,anchor_real_ms:runtime.anchor_real_ms},projection);
       const r={payload_hash,http_status,result}; await tx.record(command.principal.kind,command.command_id,r);return r;
     });

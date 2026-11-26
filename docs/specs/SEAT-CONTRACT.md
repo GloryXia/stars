@@ -40,7 +40,7 @@
 
 新派舰指令指定目标。服务端按当前生产力、实际航段和已有工程量结算。航线 `reported_progress` 为 0 至 1 的累计完成比例，仅在报告抵达后公开。工程未完工的航线与对应请求记为 `incomplete`，收到报告后可向该目标再发运输；完成后记为 `confirmed`。旧 `cargo` 字段仍可解析和幂等重试，新派舰忽略该字段。旧 `relay_only` 报告按半座据点折算后续工程量。[距离风险与工程进度](CIVILIZATION-CAPABILITIES.md#远征距离风险)
 
-有 `self.network.station_access` 的世代可通过 `request_station_access {node_id, dispatch_t, share_survey, term_years}` 向已确认或自治的远端据点发起协作请求（要求 `CONTROL_SPHERE_STEALTH` 权限，`dispatch_t > 0` 与 `share_survey` 至少启用一项）。请求按单程光时抵达当地，按当地当时可用库存对 `dispatch_t` 封顶批准，并在返程光时后写入 `survey_received` 与 `dispatch: {remaining_t, valid_until_sim_s}`；超过 `2d/c + 2 sim yr` 仍无回信则记 `timed_out: true`。节点损毁或永久解列会关闭未决请求与派遣授权。远程建设授权与多站观测样本联合解算仍待后续切片接入。[自治分支提案](../reviews/civilization-transitions-2026-11-19.md)
+有 `self.network.station_access` 的世代可通过 `request_station_access {node_id, dispatch_t, share_survey, term_years}` 向已确认或自治的远端据点发起协作请求（要求 `CONTROL_SPHERE_STEALTH` 权限，`dispatch_t > 0` 与 `share_survey` 至少启用一项）。无未决请求时可随时发起新请求更新或续签授权：请求按单程光时抵达当地，按当地当时可用库存对 `dispatch_t` 封顶批准，并在返程光时后替换更新 `dispatch: {remaining_t, valid_until_sim_s}` 及写入 `survey_received`；超过 `2d/c + 2 sim yr` 仍无回信则记 `timed_out: true`。节点损毁或永久解列会关闭未决请求与派遣授权。`self.network.home_freight.capacity_t` 另披露扣除维修预留后的母系通用构件仓容上限。远程建设授权与多站观测样本联合解算仍待后续切片接入。[自治分支提案](../reviews/civilization-transitions-2026-11-19.md)
 
 ### 关键因果与网络摘要约束
 1. **严禁超光速信息泄露与真空伪摩擦**：交叠边界告警 `kind: "boundary_contact"` 与交叠摩擦 `overlap_arrived` 均仅在共享恒星节点／中继／物理设施产生争夺且报告以光速抵达己方指挥核后方才生成与累加（`t_arrive_sim_s` 后可见；纯真空波壳交叉零摩擦）；若处于宿主 EM 波壳覆盖下，仅电磁通道杂波噪底 `N_local` 随实际抵达波前升高，中微子与引力波保持透明穿透。

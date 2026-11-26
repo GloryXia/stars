@@ -20,7 +20,7 @@ pnpm db:seed
 
 所有席位状态写入应使用 `withLockedSeat`：先检查 `account_id` 和当前世代，再在同一事务中读取/写入 `command_receipts`、更新 `state_snapshot` 和 `seat_knowledge_snapshots`。数据库层不会代替服务端进行授权或由世界真值生成客户端视图。PostgreSQL `bigint` 默认返回字符串，请在转为 JavaScript number 前验证安全整数范围。
 
-`pending_events` 与遗迹不级联删除，因此文明灭亡不删除在途事件或物理留存。`sectors` 中 lease 与 fencing 字段为 M3 预留；当前不宣称已实现多写者分片调度。`world_event_log`、checkpoint 与稀疏节点表同为后续权威写入接口准备。
+`pending_events` 与遗迹不级联删除，因此文明灭亡不删除在途事件或物理留存。`sectors` 中 lease 与 fencing 字段为 M3 预留；当前不宣称已实现多写者分片调度。`world_event_log`、checkpoint 与稀疏节点表同为后续权威写入接口准备。当前浏览器 OIDC 登录会话使用 `0002_web_accounts.sql` 中的 `web_sessions` 与 `web_login_attempts`，`0001_foundation.sql` 中的 `sessions` 表保持为后续 M3/WSS 会话扩展预留（切勿编辑历史迁移文件，以免破坏 SHA-256 校验）。
 
 `pnpm --filter @stars/database test` 使用 PGlite 执行真实 PostgreSQL SQL，覆盖迁移、跨世代外键、唯一时钟、指令幂等唯一键、事务回滚与灭绝留存。它不替代生产 PostgreSQL 的多连接锁和故障恢复测试。Compose 使用持久卷；停止服务用 `docker compose -f infra/compose.yaml stop`，避免对永续世界执行带 `-v` 的删除命令。
 

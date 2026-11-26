@@ -79,6 +79,7 @@ describe('renderer-independent playable foundation',()=>{
     const free=()=>session.state.view!['self.network'].home_freight!.stock;
     expect(await transfer(58.5)).toBe(true);
     expect(free()).toBe(1.5);
+    expect(session.state.view!['self.network'].home_freight?.capacity_t).toBe(1.5);
     expect(await session.send({type:'allocate_evolution_point',dimension:'obs'})).toBe(true);
     session.disconnect(); f.year(10); await session.connect('test-only');
     expect(telemetry().build_queue[0]).toMatchObject({status:'waiting_materials',material_shortage_t:3.5});
@@ -88,6 +89,7 @@ describe('renderer-independent playable foundation',()=>{
     expect(free()).toBe(1.5);
     expect(await transfer(-3.5)).toBe(true);
     expect(free()).toBe(0);
+    expect(session.state.view!['self.network'].home_freight?.capacity_t).toBe(5);
     expect(telemetry()).toMatchObject({home_grid:{spares:{reserved_t:55}},active_construction:{dimension:'obs',progress:0}});
   });
   it('discloses emergency power and the restoration time through the seat gateway after an offline impact',async()=>{
@@ -341,7 +343,7 @@ describe('renderer-independent playable foundation',()=>{
     expect(route()?.distanceLy).toBe(4);
     expect(await dispatch()).toBe(true);
     f.year(88); await session.refresh();
-    expect(progression(session.state.view).stage).toBe('develop_network');
+    expect(progression(session.state.view)).toEqual({ stage: 'develop_network', canDispatch: true });
   });
   it('prepares both homeworld facilities offline, then responds to an impact warning without dispatching',async()=>{
     const f=setup(), session=f.client();
@@ -457,6 +459,7 @@ describe('renderer-independent playable foundation',()=>{
     expect(telemetry().n_eff_stars).toBe(3);
     await visit(1459.5);
     expect(telemetry()).toMatchObject({n_eff_stars:4,active_sync_span_ly:5});
+    expect(progression(session.state.view)).toEqual({stage:'develop_network',canDispatch:false});
     await visit(1900);
     expect(tierUpgradeStage(session.state.view,3)).toBe('ready');
     expect(await session.send({type:'allocate_evolution_point',dimension:'k_tier_up'})).toBe(true);

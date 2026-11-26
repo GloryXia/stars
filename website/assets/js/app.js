@@ -2,12 +2,12 @@
 (function () {
   // Reserved integration hooks for M3/M4 backend & app store release
   window.__STARS_ENDPOINTS__ = window.__STARS_ENDPOINTS__ || {
-    authOidcGoogle: '/auth/oidc/google',
-    authOidcApple: '/auth/oidc/apple',
+    authOidcGoogle: '/api/auth/google/start',
+    authOidcApple: '/api/auth/apple/start',
     authLogin: '/auth/login',
     authRegister: '/auth/register',
     wsGateway: 'wss://gateway.beyondlightcone.org/ws',
-    webClientDev: 'http://127.0.0.1:5178',
+    webClientDev: 'http://localhost:5173',
     webClientDist: '../apps/web-client/dist/',
     iosAppStore: null,
     iosTestFlight: null,

@@ -468,14 +468,15 @@ export function homeFreight(state:EvolutionState,now:number) {
     const peakSurplus=surplusYears*(surplusAtStart+Math.max(0,extraction-endPacking))/2;
     const overflow=Math.max(0,raw.stock_t+peakSurplus-RAW_CAPACITY_T);
     const available=Math.max(0,raw.stock_t+extraction*years-overflow);
-    const made=Math.min(supply,available,freeDepotCapacity(state)-depot.stock);
-    const stock=Math.min(freeDepotCapacity(state),depot.stock+made);
+    const capacity_t=freeDepotCapacity(state);
+    const made=Math.min(supply,available,capacity_t-depot.stock);
+    const stock=Math.min(capacity_t,depot.stock+made);
     const stock_t=Math.max(0,Math.min(RAW_CAPACITY_T,available-made));
     const running=state.halted_sim_ms===null;
     const packing=running ? lineRate-constructionRate : 0;
-    const output=stock>=freeDepotCapacity(state) ? 0 : Math.min(packing,stock_t>0 ? Infinity : extraction);
+    const output=stock>=capacity_t ? 0 : Math.min(packing,stock_t>0 ? Infinity : extraction);
     const mining=stock_t>=RAW_CAPACITY_T ? Math.min(extraction,output) : extraction;
-    return {stock,construction_rate:running ? constructionRate : 0,packing_rate:packing,
+    return {stock,capacity_t,construction_rate:running ? constructionRate : 0,packing_rate:packing,
       feedstock:{stock_t,capacity_t:RAW_CAPACITY_T,extraction_power_fraction:raw.extraction_power_fraction,
         mining_t_per_year:running ? mining : 0,components_t_per_year:output}};
   }
