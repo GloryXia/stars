@@ -9,7 +9,8 @@
   <link rel="icon" type="image/svg+xml" href="./assets/img/favicon.svg">
   <link rel="stylesheet" href="./assets/css/main.css">
   <script defer src="./assets/js/i18n.js"></script>
-  <script defer src="./assets/js/starfield.js"></script>
+  <script defer src="./assets/js/galaxy-geometry.js"></script>
+  <script defer src="./assets/js/galaxy-hero.js"></script>
   <script defer src="./assets/js/app.js"></script>
 </head>
 <body>
@@ -62,8 +63,12 @@
 
   <main>
     <!-- Hero 银河系文明模拟 -->
-    <section id="hero-stage" class="hero">
-      <canvas id="hero-canvas" class="hero-canvas" aria-hidden="true"></canvas>
+    <section id="hero-stage" class="hero" data-galaxy-state="still">
+      <div class="hero-visual">
+        <canvas id="hero-canvas" class="hero-canvas" role="img" aria-hidden="true"
+          aria-label="银河系斜俯视图，可用方向键调整视角" data-i18n-aria-label="hero.view.label"></canvas>
+        <span id="galaxy-view-hint" class="hero-view-hint" data-i18n="hero.view.hint" hidden>拖动调整视角</span>
+      </div>
 
       <div class="container hero-telemetry-top">
         <div class="telemetry-pill-group">

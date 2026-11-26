@@ -26,6 +26,16 @@ python3 -m http.server 4173 --bind 127.0.0.1 -d website
 
 随后访问 `http://127.0.0.1:4173/`。
 
+首页用 WebGL 2 渲染恒星、尘埃和气体粒子，静态首帧由同一场景导出。旋臂和银棒与文明点位示意图共用几何参数，可从仓库根目录重新导出。
+
+```bash
+python3 scripts/calibration/generate_civilization_layout.py --website-geometry website/assets/js/galaxy-geometry.js
+```
+
+银河覆盖首页首屏。拖动银河或在画布获得焦点后使用方向键可调整俯瞰角度。
+
+几何模型使用 [Reid 等的脉泽测距拟合](https://arxiv.org/html/1910.03357)绘制四条主旋臂和局部臂。缺少直接测距的区段以较淡的推断曲线衔接。[Wegg 等的银棒观测](https://arxiv.org/abs/1504.01401)为长银棒提供约 5 kpc 半长和约 30° 的日心朝向，[Wegg 与 Gerhard 的核球测绘](https://arxiv.org/abs/1308.0593)提供了沿三个轴的密度尺度。
+
 ### Nginx 示例配置（可选 301 去 `.html` + 目录默认首页）
 
 若部署到 Nginx，使用常规目录首页即可隐去 `.html`，也可加一条规则将直接访问 `.html` 的请求 301 重定向到洁净路由：

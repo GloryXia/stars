@@ -55,16 +55,19 @@
     const btn = document.getElementById('pure-sky-btn');
     const hero = document.getElementById('hero-stage');
     if (!btn || !hero || !window.StarsI18n) return;
+    const panels = hero.querySelectorAll('.hero-content, .hero-telemetry-bottom');
 
     const updateBtn = () => {
       const active = hero.classList.contains('is-pure-sky');
       btn.setAttribute('aria-pressed', String(active));
       btn.textContent = window.StarsI18n.t(active ? 'hero.puresky.exit' : 'hero.puresky');
+      panels.forEach(panel => { panel.inert = active; });
     };
 
     btn.addEventListener('click', () => {
       hero.classList.toggle('is-pure-sky');
       updateBtn();
+      document.dispatchEvent(new Event('stars:skychange'));
     });
     document.addEventListener('stars:localechange', updateBtn);
     updateBtn();

@@ -40,6 +40,7 @@ def main() -> None:
     curves = data["ensemble_curves"]
     summary = data["summary"]
     fit = data["human_curve_fit"]
+    sector_count = data["sector_registry_summary"]["total_addressed_sectors"]
 
     svg: list[str] = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}">',
@@ -60,7 +61,7 @@ def main() -> None:
         '<text x="75" y="34" class="title">Beyond the Light Cone (v0.18.0) — 5-Strategy Continuous Galactic Ensemble (N = 1,000 / strategy, Unattended No-L1)</text>',
         (
             f'<text x="75" y="54" class="subtitle">'
-            f'2,700 Numbered Sectors (GHZ Birth Weight + Instability Index) | Human Curve Fit R2_log = {fit["r2_log"]:.4f} | '
+            f'{sector_count:,} Numbered Sectors (GHZ Birth Weight + Instability Index) | Human Curve Fit R2_log = {fit["r2_log"]:.4f} | '
             f'Single-Planet Biosphere Bottleneck + Realistic Astrophysical Hazards'
             f'</text>'
         ),
@@ -168,7 +169,7 @@ def main() -> None:
 
     svg.append(
         f'<text x="75" y="{H - 22}" class="note">'
-        f'Sim Engine: scripts/calibration/sim_civ_dynamics.py (2,700 Numbered Galactic Sectors + Continuous Physical Hazards, EM/nu/GW + 0.10c Expeditions) | 5,000 sim yr | dt = 5y'
+        f'Sim Engine: scripts/calibration/sim_civ_dynamics.py ({sector_count:,} Numbered Galactic Sectors + Continuous Physical Hazards, EM/nu/GW + 0.10c Expeditions) | 5,000 sim yr | dt = 5y'
         f'</text>'
     )
     svg.append('</svg>')

@@ -19,92 +19,160 @@
     "terminal_ratio": 169.56
   },
   "sector_registry_summary": {
-    "total_addressed_sectors": 2700,
-    "radial_rings": 25,
-    "azimuth_sectors": 36,
+    "total_addressed_sectors": 9999,
+    "radial_rings": 50,
+    "azimuth_sectors_per_ring": [
+      1,
+      4,
+      7,
+      9,
+      12,
+      15,
+      17,
+      20,
+      23,
+      25,
+      28,
+      31,
+      33,
+      36,
+      39,
+      41,
+      44,
+      47,
+      49,
+      52,
+      55,
+      57,
+      60,
+      63,
+      65,
+      68,
+      71,
+      73,
+      76,
+      79,
+      81,
+      84,
+      87,
+      89,
+      92,
+      95,
+      97,
+      100,
+      103,
+      105,
+      108,
+      111,
+      113,
+      116,
+      119,
+      121,
+      124,
+      127,
+      129,
+      132
+    ],
+    "area_per_sector_ly2": 2356430.13,
     "vertical_layers": 3,
     "bands": {
-      "core_R00_R04_lt10k": {
-        "sector_count": 540,
-        "birth_share_pct": 6.48,
-        "mean_instability": 0.634,
-        "midplane_mean_instability": 0.716,
-        "mean_rho_star": 0.04175
+      "core_R00_R09": {
+        "radial_bounds_ly": [
+          0.0,
+          9987.99
+        ],
+        "sector_count": 399,
+        "birth_share_pct": 6.49,
+        "mean_instability": 0.548,
+        "midplane_mean_instability": 0.644,
+        "mean_rho_star": 0.02557
       },
-      "inner_arm_R05_R08_10k_18k": {
-        "sector_count": 432,
-        "birth_share_pct": 31.62,
-        "mean_instability": 0.296,
-        "midplane_mean_instability": 0.399,
-        "mean_rho_star": 0.00645
+      "inner_arm_R10_R17": {
+        "radial_bounds_ly": [
+          9987.99,
+          18000.9
+        ],
+        "sector_count": 897,
+        "birth_share_pct": 31.57,
+        "mean_instability": 0.288,
+        "midplane_mean_instability": 0.39,
+        "mean_rho_star": 0.00615
       },
-      "ghz_solar_R09_R16_18k_34k": {
-        "sector_count": 864,
-        "birth_share_pct": 51.14,
-        "mean_instability": 0.14,
-        "midplane_mean_instability": 0.188,
-        "mean_rho_star": 0.00169
+      "ghz_solar_R18_R33": {
+        "radial_bounds_ly": [
+          18000.9,
+          33998.02
+        ],
+        "sector_count": 3327,
+        "birth_share_pct": 51.15,
+        "mean_instability": 0.134,
+        "midplane_mean_instability": 0.179,
+        "mean_rho_star": 0.00154
       },
-      "outer_rim_R17_R24_gt34k": {
-        "sector_count": 864,
-        "birth_share_pct": 10.75,
-        "mean_instability": 0.08,
-        "midplane_mean_instability": 0.091,
-        "mean_rho_star": 0.00035
+      "outer_rim_R34_R49": {
+        "radial_bounds_ly": [
+          33998.02,
+          50000.0
+        ],
+        "sector_count": 5376,
+        "birth_share_pct": 10.78,
+        "mean_instability": 0.079,
+        "midplane_mean_instability": 0.09,
+        "mean_rho_star": 0.00034
       }
     },
     "sample_sectors": {
-      "SEC-R00-A00-ZM": {
-        "r_gal_ly": 1000.0,
+      "SEC-R00-A000-ZM": {
+        "r_gal_ly": 612.4,
         "z_ly": 0.0,
-        "rho_star": 0.10217,
-        "instability_index": 0.832,
-        "birth_share_pct": 0.0004,
-        "progenitor_prob": 0.00183,
+        "rho_star": 0.12109,
+        "instability_index": 0.857,
+        "birth_share_pct": 0.0021,
+        "progenitor_prob": 0.00193,
         "r_orb_mult": 1.15
       },
-      "SEC-R02-A00-ZM": {
-        "r_gal_ly": 5000.0,
+      "SEC-R05-A000-ZM": {
+        "r_gal_ly": 5511.63,
         "z_ly": 0.0,
-        "rho_star": 0.04674,
-        "instability_index": 0.779,
-        "birth_share_pct": 0.0017,
-        "progenitor_prob": 0.00352,
+        "rho_star": 0.03407,
+        "instability_index": 0.637,
+        "birth_share_pct": 0.0102,
+        "progenitor_prob": 0.00103,
         "r_orb_mult": 1.15
       },
-      "SEC-R06-A15-ZM": {
-        "r_gal_ly": 13000.0,
+      "SEC-R13-A029-ZM": {
+        "r_gal_ly": 13500.68,
         "z_ly": 0.0,
-        "rho_star": 0.01865,
-        "instability_index": 0.615,
-        "birth_share_pct": 0.0139,
-        "progenitor_prob": 0.01179,
-        "r_orb_mult": 1.122
+        "rho_star": 0.00551,
+        "instability_index": 0.269,
+        "birth_share_pct": 0.0599,
+        "progenitor_prob": 0.00037,
+        "r_orb_mult": 1.118
       },
-      "SEC-R13-A10-ZM": {
-        "r_gal_ly": 27000.0,
+      "SEC-R26-A020-ZM": {
+        "r_gal_ly": 26503.68,
         "z_ly": 0.0,
-        "rho_star": 0.00296,
-        "instability_index": 0.204,
-        "birth_share_pct": 0.1125,
-        "progenitor_prob": 0.00091,
-        "r_orb_mult": 0.996
+        "rho_star": 0.00293,
+        "instability_index": 0.2,
+        "birth_share_pct": 0.0296,
+        "progenitor_prob": 0.00068,
+        "r_orb_mult": 1.001
       },
-      "SEC-R13-A20-ZM": {
-        "r_gal_ly": 27000.0,
+      "SEC-R26-A037-ZM": {
+        "r_gal_ly": 26503.68,
         "z_ly": 0.0,
-        "rho_star": 0.00189,
-        "instability_index": 0.143,
-        "birth_share_pct": 0.1025,
-        "progenitor_prob": 0.00014,
-        "r_orb_mult": 0.996
+        "rho_star": 0.00336,
+        "instability_index": 0.223,
+        "birth_share_pct": 0.0293,
+        "progenitor_prob": 0.00139,
+        "r_orb_mult": 1.001
       },
-      "SEC-R22-A00-ZS": {
-        "r_gal_ly": 45000.0,
+      "SEC-R44-A000-ZS": {
+        "r_gal_ly": 44503.63,
         "z_ly": -550.0,
         "rho_star": 0.00025,
         "instability_index": 0.072,
-        "birth_share_pct": 0.0061,
+        "birth_share_pct": 0.0009,
         "progenitor_prob": 0.0001,
         "r_orb_mult": 0.88
       }

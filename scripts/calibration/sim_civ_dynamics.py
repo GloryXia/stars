@@ -139,11 +139,36 @@ ND_BEAM_DWELL_S = 1.0 * SIM_YR_S
 ND_BEAM_PHI_KILL_0_J_M2 = 2.0e16
 
 
+SECTOR_RING_COUNT = 50
+SECTOR_RADIUS_LY = 50000.0
+SECTOR_CELLS_PER_LAYER = 3333
+# Round the cumulative area at each nominal 1,000 ly boundary to whole cells.
+SECTOR_CUMULATIVE_CELLS = tuple(
+    round(SECTOR_CELLS_PER_LAYER * (i / SECTOR_RING_COUNT) ** 2)
+    for i in range(SECTOR_RING_COUNT + 1)
+)
+SECTOR_RING_EDGES_LY = tuple(
+    SECTOR_RADIUS_LY * math.sqrt(cells / SECTOR_CELLS_PER_LAYER) for cells in SECTOR_CUMULATIVE_CELLS
+)
+SECTOR_AZIMUTH_COUNTS = tuple(
+    outer - inner for inner, outer in zip(SECTOR_CUMULATIVE_CELLS, SECTOR_CUMULATIVE_CELLS[1:])
+)
+SECTOR_AZIMUTH_EDGES = tuple(
+    tuple(math.radians(i * 360 / count) for i in range(count)) for count in SECTOR_AZIMUTH_COUNTS
+)
+SECTOR_LAYER_HALF_HEIGHT_LY = 275.0
+SECTOR_LAYER_CENTERS = (('ZS', -2 * SECTOR_LAYER_HALF_HEIGHT_LY), ('ZM', 0.0), ('ZN', 2 * SECTOR_LAYER_HALF_HEIGHT_LY))
+SECTOR_MAX_HEIGHT_LY = 3 * SECTOR_LAYER_HALF_HEIGHT_LY
+BIRTH_SAMPLE_RING_WIDTH_LY = 2000.0
+BIRTH_SAMPLE_AZIMUTH_COUNT = 36
+BIRTH_SAMPLE_AZIMUTH_STEP = math.tau / BIRTH_SAMPLE_AZIMUTH_COUNT
+
+
 @dataclass(frozen=True)
 class GalacticSector:
-    sector_id: str      # e.g. "SEC-R13-A10-ZM" (2,700 addressed macro sectors replacing 1.5e11 star rows)
-    r_idx: int          # 0..24 (2,000 ly radial rings from galactic center to 50,000 ly edge)
-    a_idx: int          # 0..35 (10-degree azimuthal sectors across 4 spiral arms)
+    sector_id: str      # e.g. "SEC-R26-A020-ZM"
+    r_idx: int          # 0..49, measured outward from the galactic center
+    a_idx: int          # 0..SECTOR_AZIMUTH_COUNTS[r_idx]-1
     z_tag: str          # "ZS" | "ZM" | "ZN" (-550 / 0 / +550 ly vertical bands)
     r_gal_ly: float
     theta_rad: float
@@ -211,7 +236,7 @@ def _galactic_field_at(
     core_rad = math.exp(-math.sqrt(r_gal_ly ** 2 + (1.3 * z_ly) ** 2) / 6800.0)
     instability = max(0.03, min(0.98, 0.06 + 0.34 * tide_term + 0.30 * ob_term + 0.50 * core_rad))
 
-    # Native complex-civilization birth weight: sector star count * rocky-planet metallicity * sterilization survival
+    # The polar sampling grid has constant dR and dθ, so its volume is proportional to R.
     n_stars_rel = rho_star * max(500.0, r_gal_ly)
     p_metal = min(
         1.0,
@@ -235,19 +260,29 @@ def _galactic_field_at(
     return arm_factor, rho_star, instability, birth_weight, p_prog, r_orb_mult
 
 
-def build_galactic_sector_registry() -> Tuple[List[GalacticSector], List[float]]:
-    """Build deterministic metadata registry for 2,700 macro galactic sectors (25 radial x 36 azimuth x 3 vertical)."""
+def sector_id_for_coords(r_gal_ly: float, theta_rad: float, z_ly: float) -> str:
+    """Address a point in the modeled disk, with azimuth measured from +X toward +Y."""
+    if not (0.0 <= r_gal_ly <= SECTOR_RADIUS_LY and math.isfinite(theta_rad) and abs(z_ly) <= SECTOR_MAX_HEIGHT_LY):
+        raise ValueError('Coordinates are outside the galactic sector registry')
+    r_idx = min(SECTOR_RING_COUNT - 1, bisect.bisect_right(SECTOR_RING_EDGES_LY, r_gal_ly) - 1)
+    # Azimuth is undefined on the axis. Use the canonical first sector there.
+    a_idx = 0 if r_gal_ly == 0.0 else bisect.bisect_right(SECTOR_AZIMUTH_EDGES[r_idx], theta_rad % math.tau) - 1
+    z_tag = 'ZM' if abs(z_ly) <= SECTOR_LAYER_HALF_HEIGHT_LY else ('ZN' if z_ly > 0.0 else 'ZS')
+    return f'SEC-R{r_idx:02d}-A{a_idx:03d}-{z_tag}'
+
+
+def build_galactic_sector_registry() -> List[GalacticSector]:
+    """Sample the fields at the center in area and azimuth of each equal-volume sector."""
     sectors: List[GalacticSector] = []
-    cdf: List[float] = []
-    cum_w = 0.0
-    for r_idx in range(25):
-        r_gal = r_idx * 2000.0 + 1000.0
-        for a_idx in range(36):
-            theta = (a_idx + 0.5) * (2.0 * math.pi / 36.0)
-            for z_tag, z_ly in (("ZS", -550.0), ("ZM", 0.0), ("ZN", 550.0)):
+    for r_idx, count in enumerate(SECTOR_AZIMUTH_COUNTS):
+        inner, outer = SECTOR_RING_EDGES_LY[r_idx:r_idx + 2]
+        r_gal = math.sqrt((inner * inner + outer * outer) / 2)
+        for a_idx in range(count):
+            theta = (a_idx + 0.5) * math.tau / count
+            for z_tag, z_ly in SECTOR_LAYER_CENTERS:
                 arm, rho, instab, birth_w, p_prog, r_orb_mult = _galactic_field_at(r_gal, theta, z_ly)
                 sec = GalacticSector(
-                    sector_id=f"SEC-R{r_idx:02d}-A{a_idx:02d}-{z_tag}",
+                    sector_id=sector_id_for_coords(r_gal, theta, z_ly),
                     r_idx=r_idx,
                     a_idx=a_idx,
                     z_tag=z_tag,
@@ -257,24 +292,36 @@ def build_galactic_sector_registry() -> Tuple[List[GalacticSector], List[float]]
                     arm_factor=arm,
                     rho_star=rho,
                     instability_index=instab,
-                    birth_weight=birth_w,
+                    # All sectors have the same volume, so remove the polar grid's Jacobian.
+                    birth_weight=birth_w / max(500.0, r_gal),
                     progenitor_prob=p_prog,
                     r_orb_mult=r_orb_mult,
                 )
                 sectors.append(sec)
-                cum_w += birth_w
-                cdf.append(cum_w)
-    return sectors, cdf
+    return sectors
 
 
-GALACTIC_SECTORS, GALACTIC_SECTOR_CDF = build_galactic_sector_registry()
+GALACTIC_SECTORS = build_galactic_sector_registry()
 
 
-def sector_id_for_coords(r_gal_ly: float, theta_rad: float, z_ly: float) -> str:
-    r_idx = min(24, max(0, int(r_gal_ly // 2000.0)))
-    a_idx = int((theta_rad % (2.0 * math.pi)) / (2.0 * math.pi / 36.0)) % 36
-    z_tag = "ZM" if abs(z_ly) <= 275.0 else ("ZN" if z_ly > 0.0 else "ZS")
-    return f"SEC-R{r_idx:02d}-A{a_idx:02d}-{z_tag}"
+def build_birth_sampling_grid() -> Tuple[List[Tuple[float, float, float, float]], List[float]]:
+    """Keep the calibrated cradle distribution independent of the addressing grid."""
+    centers = []
+    cdf = []
+    total = 0.0
+    for ring in range(int(SECTOR_RADIUS_LY / BIRTH_SAMPLE_RING_WIDTH_LY)):
+        radius = (ring + 0.5) * BIRTH_SAMPLE_RING_WIDTH_LY
+        for angle in range(BIRTH_SAMPLE_AZIMUTH_COUNT):
+            theta = (angle + 0.5) * BIRTH_SAMPLE_AZIMUTH_STEP
+            for _, height in SECTOR_LAYER_CENTERS:
+                arm, _, _, weight, _, _ = _galactic_field_at(radius, theta, height)
+                centers.append((radius, theta, height, arm))
+                total += weight
+                cdf.append(total)
+    return centers, cdf
+
+
+BIRTH_SAMPLE_CENTERS, BIRTH_SAMPLE_CDF = build_birth_sampling_grid()
 
 
 def compute_galactic_environment(
@@ -285,9 +332,9 @@ def compute_galactic_environment(
     age_gyr: float,
     debris_scatter: float = 1.0,
     theta_rad: float = 1.80,
-    sector_id: Optional[str] = None,
 ) -> GalacticEnvironment:
     """Derive continuous astrophysical hazard rates & metallicity inside a numbered galactic sector."""
+    sector_id = sector_id_for_coords(r_gal_ly, theta_rad, z_ly)
     arm_calc, rho_star, instab, birth_w, p_prog, r_orb_mult = _galactic_field_at(r_gal_ly, theta_rad, z_ly)
     arm_factor = arm_calc if arm_factor_override is None else arm_factor_override
     if arm_factor_override is not None:
@@ -323,10 +370,8 @@ def compute_galactic_environment(
     b1a_base_collapse = 0.14 * min(1.0, max(0.0, b1a - 0.60) / 1.00)
     b3_k_drop = 0.015 + 0.012 * min(1.0, max(0.0, flare_index - 0.35) / 1.5)
     hazard_score = b1b + 0.40 * b2 + 0.60 * expected_b4_60 + 0.02 * b1a
-    resolved_sec_id = sector_id or sector_id_for_coords(r_gal_ly, theta_rad, z_ly)
-
     return GalacticEnvironment(
-        sector_id=resolved_sec_id,
+        sector_id=sector_id,
         sector_instability=instab,
         birth_weight=birth_w,
         r_gal_ly=r_gal_ly,
@@ -358,23 +403,24 @@ SOLAR_ANALOG_ENV = compute_galactic_environment(
     age_gyr=4.6,
     debris_scatter=1.0,
     theta_rad=1.80,
-    sector_id="SEC-R13-A10-ZM",
 )
 
 
 def sample_galactic_environment(rng: random.Random) -> GalacticEnvironment:
-    """Sample a numbered galactic sector by realistic GHZ birth weight, then continuous intra-sector star traits."""
-    pick = rng.uniform(0.0, GALACTIC_SECTOR_CDF[-1])
-    sec_idx = bisect.bisect_left(GALACTIC_SECTOR_CDF, pick)
-    sec = GALACTIC_SECTORS[min(sec_idx, len(GALACTIC_SECTORS) - 1)]
+    """Sample continuous cradle coordinates and stellar traits from the calibrated birth grid."""
+    pick = rng.uniform(0.0, BIRTH_SAMPLE_CDF[-1])
+    index = bisect.bisect_left(BIRTH_SAMPLE_CDF, pick)
+    r_center, theta_center, z_center, arm_factor = BIRTH_SAMPLE_CENTERS[index]
 
-    r_gal = max(500.0, min(49500.0, sec.r_gal_ly + rng.uniform(-1000.0, 1000.0)))
-    theta = sec.theta_rad + rng.uniform(-math.pi / 36.0, math.pi / 36.0)
-    z_ly = max(-1100.0, min(1100.0, sec.z_ly + rng.uniform(-275.0, 275.0)))
+    half_ring = BIRTH_SAMPLE_RING_WIDTH_LY / 2
+    half_sector = BIRTH_SAMPLE_AZIMUTH_STEP / 2
+    r_gal = max(500.0, min(SECTOR_RADIUS_LY - 500.0, r_center + rng.uniform(-half_ring, half_ring)))
+    theta = theta_center + rng.uniform(-half_sector, half_sector)
+    z_ly = z_center + rng.uniform(-SECTOR_LAYER_HALF_HEIGHT_LY, SECTOR_LAYER_HALF_HEIGHT_LY)
 
     spec_r = rng.random()
     spectral_type = "K" if spec_r < 0.36 else ("M" if spec_r < 0.68 else ("G" if spec_r < 0.94 else "F"))
-    arm_young_prob = min(0.45, max(0.08, 0.12 + 0.25 * max(0.0, sec.arm_factor - 1.0)))
+    arm_young_prob = min(0.45, max(0.08, 0.12 + 0.25 * max(0.0, arm_factor - 1.0)))
     if rng.random() < arm_young_prob:
         age_gyr = rng.uniform(0.25, 2.2)
     else:
@@ -390,7 +436,6 @@ def sample_galactic_environment(rng: random.Random) -> GalacticEnvironment:
         age_gyr=age_gyr,
         debris_scatter=debris_scatter,
         theta_rad=theta,
-        sector_id=sec.sector_id,
     )
 
 BAR_D_CIV = 600.0
@@ -2305,10 +2350,46 @@ def verify_acceptance_cases() -> None:
     assert r9["e_earned"] > 10.0 and r9["k_end"] > 1.1, "R9 queue auto-resume failed"
 
     # Continuous Galactic Sector Registry & Physical Hazard Field Checks:
-    # (a) 2,700 macro numbered sectors cover the 100,000 ly disk without storing 1.5e11 background stars
-    assert len(GALACTIC_SECTORS) == 2700, f"Expected 2700 macro sectors, got {len(GALACTIC_SECTORS)}"
-    core_secs = [s for s in GALACTIC_SECTORS if s.r_idx <= 4]
-    ghz_secs = [s for s in GALACTIC_SECTORS if 9 <= s.r_idx <= 16]
+    # (a) 9,999 numbered sectors cover the 100,000 ly disk without storing 1.5e11 background stars
+    assert len(GALACTIC_SECTORS) == len({s.sector_id for s in GALACTIC_SECTORS}) == 9999
+    assert all(s.sector_id == f'SEC-R{s.r_idx:02d}-A{s.a_idx:03d}-{s.z_tag}' for s in GALACTIC_SECTORS)
+    assert SOLAR_ANALOG_ENV.sector_id == 'SEC-R26-A020-ZM'
+    assert sector_id_for_coords(0.0, math.pi, 0.0) == 'SEC-R00-A000-ZM'
+    assert sector_id_for_coords(50000.0, math.tau, 825.0) == 'SEC-R49-A000-ZN'
+    assert sector_id_for_coords(50000.0, math.nextafter(0.0, -math.inf), -825.0) == 'SEC-R49-A131-ZS'
+    cell_area = math.pi * SECTOR_RADIUS_LY ** 2 / SECTOR_CELLS_PER_LAYER
+    for ring, edges in enumerate(SECTOR_AZIMUTH_EDGES):
+        inner, outer = SECTOR_RING_EDGES_LY[ring:ring + 2]
+        assert math.isclose(math.pi * (outer ** 2 - inner ** 2) / len(edges), cell_area)
+        assert sector_id_for_coords(inner, 0.0, 0.0) == f'SEC-R{ring:02d}-A000-ZM'
+        if ring > 0:
+            assert sector_id_for_coords(math.nextafter(inner, -math.inf), 0.0, 0.0) == f'SEC-R{ring-1:02d}-A000-ZM'
+        for i, boundary in enumerate(edges[1:], start=1):
+            assert sector_id_for_coords(inner, boundary, 0.0) == f'SEC-R{ring:02d}-A{i:03d}-ZM'
+            assert sector_id_for_coords(inner, math.nextafter(boundary, -math.inf), 0.0) == f'SEC-R{ring:02d}-A{i-1:03d}-ZM'
+    for height, layer in [(-275.1, 'ZS'), (-275.0, 'ZM'), (275.0, 'ZM'), (275.1, 'ZN')]:
+        assert sector_id_for_coords(26600.0, math.radians(105), height) == f'SEC-R26-A020-{layer}'
+    for point in [(-1, 0, 0), (50001, 0, 0), (27000, 0, 826), (27000, math.inf, 0), (27000, 0, math.nan)]:
+        try:
+            sector_id_for_coords(*point)
+        except ValueError:
+            continue
+        raise AssertionError(f'Out-of-bounds sector coordinates accepted: {point}')
+
+    # Crossing an address boundary does not replace the continuously evaluated field.
+    radial_boundary = SECTOR_RING_EDGES_LY[27]
+    azimuth_boundary = SECTOR_AZIMUTH_EDGES[26][20]
+    near_boundary_pairs = [
+        ((radial_boundary - 0.1, 0.0, 1.8), (radial_boundary + 0.1, 0.0, 1.8)),
+        ((26600.0, 274.9, 1.8), (26600.0, 275.1, 1.8)),
+        ((26600.0, 0.0, azimuth_boundary - 1e-6), (26600.0, 0.0, azimuth_boundary + 1e-6)),
+    ]
+    for a, b in near_boundary_pairs:
+        left, right = [compute_galactic_environment(r, z, None, 'G', 4.6, theta_rad=theta) for r, z, theta in (a, b)]
+        assert left.sector_id != right.sector_id
+        assert math.isclose(left.b1a_per_1000yr, right.b1a_per_1000yr, rel_tol=0.002)
+    core_secs = [s for s in GALACTIC_SECTORS if s.r_gal_ly < 10000.0]
+    ghz_secs = [s for s in GALACTIC_SECTORS if 18000.0 <= s.r_gal_ly < 34000.0]
     tot_birth_w = sum(s.birth_weight for s in GALACTIC_SECTORS)
     core_birth_share = sum(s.birth_weight for s in core_secs) / tot_birth_w
     ghz_birth_share = sum(s.birth_weight for s in ghz_secs) / tot_birth_w
@@ -2326,7 +2407,7 @@ def verify_acceptance_cases() -> None:
     zero_bursts = generate_b4_catalog_events(
         random.Random(902),
         horizon=5000.0,
-        env=compute_galactic_environment(42000.0, 900.0, 0.50, "K", 8.0, 1.0),
+        env=compute_galactic_environment(42000.0, 800.0, 0.50, "K", 8.0, 1.0),
         star_catalog=[StarNode(0, 0.0, 1.0, (0.0, 0.0, 0.0), False, True, True, False, True, False)],
     )
     assert isinstance(zero_bursts, list)
@@ -2498,16 +2579,17 @@ def summarize_env_slice(
 def summarize_sector_registry() -> Dict:
     tot_w = sum(s.birth_weight for s in GALACTIC_SECTORS)
     bands = [
-        ("core_R00_R04_lt10k", 0, 4),
-        ("inner_arm_R05_R08_10k_18k", 5, 8),
-        ("ghz_solar_R09_R16_18k_34k", 9, 16),
-        ("outer_rim_R17_R24_gt34k", 17, 24),
+        ("core_R00_R09", 0, 9),
+        ("inner_arm_R10_R17", 10, 17),
+        ("ghz_solar_R18_R33", 18, 33),
+        ("outer_rim_R34_R49", 34, 49),
     ]
     band_stats = {}
     for bname, lo, hi in bands:
         sub = [s for s in GALACTIC_SECTORS if lo <= s.r_idx <= hi]
         zm_sub = [s for s in sub if s.z_tag == "ZM"]
         band_stats[bname] = {
+            "radial_bounds_ly": [round(SECTOR_RING_EDGES_LY[lo], 2), round(SECTOR_RING_EDGES_LY[hi + 1], 2)],
             "sector_count": len(sub),
             "birth_share_pct": round(100.0 * sum(s.birth_weight for s in sub) / tot_w, 2),
             "mean_instability": round(sum(s.instability_index for s in sub) / len(sub), 3),
@@ -2515,19 +2597,19 @@ def summarize_sector_registry() -> Dict:
             "mean_rho_star": round(sum(s.rho_star for s in sub) / len(sub), 5),
         }
     sample_ids = [
-        "SEC-R00-A00-ZM",
-        "SEC-R02-A00-ZM",
-        "SEC-R06-A15-ZM",
-        "SEC-R13-A10-ZM",
-        "SEC-R13-A20-ZM",
-        "SEC-R22-A00-ZS",
+        sector_id_for_coords(0.0, 0.0, 0.0),
+        sector_id_for_coords(5000.0, 0.0, 0.0),
+        sector_id_for_coords(13000.0, math.radians(295), 0.0),
+        SOLAR_ANALOG_ENV.sector_id,
+        sector_id_for_coords(26600.0, math.radians(190), 0.0),
+        sector_id_for_coords(45000.0, 0.0, -550.0),
     ]
     by_id = {s.sector_id: s for s in GALACTIC_SECTORS}
     samples = {}
     for sid in sample_ids:
         sc = by_id[sid]
         samples[sid] = {
-            "r_gal_ly": sc.r_gal_ly,
+            "r_gal_ly": round(sc.r_gal_ly, 2),
             "z_ly": sc.z_ly,
             "rho_star": round(sc.rho_star, 5),
             "instability_index": round(sc.instability_index, 3),
@@ -2537,9 +2619,10 @@ def summarize_sector_registry() -> Dict:
         }
     return {
         "total_addressed_sectors": len(GALACTIC_SECTORS),
-        "radial_rings": 25,
-        "azimuth_sectors": 36,
-        "vertical_layers": 3,
+        "radial_rings": SECTOR_RING_COUNT,
+        "azimuth_sectors_per_ring": list(SECTOR_AZIMUTH_COUNTS),
+        "area_per_sector_ly2": round(math.pi * SECTOR_RADIUS_LY ** 2 / SECTOR_CELLS_PER_LAYER, 2),
+        "vertical_layers": len(SECTOR_LAYER_CENTERS),
         "bands": band_stats,
         "sample_sectors": samples,
     }

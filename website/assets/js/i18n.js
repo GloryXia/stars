@@ -25,6 +25,8 @@
       'hero.cta.register': '注册',
       'hero.puresky': '纯享星空',
       'hero.puresky.exit': '显示文字',
+      'hero.view.label': '银河系斜俯视图，可用方向键调整视角',
+      'hero.view.hint': '拖动调整视角',
       'hero.simLabel': '游戏时间',
       'hero.rateLabel': '时间尺标',
       'hero.rateValue': '1 分钟 = 1 年',
@@ -99,7 +101,7 @@
       'guide.crumb': '游玩说明',
       'guide.eyebrow': 'GAMEPLAY GUIDE · 机制与游玩说明',
       'guide.title': '如何观测并带领你的文明',
-      'guide.lead': '这里汇集了《光锥之外》的核心游玩机制：从看懂延迟的星空，到睡前设置离线守护与查收光信。',
+      'guide.lead': '在线模式中，你可以把演化点投入六项能力，留在母系建设观测站、应对天体撞击，也可以备货后首次远征 B、C 或 D。航程越远，航行耗材越多，能送到目标的建站物资越少。下文也介绍规划中的多信使巡天与自动护航。',
 
       'world.eyebrow': '01 · 看懂延迟的星空',
       'world.title': '从模糊感应到算清位置',
@@ -337,6 +339,8 @@
       'hero.cta.register': 'Register',
       'hero.puresky': 'Sky Only',
       'hero.puresky.exit': 'Show Text',
+      'hero.view.label': 'Oblique view of the Milky Way. Use arrow keys to orbit.',
+      'hero.view.hint': 'Drag to orbit',
       'hero.simLabel': 'SIM TIME',
       'hero.rateLabel': 'PACE',
       'hero.rateValue': '1 MIN = 1 YEAR',
@@ -411,7 +415,7 @@
       'guide.crumb': 'Gameplay Guide',
       'guide.eyebrow': 'GAMEPLAY GUIDE · MECHANICS',
       'guide.title': 'How to Observe and Guide Your Civilization',
-      'guide.lead': 'A practical walkthrough of delayed sight, cosmic signals, offline safeguards, and light-letters.',
+      'guide.lead': 'In online play, you can invest evolution points in six capabilities, build a homeworld observatory and prepare for an impact, or stock a ship for a first expedition to B, C or D. Longer voyages consume more supplies and leave less room for station equipment. This guide also previews planned multi-messenger surveys and automated safeguards.',
 
       'world.eyebrow': '01 · DELAYED LIGHT',
       'world.title': 'From a faint glow to a confirmed location',
@@ -668,6 +672,9 @@
     });
     document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
       el.setAttribute('placeholder', t(el.getAttribute('data-i18n-placeholder')));
+    });
+    document.querySelectorAll('[data-i18n-aria-label]').forEach((el) => {
+      el.setAttribute('aria-label', t(el.getAttribute('data-i18n-aria-label')));
     });
     document.querySelectorAll('[data-lang-toggle]').forEach((btn) => {
       btn.textContent = currentLocale === 'zh-CN' ? 'EN / 中文' : '中文 / EN';
