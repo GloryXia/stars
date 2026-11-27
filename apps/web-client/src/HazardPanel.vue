@@ -42,5 +42,12 @@ const outcomeKeys = {
     </p>
     <p v-if="grid && !grid.main_grid_online && !extinct" role="status">{{ t('gridUnderRepair') }} · {{ t('homePowerCapacity') }} ×{{ view?.['self.telemetry'].home_facilities?.power_capacity.toLocaleString() }}<template v-if="grid.repair_remaining_sim_s!==null"> · {{ t('gridRepairEta') }} {{ (grid.repair_remaining_sim_s/SIM_SECONDS_PER_YEAR).toFixed(2) }} {{ t('simulationYears') }}</template></p>
     <p v-if="grid?.spares && grid.spares.rebuild_remaining_t>0 && !extinct">{{ t('partsToRebuild') }} {{ grid.spares.rebuild_remaining_t.toLocaleString(undefined,{maximumSignificantDigits:4}) }} t · {{ t('repairPartsHelp') }}</p>
+    <ul v-if="hazard.recent_events?.length" class="hazard-history">
+      <li v-for="(ev, idx) in hazard.recent_events" :key="idx">
+        {{ ev.kind.toUpperCase() }} · {{ (ev.t_sim_s / SIM_SECONDS_PER_YEAR).toFixed(1) }} {{ t('simulationYears') }}
+        <template v-if="ev.node_id"> · {{ ev.node_id }}</template>
+        <template v-if="ev.k_lost !== undefined"> · ΔK −{{ ev.k_lost.toFixed(3) }}</template>
+      </li>
+    </ul>
   </section>
 </template>

@@ -11,9 +11,11 @@ export const SENTINEL_COOLDOWN_REAL_S = 60;
 export const SENTINEL_GRACE_SIM_MS = Math.round(SENTINEL_GRACE_REAL_S * KAPPA_T * 1000);
 export const SENTINEL_COOLDOWN_SIM_MS = Math.round(SENTINEL_COOLDOWN_REAL_S * KAPPA_T * 1000);
 
-export const sentinelRuleStateSchema = z.discriminatedUnion('condition', [
+export const sentinelRuleStateSchema = z.union([
   z.object({ slot: reflexSlotSchema, condition: z.literal('b1_warning'), action: z.literal('deflect_b1'), last_event_id: z.string().optional() }).strict(),
+  z.object({ slot: reflexSlotSchema, condition: z.literal('heat_sink_gte_98'), action: z.literal('vent_sink') }).strict(),
   z.object({ slot: reflexSlotSchema, condition: z.literal('sdi_gte_80'), action: z.literal('detach_outer_node') }).strict(),
+  z.object({ slot: reflexSlotSchema, condition: z.literal('sdi_gte_80'), action: z.literal('migrate_seed'), destination_node_id: z.string().min(1).max(128) }).strict(),
 ]);
 export const sentinelStateSchema = z.object({
   trigger_mode: z.enum(['offline_only', 'always_armed']),
@@ -53,7 +55,7 @@ export function nextSentinelTime(state: SentinelState | undefined, nowMs: number
 
 export function configureSentinel(
   state: SentinelState | undefined,
-  nowMs: number,
+  _nowMs: number,
   action: Extract<SeatCommandEnvelope['action'], { type: 'configure_sentinel_reflex' }>,
 ): void {
   if (!state) throw new SimError('SENTINEL_UNAVAILABLE', 409);
@@ -67,6 +69,12 @@ export function configureSentinel(
           slot: rule.slot, condition: 'b1_warning' as const, action: 'deflect_b1' as const,
           ...(prior && prior.condition === 'b1_warning' && prior.last_event_id ? { last_event_id: prior.last_event_id } : {}),
         };
+      }
+      if (rule.condition === 'heat_sink_gte_98') {
+        return { slot: rule.slot, condition: 'heat_sink_gte_98' as const, action: 'vent_sink' as const };
+      }
+      if (rule.action === 'migrate_seed') {
+        return { slot: rule.slot, condition: 'sdi_gte_80' as const, action: 'migrate_seed' as const, destination_node_id: rule.destination_node_id };
       }
       return { slot: rule.slot, condition: 'sdi_gte_80' as const, action: 'detach_outer_node' as const };
     });
@@ -86,9 +94,16 @@ export function projectSentinel(state: SentinelState | undefined, evolution: Evo
     active_rules: state.rules.map(rule => {
       const until = state.slot_cooldowns[String(rule.slot) as '1' | '2' | '3'] ?? 0;
       const cooldown_rem_real_s = Math.max(0, until - effectiveMs) / 1000 / KAPPA_T;
-      return rule.condition === 'b1_warning'
-        ? { slot: rule.slot, condition: 'b1_warning' as const, action: 'deflect_b1' as const, cooldown_rem_real_s }
-        : { slot: rule.slot, condition: 'sdi_gte_80' as const, action: 'detach_outer_node' as const, cooldown_rem_real_s };
+      if (rule.condition === 'b1_warning') {
+        return { slot: rule.slot, condition: 'b1_warning' as const, action: 'deflect_b1' as const, cooldown_rem_real_s };
+      }
+      if (rule.condition === 'heat_sink_gte_98') {
+        return { slot: rule.slot, condition: 'heat_sink_gte_98' as const, action: 'vent_sink' as const, cooldown_rem_real_s };
+      }
+      if (rule.action === 'migrate_seed') {
+        return { slot: rule.slot, condition: 'sdi_gte_80' as const, action: 'migrate_seed' as const, destination_node_id: rule.destination_node_id, cooldown_rem_real_s };
+      }
+      return { slot: rule.slot, condition: 'sdi_gte_80' as const, action: 'detach_outer_node' as const, cooldown_rem_real_s };
     }),
   };
 }

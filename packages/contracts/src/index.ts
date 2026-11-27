@@ -92,8 +92,24 @@ export const allocationPlanSchema = allocationPlanConfigSchema.extend({cursor_in
   if(plan.cursor_index>plan.items.length)ctx.addIssue({code:'custom',message:'Cursor exceeds plan length'});
 });
 export type AllocationPlanConfig = z.infer<typeof allocationPlanConfigSchema>;
-export const instabilityEventSchema=z.object({kind:z.enum(['local_crisis','secession','shield']),t_sim_s:nonnegative,k_lost:nonnegative.optional()}).strict();
-const civilizationEndedSchema=z.object({extinct:z.literal(true),cause:z.enum(['ColdWar_SelfDestruct','SDI_System_Collapse']),t_extinct_sim_s:nonnegative,posthumous_callbacks:z.array(z.never())}).strict();
+export const instabilityEventSchema=z.object({
+  kind:z.enum(['local_crisis','secession','shield','a1_autonomy','a2_leak','a3_lockup','core_handover','b2_flare','b3_storm','b4_blast','boundary_contact','berserker_contained']),
+  t_sim_s:nonnegative,k_lost:nonnegative.optional(),node_id:z.string().optional(),
+}).strict();
+export const extinctionCauseSchema=z.enum(['ColdWar_SelfDestruct','SDI_System_Collapse','B1a_AsteroidSwarm','B1b_Extinction_Impact','B2_CoreUpheaval','B4_Supernova','strike']);
+export type ExtinctionCause=z.infer<typeof extinctionCauseSchema>;
+export const posthumousCallbackSchema=z.object({
+  event_id:z.string().min(1).max(128),arrive_offset_sim_yr:nonnegative,
+  band:z.enum(['ir','radio','nir_laser','neutrino','gw','xray_shock']),
+  messenger_class:z.enum(['em','neutrino','gw']),
+  strength_tier:z.enum(['weak','strong','monument']),
+  coeval:z.boolean(),
+}).strict();
+const civilizationEndedSchema=z.object({
+  extinct:z.literal(true),cause:extinctionCauseSchema,t_extinct_sim_s:nonnegative,
+  physical_remnants:z.string().min(1).max(200).optional(),
+  posthumous_callbacks:z.array(posthumousCallbackSchema),
+}).strict();
 export const extinctionReportSchema=z.discriminatedUnion('extinct',[
   z.object({extinct:z.literal(false),posthumous_callbacks:z.array(z.never())}).strict(),
   civilizationEndedSchema,
@@ -102,28 +118,69 @@ export const restartCivilizationSchema=z.object({civ_gen:civilizationGeneration}
 export const archivedExtinctionSchema=restartCivilizationSchema.extend({report:civilizationEndedSchema});
 export type ArchivedExtinction=z.infer<typeof archivedExtinctionSchema>;
 const eventId=z.string().min(1).max(128);
-export const b1WarningSchema=z.object({kind:z.literal('b1_warning'),event_id:eventId,t_arrive_sim_s:nonnegative,t_impact_sim_s:nonnegative}).strict();
+export const b1WarningSchema=z.object({kind:z.literal('b1_warning'),subkind:z.enum(['b1a','b1b']).optional(),event_id:eventId,t_arrive_sim_s:nonnegative,t_impact_sim_s:nonnegative}).strict();
 export const b1OutcomeSchema=z.discriminatedUnion('outcome',[
-  z.object({event_id:eventId,t_sim_s:nonnegative,outcome:z.literal('deflected')}).strict(),
-  z.object({event_id:eventId,t_sim_s:nonnegative,outcome:z.literal('absorbed')}).strict(),
-  z.object({event_id:eventId,t_sim_s:nonnegative,outcome:z.literal('damaged'),k_lost:nonnegative}).strict(),
+  z.object({event_id:eventId,subkind:z.enum(['b1a','b1b']).optional(),t_sim_s:nonnegative,outcome:z.literal('deflected')}).strict(),
+  z.object({event_id:eventId,subkind:z.enum(['b1a','b1b']).optional(),t_sim_s:nonnegative,outcome:z.literal('absorbed')}).strict(),
+  z.object({event_id:eventId,subkind:z.enum(['b1a','b1b']).optional(),t_sim_s:nonnegative,outcome:z.literal('damaged'),k_lost:nonnegative,node_destroyed:z.string().optional()}).strict(),
 ]);
-export const b1HazardSchema=z.object({enabled:z.boolean(),warning:b1WarningSchema.nullable(),last_outcome:b1OutcomeSchema.nullable()}).strict();
+export const cataclysmRecordSchema=z.object({
+  kind:z.enum(['b1b','b2','b3','b4','a1','a2','a3','strike_hit']),
+  t_sim_s:nonnegative,node_id:z.string().optional(),k_lost:nonnegative.optional(),
+}).strict();
+export const b1HazardSchema=z.object({
+  enabled:z.boolean(),warning:b1WarningSchema.nullable(),last_outcome:b1OutcomeSchema.nullable(),
+  recent_events:z.array(cataclysmRecordSchema).max(12).optional(),
+}).strict();
 export const telescopeTelemetrySchema=z.object({
   theta_deg:finite.min(0).max(360),phi_deg:finite.min(-90).max(90),omega_deg2:finite.positive().max(FULL_SKY_DEG2),
   dwell_real_s:nonnegative,slew_rem_real_s:nonnegative,eta_int:fraction,
 }).strict();
+export const stealthModeSchema=z.enum(['none','emcon','hemisphere','heat_sink','vent_sink','blackbody_mimic']);
+export type StealthMode=z.infer<typeof stealthModeSchema>;
+export const stealthTelemetrySchema=z.object({
+  mode:stealthModeSchema,axis_vec3:z.tuple([finite,finite,finite]).optional(),
+  em_visibility_mult:nonnegative,heat_sink_pct:finite.min(0).max(100),
+  heat_vent_rem_real_s:nonnegative,suppressed_rem_sim_s:nonnegative,
+}).strict();
+export const rayTypeSchema=z.enum(['ping','laser','decoy_probe','kinetic_pulse','rkv','berserker','dyson_beam','induce_grb']);
+export type RayType=z.infer<typeof rayTypeSchema>;
+export const operationsTelemetrySchema=z.object({
+  beacon_cd_rem_real_s:nonnegative,strike_cd_rem_real_s:nonnegative,
+  decoy_active_count:version,strikes_in_flight_count:version,
+  m_recoil_active:z.boolean(),monument_active:z.boolean(),
+}).strict();
+export const sectorTelemetrySchema=z.object({
+  sector_id:z.string().min(1).max(32),instability_index:nonnegative,
+  spectral_type:z.enum(['O','B','A','F','G','K','M']),age_gyr:nonnegative,
+  debris_index:nonnegative,flare_index:nonnegative,
+}).strict();
+export const achievementIdSchema=z.enum(['simultaneous_gaze','cross_generation_echo','shell_lurker','fog_seeker','steady_survivor']);
+export type AchievementId=z.infer<typeof achievementIdSchema>;
+export const achievementRecordSchema=z.object({id:achievementIdSchema,unlocked_sim_s:nonnegative}).strict();
 export const reflexSlotSchema=z.union([z.literal(1),z.literal(2),z.literal(3)]);
-export const reflexRuleConfigSchema=z.discriminatedUnion('condition',[
+export const reflexRuleConfigSchema=z.union([
   z.object({slot:reflexSlotSchema,condition:z.literal('b1_warning'),action:z.literal('deflect_b1')}).strict(),
+  z.object({slot:reflexSlotSchema,condition:z.literal('heat_sink_gte_98'),action:z.literal('vent_sink')}).strict(),
   z.object({slot:reflexSlotSchema,condition:z.literal('sdi_gte_80'),action:z.literal('detach_outer_node')}).strict(),
+  z.object({slot:reflexSlotSchema,condition:z.literal('sdi_gte_80'),action:z.literal('migrate_seed'),destination_node_id:z.string().min(1).max(128)}).strict(),
 ]);
 export type ReflexRuleConfig=z.infer<typeof reflexRuleConfigSchema>;
-export const reflexRuleSchema=z.discriminatedUnion('condition',[
+export const reflexRuleSchema=z.union([
   z.object({slot:reflexSlotSchema,condition:z.literal('b1_warning'),action:z.literal('deflect_b1'),cooldown_rem_real_s:nonnegative}).strict(),
+  z.object({slot:reflexSlotSchema,condition:z.literal('heat_sink_gte_98'),action:z.literal('vent_sink'),cooldown_rem_real_s:nonnegative}).strict(),
   z.object({slot:reflexSlotSchema,condition:z.literal('sdi_gte_80'),action:z.literal('detach_outer_node'),cooldown_rem_real_s:nonnegative}).strict(),
+  z.object({slot:reflexSlotSchema,condition:z.literal('sdi_gte_80'),action:z.literal('migrate_seed'),destination_node_id:z.string().min(1).max(128),cooldown_rem_real_s:nonnegative}).strict(),
 ]);
 export const evolutionTelemetryShape = {
+  core_node_id:z.string().min(1).max(128).optional(),
+  sector:sectorTelemetrySchema.optional(),
+  stealth:stealthTelemetrySchema.optional(),
+  operations:operationsTelemetrySchema.optional(),
+  migration:z.object({destination_node_id:z.string(),t_launch_sim_s:nonnegative,eta_sim_s:nonnegative}).strict().nullable().optional(),
+  migrate_cd_rem_real_s:nonnegative.optional(),
+  local_clutter_noise_ratio:finite.min(1).optional(),
+  achievements:z.array(achievementRecordSchema).max(5).optional(),
   telescope:telescopeTelemetrySchema.optional(),
   home_grid:z.object({independent_capacity:nonnegative,main_grid_online:z.boolean(),repair_remaining_sim_s:nonnegative.nullable(),last_restored_sim_s:nonnegative.optional(),
     storage:z.object({stored_power_years:nonnegative,capacity_power_years:nonnegative,charge_fraction:fraction,net_charge_power:finite}).strict().optional(),
@@ -161,17 +218,32 @@ export const seatActionSchema = z.discriminatedUnion('type',[
   z.object({type:z.literal('invest_capability'),capability:capabilityNameSchema,points:finite.positive()}).strict(),
   z.object({type:z.literal('analyze_survey'),node_id:z.string().min(1).max(128),site:surveyIdSchema, survey_revision:surveyRevisionSchema.optional()}).strict(),
   z.object({type:z.literal('dispatch_expedition'),target_node_id:z.string().min(1).max(128),drive_mode:z.literal('standard_010c').optional(),cargo:expeditionCargoSchema.optional(),payload_t:finite.positive().optional()}).strict(),
-  z.object({type:z.literal('request_station_access'),node_id:z.string().min(1).max(128),dispatch_t:nonnegative,share_survey:z.boolean(),share_observations:z.boolean().optional(),term_years:finite.positive()}).strict(),
+  z.object({type:z.literal('request_station_access'),node_id:z.string().min(1).max(128),dispatch_t:nonnegative,share_survey:z.boolean(),share_observations:z.boolean().optional(),allow_construction:z.boolean().optional(),term_years:finite.positive()}).strict(),
   z.object({type:z.literal('orient_telescope'),theta_deg:finite.min(0).max(360),phi_deg:finite.min(-90).max(90),omega_deg2:finite.positive().max(FULL_SKY_DEG2)}).strict(),
+  z.object({type:z.literal('set_stealth_mode'),mode:stealthModeSchema,axis_vec3:z.tuple([finite,finite,finite]).optional()}).strict(),
+  z.object({
+    type:z.literal('emit_directed_ray'),ray_type:rayTypeSchema,local_dir_vec3:z.tuple([finite,finite,finite]),
+    options:z.object({decoy_radius:nonnegative.positive().optional(),target_node_id:z.string().min(1).max(128).optional(),message:z.string().max(280).optional()}).strict().optional(),
+  }).strict(),
+  z.object({type:z.literal('abandon_node'),node_id:z.string().min(1).max(128)}).strict(),
+  z.object({type:z.literal('migrate_seed'),destination_node_id:z.string().min(1).max(128)}).strict(),
   z.object({type:z.literal('configure_sentinel_reflex'),trigger_mode:z.enum(['offline_only','always_armed']).optional(),rules:z.array(reflexRuleConfigSchema).max(3).optional()}).strict(),
   z.object({type:z.literal('set_node_coordination'),node_id:z.string().min(1).max(128),mode:z.enum(['detach_outer_node','sync'])}).strict(),
   z.object({type:z.literal('deflect_b1'),event_id:eventId}).strict(),
-  z.object({type:z.literal('allocate_evolution_point'),dimension:evolutionDimensionSchema,unit_mass_t:finite.positive().optional(),queue_op:z.enum(['enqueue','remove_at']).optional(),queue_index:version.max(4).optional()}).strict(),
+  z.object({type:z.literal('allocate_evolution_point'),dimension:evolutionDimensionSchema,node_id:z.string().min(1).max(128).optional(),unit_mass_t:finite.positive().optional(),queue_op:z.enum(['enqueue','remove_at']).optional(),queue_index:version.max(4).optional()}).strict(),
   allocationPlanConfigSchema.extend({type:z.literal('configure_allocation_plan')})
 ]);
 export const seatCommandSchema = seatContextSchema.extend({command_id:z.string().uuid().refine(v=>v[14]==='7','UUIDv7 required'),base_view_version:version,principal:actorPrincipalSchema,action:seatActionSchema}).strict().superRefine(({action},ctx)=>{
   if(action.type==='allocate_evolution_point' && ((action.queue_op==='remove_at') !== (action.queue_index!==undefined)))ctx.addIssue({code:'custom',path:['action','queue_index'],message:'queue_index is required only for remove_at'});
   if(action.type==='allocate_evolution_point' && action.unit_mass_t!==undefined && (!isHomeFacility(action.dimension) || action.queue_op==='remove_at'))ctx.addIssue({code:'custom',path:['action','unit_mass_t'],message:'Only new facility projects take a construction mass'});
+  if(action.type==='allocate_evolution_point' && action.node_id!==undefined && (!isHomeFacility(action.dimension) || action.queue_op==='remove_at'))ctx.addIssue({code:'custom',path:['action','node_id'],message:'Remote construction targets facility projects only'});
+  if(action.type==='set_stealth_mode'){
+    if((action.mode==='hemisphere') !== (action.axis_vec3!==undefined))ctx.addIssue({code:'custom',path:['action','axis_vec3'],message:'axis_vec3 is required only for hemisphere stealth'});
+    if(action.axis_vec3 && Math.hypot(...action.axis_vec3)===0)ctx.addIssue({code:'custom',path:['action','axis_vec3'],message:'Non-zero axis required'});
+  }
+  if(action.type==='emit_directed_ray' && Math.hypot(...action.local_dir_vec3)===0){
+    ctx.addIssue({code:'custom',path:['action','local_dir_vec3'],message:'Non-zero direction required'});
+  }
   if(action.type==='configure_sentinel_reflex'){
     if(action.trigger_mode===undefined && action.rules===undefined)ctx.addIssue({code:'custom',path:['action'],message:'Specify trigger_mode or rules'});
     if(action.rules && new Set(action.rules.map(r=>r.slot)).size!==action.rules.length)ctx.addIssue({code:'custom',path:['action','rules'],message:'Duplicate reflex slot'});
@@ -182,9 +254,11 @@ export const commandResultSchema = z.object({command_id:z.string().uuid(),accept
 export type CommandResult = z.infer<typeof commandResultSchema>;
 export const nodeReportSchema = z.object({node_id:z.string(),last_confirmed_status:z.enum(['confirmed','detached_autonomous','lost','destroyed','seceded']),t_source_sim_s:nonnegative,t_arrive_sim_s:nonnegative}).strict();
 export const stationAccessSchema=z.object({
-  pending:z.object({id:z.string().uuid(),dispatch_t:nonnegative,share_survey:z.boolean(),share_observations:z.boolean().optional(),term_years:finite.positive()}).strict().optional(),
+  pending:z.object({id:z.string().uuid(),dispatch_t:nonnegative,share_survey:z.boolean(),share_observations:z.boolean().optional(),allow_construction:z.boolean().optional(),term_years:finite.positive()}).strict().optional(),
   survey_received:z.literal(true).optional(),
   observations:z.object({granted_source_sim_s:nonnegative,valid_until_sim_s:nonnegative}).strict().optional(),
+  construction:z.object({valid_until_sim_s:nonnegative}).strict().optional(),
+  facilities:z.object({power_plant_t:nonnegative,workshop_t:nonnegative}).strict().optional(),
   dispatch:z.object({remaining_t:nonnegative,valid_until_sim_s:nonnegative}).strict().optional(),
   last_reply_sim_s:nonnegative.optional(),timed_out:z.literal(true).optional(),
 }).strict();
@@ -202,8 +276,8 @@ const observationBase = {event_id:z.string(),t_arrive_sim_s:nonnegative,band:z.e
 // Strict variants keep neutrino and non-triangulated GW in the weak category even at high SNR.
 export const observationSchema = z.discriminatedUnion('kind',[
   z.object({...observationBase,kind:z.literal('weak')}).strict(),
-  z.object({...observationBase,kind:z.literal('bearing'),messenger_class:z.literal('em'),snr_current:finite.min(5),local_dir_vec3:vec3}).strict(),
-  z.object({...observationBase,kind:z.literal('ranged'),messenger_class:z.enum(['em','gw']),snr_current:finite.min(5),local_dir_vec3:vec3,ranging_evidence:z.enum(['catalog_match','parallax','two_way_echo','gw_triangulation']),local_pos_vec3:vec3,target_node_id:z.string(),t_source_sim_s:nonnegative,pos_sigma_ly:nonnegative,local_velocity_vec3:vec3,vel_sigma_mps:nonnegative,progenitor_unstable:z.boolean()}).strict()
+  z.object({...observationBase,kind:z.literal('bearing'),messenger_class:z.literal('em'),snr_current:finite.min(5),local_dir_vec3:vec3,is_decoy_verified:z.boolean().optional(),ping_payload:z.string().max(280).optional()}).strict(),
+  z.object({...observationBase,kind:z.literal('ranged'),messenger_class:z.enum(['em','gw']),snr_current:finite.min(5),local_dir_vec3:vec3,is_decoy_verified:z.boolean().optional(),ping_payload:z.string().max(280).optional(),ranging_evidence:z.enum(['catalog_match','parallax','two_way_echo','gw_triangulation']),local_pos_vec3:vec3,target_node_id:z.string(),navigation_node_id:z.string().optional(),t_source_sim_s:nonnegative,pos_sigma_ly:nonnegative,local_velocity_vec3:vec3,vel_sigma_mps:nonnegative,progenitor_unstable:z.boolean()}).strict()
 ]).superRefine((v,ctx)=>{
   const channel = v.band==='neutrino'?'neutrino':v.band==='gw'?'gw':'em';
   if(v.messenger_class!==channel)ctx.addIssue({code:'custom',message:'Band and messenger class must match'});
@@ -225,7 +299,7 @@ export const seatViewSchema = seatContextSchema.extend({
   'extinction.report':extinctionReportSchema
 }).strict();
 export type SeatViewProjection = z.infer<typeof seatViewSchema>;
-export const publicCatalogSchema = z.array(z.object({catalog_id:z.string(),label:z.string(),local_pos_vec3:vec3,spectral_type:z.enum(['O','B','A','F','G','K','M'])}).strict());
+export const publicCatalogSchema = z.array(z.object({catalog_id:z.string(),label:z.string(),local_pos_vec3:vec3,spectral_type:z.enum(['O','B','A','F','G','K','M']),progenitor_unstable:z.boolean().optional()}).strict());
 export type PublicCatalog = z.infer<typeof publicCatalogSchema>;
 export type CatalogStar = PublicCatalog[number];
 /** Per-light-year balance parameters on the actual flight leg. */
@@ -291,18 +365,19 @@ export function freightLoad(stock: number, flightYears: number, requestedPayload
 /** Prefer a hub that can supply the request. Break ties on delivered mass, then time to receipt. */
 export function freightRoute(catalog: PublicCatalog, target: CatalogStar, nodes: readonly z.infer<typeof nodeReportSchema>[],
   draws: Record<string,number>, now: number, homeStock?:number,
-  options: {requestedPayload?:number; remainders?:Record<string,number>;stationAccess?:Record<string,z.infer<typeof stationAccessSchema>>} = {}) {
-  const core = catalog.find(star => star.catalog_id === 'A');
+  options: {requestedPayload?:number; remainders?:Record<string,number>;stationAccess?:Record<string,z.infer<typeof stationAccessSchema>>; coreId?:string} = {}) {
+  const coreNodeId = options.coreId ?? 'A';
+  const core = catalog.find(star => star.catalog_id === coreNodeId);
   if (!core) return;
   const offers = nodes.filter(node => node.last_confirmed_status === 'confirmed' || (options.stationAccess && node.last_confirmed_status==='detached_autonomous')).flatMap(node => {
     const origin = catalog.find(star => star.catalog_id === node.node_id);
     if (!origin) return [];
-    const anchor = draws[node.node_id] ?? (node.node_id === 'A' ? -Infinity : node.t_arrive_sim_s);
-    const stock = node.node_id === 'A' && homeStock !== undefined ? homeStock
+    const anchor = draws[node.node_id] ?? (node.node_id === coreNodeId ? -Infinity : node.t_arrive_sim_s);
+    const stock = node.node_id === coreNodeId && homeStock !== undefined ? homeStock
       : stationFreightStock(now,anchor,options.remainders?.[node.node_id]);
     const timing = expeditionTiming(core, origin, target);
     let available=stock;
-    if (options.stationAccess && node.node_id!=='A') {
+    if (options.stationAccess && node.node_id!==coreNodeId) {
       const grant=options.stationAccess[node.node_id]?.dispatch;
       if (!grant || !grant.remaining_t || now+timing.commandYears*SIM_SECONDS_PER_YEAR>=grant.valid_until_sim_s) return [];
       available=Math.min(stock,grant.remaining_t);

@@ -136,7 +136,11 @@ export function createApp(options:AppOptions){
       const report=ended.view['extinction.report'];
       if(!report.extinct)throw new RepositoryError('CIVILIZATION_NOT_EXTINCT',409);
       const nextContext={...tx.context,civ_gen:source+1};
-      const next=describeSeat(createCivilization({context:nextContext}),now(),release);
+      const hadMonument=report.physical_remnants==='gw_monument_lv4';
+      const next=describeSeat(createCivilization({
+        context:nextContext,
+        ...(hadMonument ? {predecessorMonument:{pos_vec3:[1850,-920,310],source_id:`remnant:gw:gen-${source}`}} : {}),
+      }),now(),release);
       await tx.lifecycle.restart(ended,next);
       return bootstrapPayload(player,nextContext,next,true,{civ_gen:source,report});
     });

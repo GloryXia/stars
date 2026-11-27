@@ -9,6 +9,7 @@ import SeatPanel from './SeatPanel.vue';
 import ConstructionPanel from './ConstructionPanel.vue';
 import SurveyPanel from './SurveyPanel.vue';
 import WavefrontPanel from './WavefrontPanel.vue';
+import OperationsPanel from './OperationsPanel.vue';
 import HazardPanel from './HazardPanel.vue';
 import SentinelPanel from './SentinelPanel.vue';
 
@@ -52,6 +53,7 @@ const scenario = ref<'success' | 'no-ack'>('success');
 const replayStatus = ref<TranslationKey>('loading');
 const accepted = ref(false);
 const selected = ref<string>();
+const stargaze = ref(false);
 const payloadInput = ref('');
 const requestedPayload = computed(() => payloadInput.value.trim() === '' ? undefined : Number(payloadInput.value));
 const invalidPayload = computed(() => requestedPayload.value !== undefined &&
@@ -292,33 +294,39 @@ onUnmounted(() => {
     <button v-else-if="googleEnabled" id="google-sign-in" type="button" :disabled="connecting || blocked" @click="signIn">{{ t('googleSignIn') }}</button>
     <p role="status">{{ authError ? t(authError) : connecting ? t('connecting') : account ? t('accountConnected') : '' }}</p>
   </section>
-  <main>
-    <ObservatoryPanel :catalog="catalog" :view="view" :selected="selected" :now-sim="nowSim" :t="t" @select="selected = $event" />
-    <SeatPanel v-model:payload-input="payloadInput" :invalid-payload="invalidPayload" :catalog="catalog" :view="view" :selected="selected" :now-sim="nowSim" :t="t"
-      :writable="writable" :can-dispatch="canDispatch" :dispatch-label="dispatchLabel" :status="status" :route="online ? route : undefined"
-      @select="selected = $event" @dispatch="dispatch" @coordinate="coordinate" @extraction="send({type:'set_extraction_power',fraction:$event})"
-      @access="(node_id,dispatch_t,term_years,share_survey,share_observations)=>send({type:'request_station_access',node_id,dispatch_t,term_years,share_survey,...(share_observations && {share_observations:true})})" />
-    <section class="journey">
-      <span>{{ t('nextObjective') }}</span><p id="journey-status" role="status">{{ t(journeyKey) }}</p>
-      <p v-if="tierStage && tierStage !== 'complete' && telemetry">
-        {{ t('tierTwoConfirmedStars') }} {{ telemetry.n_eff_stars }} / {{ tierRequirements.confirmedStars }}
-        · K {{ telemetry.k_value.toFixed(4) }} / {{ tierRequirements.minimumK.toFixed(2) }}
-      </p>
-      <template v-if="tierStage === 'ready'">
-        <button :id="targetTier === 3 ? 'schedule-tier-three' : 'schedule-tier-two'" type="button" :disabled="!writable || queueFull" @click="scheduleTier">{{ t(targetTier === 3 ? 'scheduleTierThree' : 'scheduleTierTwo') }}</button>
-        <p v-if="queueFull">{{ t('tierTwoQueueFull') }}</p>
-      </template>
-    </section>
-    <WavefrontPanel :view="view" :writable="writable" :t="t"
-      @orient="(theta_deg, phi_deg, omega_deg2) => send({ type: 'orient_telescope', theta_deg, phi_deg, omega_deg2 })" />
-    <SurveyPanel v-if="view?.['self.exploration']" :locale="locale" :exploration="view['self.exploration']" :node-id="selected ?? 'A'"
-      :writable="writable" :t="t" @analyze="(node_id, site) => send({ type: 'analyze_survey', node_id, site, survey_revision: view?.['self.exploration']?.revision })" />
-    <HazardPanel :view="view" :writable="writable" :t="t" @deflect="send({ type: 'deflect_b1', event_id: $event })" />
-    <SentinelPanel :view="view" :writable="writable" :t="t"
-      @configure="(trigger_mode, rules) => send({ type: 'configure_sentinel_reflex', trigger_mode, rules })" />
-    <ConstructionPanel :key="constructionKey" :view="view" :online="online" :writable="writable" :t="t" :send="send"
-      :can-restart="online && state.canRestart" :restart-disabled="blocked" :previous-extinction="state.previousExtinction"
-      @restart="session.restartCivilization()" />
+  <main :class="{ stargaze }">
+    <ObservatoryPanel :catalog="catalog" :view="view" :selected="selected" :now-sim="nowSim" :stargaze="stargaze" :t="t"
+      @select="selected = $event" @toggle-stargaze="stargaze = !stargaze" />
+    <template v-if="!stargaze">
+      <SeatPanel v-model:payload-input="payloadInput" :invalid-payload="invalidPayload" :catalog="catalog" :view="view" :selected="selected" :now-sim="nowSim" :t="t"
+        :writable="writable" :can-dispatch="canDispatch" :dispatch-label="dispatchLabel" :status="status" :route="online ? route : undefined"
+        @select="selected = $event" @dispatch="dispatch" @coordinate="coordinate" @extraction="send({type:'set_extraction_power',fraction:$event})"
+        @abandon="send({ type: 'abandon_node', node_id: $event })"
+        @remote-build="(node_id, dimension) => send({ type: 'allocate_evolution_point', dimension, node_id, unit_mass_t: 20, queue_op: 'enqueue' })"
+        @access="(node_id,dispatch_t,term_years,share_survey,share_observations,allow_construction)=>send({type:'request_station_access',node_id,dispatch_t,term_years,share_survey,...(share_observations && {share_observations:true}),...(allow_construction && {allow_construction:true})})" />
+      <section class="journey">
+        <span>{{ t('nextObjective') }}</span><p id="journey-status" role="status">{{ t(journeyKey) }}</p>
+        <p v-if="tierStage && tierStage !== 'complete' && telemetry">
+          {{ t('tierTwoConfirmedStars') }} {{ telemetry.n_eff_stars }} / {{ tierRequirements.confirmedStars }}
+          · K {{ telemetry.k_value.toFixed(4) }} / {{ tierRequirements.minimumK.toFixed(2) }}
+        </p>
+        <template v-if="tierStage === 'ready'">
+          <button :id="targetTier === 3 ? 'schedule-tier-three' : 'schedule-tier-two'" type="button" :disabled="!writable || queueFull" @click="scheduleTier">{{ t(targetTier === 3 ? 'scheduleTierThree' : 'scheduleTierTwo') }}</button>
+          <p v-if="queueFull">{{ t('tierTwoQueueFull') }}</p>
+        </template>
+      </section>
+      <WavefrontPanel :view="view" :writable="writable" :t="t"
+        @orient="(theta_deg, phi_deg, omega_deg2) => send({ type: 'orient_telescope', theta_deg, phi_deg, omega_deg2 })" />
+      <OperationsPanel :catalog="catalog" :view="view" :writable="writable" :t="t" :send="send" />
+      <SurveyPanel v-if="view?.['self.exploration']" :locale="locale" :exploration="view['self.exploration']" :node-id="selected ?? (telemetry?.core_node_id ?? 'A')"
+        :writable="writable" :t="t" @analyze="(node_id, site) => send({ type: 'analyze_survey', node_id, site, survey_revision: view?.['self.exploration']?.revision })" />
+      <HazardPanel :view="view" :writable="writable" :t="t" @deflect="send({ type: 'deflect_b1', event_id: $event })" />
+      <SentinelPanel :catalog="catalog" :view="view" :writable="writable" :t="t"
+        @configure="(trigger_mode, rules) => send({ type: 'configure_sentinel_reflex', trigger_mode, rules })" />
+      <ConstructionPanel :key="constructionKey" :view="view" :online="online" :writable="writable" :t="t" :send="send"
+        :can-restart="online && state.canRestart" :restart-disabled="blocked" :previous-extinction="state.previousExtinction"
+        @restart="session.restartCivilization()" />
+    </template>
     <div class="command-feedback">
       <p id="command-feedback" role="status">{{ state.pending ? t('pendingOrder') : requestError }}</p>
       <button id="retry-command" :hidden="!state.pending" :disabled="state.busy" @click="send()">{{ t('retryCommand') }}</button>

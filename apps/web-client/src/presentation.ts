@@ -11,6 +11,7 @@ export class Presentation {
   private catalog:PublicCatalog=[];
   private latest:{view:SeatViewProjection|undefined;selected:string|undefined;time:number}|undefined;
   private mode:MapMode='bubble';
+  private showDissipation=true;
   private camera:CameraState|undefined;
   private preference:QualityPreference='auto';
   private tier:QualityTier='standard';
@@ -51,7 +52,7 @@ export class Presentation {
         if(nextQuality(this.tier,frameMs,renderMs,false)!==this.tier)this.upgradeAllowed=false;
         queueMicrotask(()=>{if(revision===this.revision)void this.configureTier(next);});
       });
-      this.scene.setMode(this.mode);this.scene.setCatalog(this.catalog);
+      this.scene.setMode(this.mode);this.scene.setDissipationRing(this.showDissipation);this.scene.setCatalog(this.catalog);
       if(this.camera)this.scene.restoreCamera(this.camera);
       if(this.latest)this.scene.update(this.latest.view,this.latest.selected,this.latest.time);
       const statusKeys:Record<QualityTier,TranslationKey>={minimal:'graphicsMinimal',low:'graphicsLow',basic:'graphicsBasic',standard:'graphicsStandard',enhanced:'graphicsEnhanced',ultra:'graphicsUltra'};
@@ -70,6 +71,7 @@ export class Presentation {
   private unavailable():void{this.dispose();this.statusKey='graphicsUnavailable';this.changed();}
   setCatalog(catalog:PublicCatalog):void{this.catalog=catalog;this.scene?.setCatalog(catalog);}
   setMode(mode:MapMode):void{this.mode=mode;this.scene?.setMode(mode);}
+  setDissipationRing(enabled:boolean):void{this.showDissipation=enabled;this.scene?.setDissipationRing(enabled);}
   zoom(multiplier:number):void{this.scene?.zoom(multiplier);}
   update(view:SeatViewProjection|undefined,selected:string|undefined,time:number):void{
     this.latest={view,selected,time};this.scene?.update(view,selected,time);

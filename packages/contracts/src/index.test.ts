@@ -13,6 +13,12 @@ describe('public contract boundary', () => {
     expect(seatCommandSchema.safeParse({...command,action:{type:'dispatch_expedition',target_node_id:''}}).success).toBe(false);
     expect(seatCommandSchema.safeParse({...command,command_id:DEV_CONTEXT.seat_id}).success).toBe(false);
     expect(seatCommandSchema.safeParse({...command,action:{type:'migrate_seed'}}).success).toBe(false);
+    expect(seatCommandSchema.safeParse({...command,action:{type:'migrate_seed',destination_node_id:'B'}}).success).toBe(true);
+    expect(seatCommandSchema.safeParse({...command,action:{type:'abandon_node',node_id:'B'}}).success).toBe(true);
+    expect(seatCommandSchema.safeParse({...command,action:{type:'set_stealth_mode',mode:'hemisphere'}}).success).toBe(false);
+    expect(seatCommandSchema.safeParse({...command,action:{type:'set_stealth_mode',mode:'hemisphere',axis_vec3:[1,0,0]}}).success).toBe(true);
+    expect(seatCommandSchema.safeParse({...command,action:{type:'emit_directed_ray',ray_type:'ping',local_dir_vec3:[0,0,0]}}).success).toBe(false);
+    expect(seatCommandSchema.safeParse({...command,action:{type:'emit_directed_ray',ray_type:'ping',local_dir_vec3:[1,0,0]}}).success).toBe(true);
   });
   it('validates construction operations without accepting client prices or completion times',()=>{
     const command={...DEV_CONTEXT,command_id:'019a8700-0000-7000-8000-000000000001',base_view_version:0,principal:{kind:'human',subject_id:'dev',granted_scopes:HUMAN_SCOPES}};

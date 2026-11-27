@@ -72,22 +72,35 @@ const tech = ['obs', 'beacon', 'stealth', 'strike', 'persist'] as const;
 const breakdown = [
   ['involution', 'sdiDensity'], ['concentration', 'sdiConcentration'], ['colony', 'sdiColony'],
   ['lag', 'sdiLag'], ['tier_tech', 'sdiTech'], ['pulse', 'sdiPulse'], ['fixed', 'sdiFixed'],
+  ['heat_overload', 'sdiHeatOverload'], ['overlap_arrived', 'sdiOverlap'],
 ] as const;
 const dimensionKey = (dimension: EvolutionDimension): TranslationKey => dimension === 'persist' ? 'persistTech' : dimension;
 const simYears = (seconds: number) => `${(seconds / SIM_SECONDS_PER_YEAR).toFixed(2)} ${props.t('simulationYears')}`;
-const deathCause = (cause: ArchivedExtinction['report']['cause']) => props.t(cause === 'ColdWar_SelfDestruct' ? 'extinctionColdWar' : 'extinctionCollapse');
+const causeKeys: Record<ArchivedExtinction['report']['cause'], TranslationKey> = {
+  ColdWar_SelfDestruct: 'extinctionColdWar', SDI_System_Collapse: 'extinctionCollapse',
+  B1a_AsteroidSwarm: 'extinctionB1a', B1b_Extinction_Impact: 'extinctionB1b',
+  B2_CoreUpheaval: 'extinctionB2', B4_Supernova: 'extinctionB4', strike: 'extinctionStrike',
+};
+const deathCause = (cause: ArchivedExtinction['report']['cause']) => props.t(causeKeys[cause]);
 const breakdownText = (value: number) => `${value > 0 ? '+' : ''}${value.toFixed(1)} ${props.t('percentagePoints')}`;
 const numericDraft = (event: Event) => {
   const input = event.target as HTMLInputElement;
   return input.validity.badInput ? 'NaN' : input.value;
 };
+const instabilityKeys = {
+  local_crisis: 'instabilityCrisis', secession: 'instabilitySecession', shield: 'instabilityShield',
+  a1_autonomy: 'instabilityA1', a2_leak: 'instabilityA2', a3_lockup: 'instabilityA3',
+  core_handover: 'instabilityHandover', b2_flare: 'instabilityB2', b3_storm: 'instabilityB3',
+  b4_blast: 'instabilityB4', boundary_contact: 'instabilityOverlap', berserker_contained: 'instabilityBerserker',
+} as const;
 const eventText = computed(() => {
   const instability = telemetry.value?.instability;
   const event = instability?.last_event;
   const parts: string[] = [];
   if (event) {
-    const key = event.kind === 'local_crisis' ? 'instabilityCrisis' : event.kind === 'secession' ? 'instabilitySecession' : 'instabilityShield';
+    const key = instabilityKeys[event.kind];
     parts.push(`${props.t(key)} · ${simYears(event.t_sim_s)}`);
+    if (event.node_id) parts.push(event.node_id);
     if (event.k_lost !== undefined) parts.push(`K −${event.k_lost.toFixed(3)}`);
   }
   if (instability?.shield_available) parts.push(props.t('shieldAvailable'));
@@ -193,6 +206,15 @@ function togglePlan() {
         <h3>{{ t('civilizationExtinct') }}</h3>
         <p id="extinction-cause">{{ deathCause(death.cause) }} · {{ simYears(death.t_extinct_sim_s) }}</p>
         <p>{{ t('extinctionConsequences') }}</p>
+        <p v-if="death.physical_remnants === 'gw_monument_lv4'"><strong>{{ t('remnantMonument') }}</strong></p>
+        <div v-if="death.posthumous_callbacks.length" class="posthumous-callbacks">
+          <h4>{{ t('posthumousHeading') }}</h4>
+          <ul>
+            <li v-for="cb in death.posthumous_callbacks" :key="cb.event_id">
+              +{{ cb.arrive_offset_sim_yr.toFixed(1) }} {{ t('simulationYears') }} · {{ cb.band.toUpperCase() }} ({{ cb.strength_tier }}) · {{ t(cb.coeval ? 'posthumousCoeval' : 'posthumousAfterborn') }}
+            </li>
+          </ul>
+        </div>
       </div>
       <template v-if="canRestart">
         <button v-if="!confirmRestart" type="button" :disabled="restartDisabled" @click="confirmRestart = true">{{ t('startNewCivilization') }}</button>

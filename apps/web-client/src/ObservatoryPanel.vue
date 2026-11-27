@@ -10,9 +10,10 @@ const props = defineProps<{
   view?: SeatViewProjection;
   selected?: string;
   nowSim: number;
+  stargaze?: boolean;
   t: (key: TranslationKey) => string;
 }>();
-const emit = defineEmits<{ select: [id: string] }>();
+const emit = defineEmits<{ select: [id: string]; toggleStargaze: [] }>();
 const labels: Record<QualityPreference, TranslationKey> = {
   auto: 'qualityAuto', minimal: 'qualityMinimal', low: 'qualityLow', basic: 'qualityBasic',
   standard: 'qualityStandard', enhanced: 'qualityEnhanced', ultra: 'qualityUltra',
@@ -26,6 +27,7 @@ try {
 
 const host = useTemplateRef<HTMLDivElement>('host');
 const mode = ref<MapMode>('bubble');
+const dissRing = ref(true);
 const graphics = ref(false);
 const tier = ref<QualityTier>('standard');
 const status = ref<TranslationKey>('graphicsLoading');
@@ -52,6 +54,7 @@ watch(quality, value => {
   applyQuality();
 });
 watch(mode, value => presentation?.setMode(value));
+watch(dissRing, value => presentation?.setDissipationRing(value));
 watch(() => props.catalog, value => presentation?.setCatalog(value));
 watch(() => [props.view, props.selected, props.nowSim] as const,
   ([view, selected, nowSim]) => presentation?.update(view, selected, nowSim));
@@ -70,6 +73,8 @@ onBeforeUnmount(() => {
       <div class="segment">
         <button id="bubble" :aria-pressed="mode === 'bubble'" :disabled="!graphics" @click="mode = 'bubble'">{{ t('bubble') }}</button>
         <button id="celestial" :aria-pressed="mode === 'celestial'" :disabled="!graphics" @click="mode = 'celestial'">{{ t('celestial') }}</button>
+        <button v-if="mode === 'bubble'" type="button" :aria-pressed="dissRing" :disabled="!graphics" @click="dissRing = !dissRing">{{ t('toggleDissRing') }}</button>
+        <button type="button" :aria-pressed="!!stargaze" @click="emit('toggleStargaze')">{{ t(stargaze ? 'exitStargaze' : 'stargazeMode') }}</button>
       </div>
     </div>
     <div class="clock">

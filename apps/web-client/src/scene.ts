@@ -3,6 +3,7 @@ import type {PresentationProfile} from '@stars/client-core';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {color} from '@stars/ui-tokens';
 import type {PublicCatalog,SeatViewProjection} from '@stars/contracts';
+import {MilkyWaySky} from './milky-way.js';
 
 export type MapMode='bubble'|'celestial';
 export interface CameraState {position:number[];target:number[];skyTheta:number;skyPhi:number;skyFov:number;gridStep:number}
@@ -15,9 +16,11 @@ export class Observatory {
   private stars=new THREE.Group();
   private route=new THREE.Group();
   private grid=new THREE.Group();
+  private sky:MilkyWaySky;
   private catalog:PublicCatalog=[];
   private origin=new THREE.Vector3();
   private mode:MapMode='bubble';
+  private showDissipation=true;
   private view:SeatViewProjection|undefined;
   private selected:string|undefined;
   private raycaster=new THREE.Raycaster();
@@ -62,7 +65,8 @@ export class Observatory {
     this.controls.enableDamping=false;
     this.controls.enablePan=false;
     this.controls.minDistance=2;this.controls.maxDistance=40;
-    this.scene.add(this.stars,this.route,this.grid);
+    this.sky=new MilkyWaySky(this.renderer,profile);
+    this.scene.add(this.sky.group,this.stars,this.route,this.grid);
     this.skyReadout.className='sky-readout';this.skyReadout.hidden=true;host.append(this.skyReadout);
     this.renderer.domElement.addEventListener('wheel',e=>{if(this.mode==='celestial'){e.preventDefault();this.zoom(Math.exp(Math.max(-200,Math.min(200,e.deltaY))*.002));}},{passive:false});
     this.renderer.domElement.addEventListener('pointerdown',e=>{
@@ -113,6 +117,7 @@ export class Observatory {
         for(const object of this.stars.children)if(object instanceof THREE.Sprite)
           object.material.opacity=object.userData.baseOpacity*(.92+.08*Math.sin(time*.001+object.position.length()));
       }
+      this.sky.syncToCamera(this.camera.position,this.renderer.getPixelRatio());
       this.renderer.render(this.scene,this.camera);
       if(warmup===0){renderTime+=performance.now()-begin;draws++;}
     });
@@ -134,11 +139,13 @@ export class Observatory {
     if(this.disposed)return;this.disposed=true;
     this.renderer.setAnimationLoop(null);this.resize.disconnect();this.cleanup();this.controls.dispose();
     this.clear(this.stars);this.clear(this.route);this.clear(this.grid);
+    this.sky.dispose();
     this.glowTexture?.dispose();
     if(!this.renderer.getContext().isContextLost())this.renderer.forceContextLoss();
     this.renderer.dispose();this.renderer.domElement.remove();this.skyReadout.remove();
   }
   setCatalog(catalog:PublicCatalog):void{this.catalog=catalog;const anchor=catalog[0];this.origin.fromArray(anchor?.local_pos_vec3??[0,0,0]);this.rebuild();}
+  setDissipationRing(enabled:boolean):void{if(this.showDissipation===enabled)return;this.showDissipation=enabled;this.rebuild();}
   setMode(mode:MapMode):void{
     if(mode===this.mode)return;
     if(this.mode==='bubble'){this.bubblePosition.copy(this.camera.position);this.bubbleTarget.copy(this.controls.target);}
@@ -167,6 +174,12 @@ export class Observatory {
     }
   }
   update(view:SeatViewProjection|undefined,selected:string|undefined,currentSimTime:number):void{
+    if(view){
+      this.sky.setSeatContext(`${view.epoch_id}:${view.seat_id}:${view.civ_gen}`,this.renderer);
+      const cid=view['self.telemetry'].core_node_id??'A';
+      const anchor=this.catalog.find(s=>s.catalog_id===cid)??this.catalog[0];
+      if(anchor)this.origin.fromArray(anchor.local_pos_vec3);
+    }
     const changed=this.view?.view_version!==view?.view_version||this.view?.seat_id!==view?.seat_id||this.selected!==selected||this.view!==view;
     this.view=view;this.selected=selected;if(changed)this.rebuild();
     for(const child of this.route.children){const exp=child.userData.expedition as SeatViewProjection['self.network']['active_expeditions'][number]|undefined;if(!exp)continue;
@@ -235,6 +248,18 @@ export class Observatory {
     }
     if(this.mode==='bubble'){
       for(let r=1;r<=6;r++){const points=Array.from({length:97},(_,i)=>new THREE.Vector3(Math.cos(i/96*Math.PI*2)*r,Math.sin(i/96*Math.PI*2)*r,0));this.grid.add(this.line(points,color.rule));}
+      // Dashed theoretical EM dissipation horizon reference circle R_diss and hollow EM shell cavity under active stealth.
+      if(this.showDissipation){
+        this.grid.add(this.arc(6.4,0,360,96,color.ink3,true));
+      }
+      const stealth=this.view?.['self.telemetry'].stealth;
+      if(stealth&&stealth.mode!=='none'&&stealth.mode!=='vent_sink'){
+        this.route.add(this.arc(1.35,0,360,64,color.ink3,true));
+        this.route.add(this.arc(3.8,0,360,80,color.thermal));
+      }
+      if(this.view?.['self.telemetry'].operations?.monument_active){
+        this.route.add(this.arc(5.2,0,360,80,color.gw));
+      }
       const activeIds=new Set(network?.nodes.filter(node=>node.last_confirmed_status==='confirmed').map(node=>node.node_id));
       for(const link of network?.links??[]){
         if(!link.available||link.valid_until_sim_s<(this.view?.t_sim_s??0)||!activeIds.has(link.from_node_id)||!activeIds.has(link.to_node_id))continue;

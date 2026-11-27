@@ -613,6 +613,32 @@ describe('renderer-independent playable foundation',()=>{
     session.disconnect();f.year(75);await session.connect('test-only');
     expect(session.state.view!['hazards.b1']).toMatchObject({warning:null,last_outcome:{outcome:'deflected'}});
   });
+  it('runs adiabatic heat-sink L1 auto-venting, PING echo lock, and voluntary station abandonment over HTTP',async()=>{
+    const f=setup(),session=f.client();
+    const sim=createCivilization({seed:'flight-0',humanReference:true,instability:false,evolution:{inputs:{k_value:1.1},n_worlds:2,tech_levels_5:{persist:2,obs:2,stealth:3,beacon:1}}});
+    f.repository.snapshot={simulation:sim,anchor_real_ms:0};
+    await session.connect('test-only');
+    expect(await session.send({type:'dispatch_expedition',target_node_id:'B'})).toBe(true);
+    expect(await session.send({type:'configure_sentinel_reflex',trigger_mode:'offline_only',rules:[{slot:1,condition:'heat_sink_gte_98',action:'vent_sink'}]})).toBe(true);
+    expect(await session.send({type:'set_stealth_mode',mode:'heat_sink'})).toBe(true);
+    const ir=()=>session.state.view!['lightcone.wavefronts'].find(w=>w.event_id==='deep:ir:1')!;
+    const [ix,iy,iz]=ir().coarse_dir_vec3;
+    const theta_deg=(Math.atan2(iy,ix)*180/Math.PI+360)%360,phi_deg=Math.asin(Math.max(-1,Math.min(1,iz)))*180/Math.PI;
+    expect(await session.send({type:'orient_telescope',theta_deg,phi_deg,omega_deg2:400})).toBe(true);
+    session.disconnect();f.year(6);await session.connect('test-only');
+    const bearingIr=ir();
+    expect(bearingIr.kind).toBe('bearing');
+    if(bearingIr.kind!=='bearing')throw new Error('Expected bearing');
+    expect(await session.send({type:'emit_directed_ray',ray_type:'ping',local_dir_vec3:bearingIr.local_dir_vec3,options:{message:'ECHO-1'}})).toBe(true);
+    session.disconnect();f.year(52);await session.connect('test-only');
+    expect(ir()).toMatchObject({kind:'ranged',ranging_evidence:'two_way_echo',ping_payload:'ECHO-1'});
+    expect(session.state.view!['self.telemetry'].achievements?.some(a=>a.id==='simultaneous_gaze')).toBe(true);
+    expect(await session.send({type:'abandon_node',node_id:'B'})).toBe(true);
+    session.disconnect();f.year(62);await session.connect('test-only');
+    expect(session.state.view!['self.network'].nodes.find(n=>n.node_id==='B')?.last_confirmed_status).toBe('seceded');
+    session.disconnect();f.year(178);await session.connect('test-only');
+    expect(session.state.view!['self.telemetry'].stealth?.mode).toBe('vent_sink');
+  });
 });
 
 describe('capability-based 3D presentation budget',()=>{

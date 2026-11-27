@@ -31,6 +31,7 @@ export const evolutionStateSchema = z.object({
   home_facilities:homeFacilitiesSchema.optional(),
   grid_repair:z.object({at_ms:integer,work_left_ms:nonnegative.positive(),rebuild_left_ms:nonnegative.optional()}).strict().optional(),
   grid_spares_t:nonnegative.optional(),
+  lockup_until_sim_ms:integer.optional(),
   storage:z.object({at_ms:integer,stored:nonnegative,charge_fraction:nonnegative.max(1)}).strict().optional(),
   grid_last_restored_ms:integer.optional(),
   construction_economy:z.literal('materials_v1').optional(),
@@ -336,7 +337,8 @@ function constructionSupply(state:EvolutionState,project:Pick<Construction,'dime
   if (!supply) return;
   const demand=state.progression_model && project ? engineeringLoad(projectCost(state,project.dimension,project.target_level,project.unit_mass_t).materials) : 1;
   const capacity=homeCapacity(state);
-  return {...supply,...engineeringSupply(supply.power*capacity.power_capacity,supply.industry*capacity.industry_capacity,demand)};
+  const computed=engineeringSupply(supply.power*capacity.power_capacity,supply.industry*capacity.industry_capacity,demand);
+  return {...supply,...computed,work_rate:state.lockup_until_sim_ms!==undefined ? 0 : computed.work_rate};
 }
 function completedWork(active:Construction,now:number,rate:number) {
   return active.work ? active.work.completed_ms + (now-active.work.at_ms)*rate : now-active.started_sim_ms;
@@ -531,10 +533,12 @@ export function settleEvolution(state:EvolutionState,now:number,confirmedStars:n
   const statuses=state.build_queue.map(item=>item.status);
   const restored=gridRestorationTime(state)===now;
   const storageChanged=storageBoundary(state)===now;
-  if (storageChanged || restored) {
+  const unlocked=state.lockup_until_sim_ms!==undefined && state.lockup_until_sim_ms<=now;
+  if (storageChanged || restored || unlocked) {
     commitGridLoads(state,now);
     commitStorage(state,now);
   }
+  if (unlocked) delete state.lockup_until_sim_ms;
   const active = state.active_construction;
   if (active && active.finishes_sim_ms!==null && active.finishes_sim_ms<=now) {
     commitHomeFreight(state,now);
@@ -558,7 +562,7 @@ export function settleEvolution(state:EvolutionState,now:number,confirmedStars:n
     delete state.grid_repair;
     state.grid_last_restored_ms=now;
   }
-  if (storageChanged || restored) {
+  if (storageChanged || restored || unlocked) {
     updateCompletion(state);
     changed=true;
   }
@@ -603,7 +607,7 @@ export function settleEvolution(state:EvolutionState,now:number,confirmedStars:n
 /** Next exact point threshold or completion, independently of caller step size. */
 export function nextEvolutionTime(state:EvolutionState,now:number,confirmedStars:number):number {
   if(state.halted_sim_ms!==null)return Infinity;
-  let next=Math.min(state.growth?.next_tick_sim_ms??Infinity,gridRestorationTime(state),storageBoundary(state));
+  let next=Math.min(state.growth?.next_tick_sim_ms??Infinity,gridRestorationTime(state),storageBoundary(state),state.lockup_until_sim_ms??Infinity);
   const plan=state.allocation_plan;
   if(plan.enabled && !state.build_queue.some(item=>item.plan_index!==undefined) && state.active_construction?.plan_index===undefined){
     const item=plan.items[plan.cursor_index];
@@ -800,7 +804,36 @@ export function shockEvolution(state:EvolutionState,now:number,kLoss=0,adjustmen
 export function haltEvolution(state:EvolutionState,now:number):void {
   shockEvolution(state,now);
   commitHomeFreight(state,now);
+  delete state.lockup_until_sim_ms;
   state.halted_sim_ms=now;
   state.active_construction=null;state.build_queue=[];
   state.allocation_plan.enabled=false;state.plan_target_level=null;
+}
+export function applyEngineeringLockup(state:EvolutionState,now:number,durationMs:number,confirmedStars:number):void {
+  if(state.halted_sim_ms!==null)return;
+  commitHomeFreight(state,now);
+  commitWork(state,now);
+  state.lockup_until_sim_ms=Math.max(state.lockup_until_sim_ms??0,now+durationMs);
+  updateCompletion(state);
+  settleEvolution(state,now,confirmedStars);
+}
+export function syncExternalStability(state:EvolutionState,now:number,confirmedStars:number,heatOverloadPct:number,overlapPct:number,remoteSpan?:number):boolean {
+  const risk=state.stability;
+  if(!risk || !state.growth || state.halted_sim_ms!==null)return false;
+  if(risk.heat_overload_pct===heatOverloadPct && risk.overlap_pct===overlapPct)return false;
+  commitGrowthSegment(state,now);
+  risk.heat_overload_pct=heatOverloadPct;
+  risk.overlap_pct=overlapPct;
+  if(remoteSpan!==undefined)risk.remote_span_ly=remoteSpan;
+  sampleStability(state,now,confirmedStars);
+  resetSlope(state.inputs,state.growth);
+  return true;
+}
+export function setCradleWorlds(state:EvolutionState,nextWorlds:number,now:number,confirmedStars:number,remoteSpan?:number):void {
+  const clamped=Math.max(1,Math.min(4,Math.floor(nextWorlds)));
+  if(clamped===state.n_worlds)return;
+  commitHomeFreight(state,now);
+  if(state.active_construction?.dimension==='world_up')state.active_construction=null;
+  state.n_worlds=clamped;
+  settleEvolution(state,now,confirmedStars,remoteSpan);
 }

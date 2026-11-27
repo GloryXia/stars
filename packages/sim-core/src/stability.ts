@@ -9,6 +9,8 @@ export const stabilityStateSchema=z.object({
   sampled_k:finite.min(MIN_START_K).max(2),
   lag_u:finite.nonnegative(),lag_target:finite.nonnegative(),fixed:finite,
   pulse:finite.nonnegative().default(0),
+  heat_overload_pct:finite.nonnegative().default(0),
+  overlap_pct:finite.nonnegative().default(0),
   remote_span_ly:finite.nonnegative().optional(),
   s_org:finite.min(0.88).max(1.12),source_signature:z.string(),
 }).strict();
@@ -31,7 +33,9 @@ export function stabilityNetwork(state:EvolutionState,stars:number) {
 }
 export function stabilitySignature(state:EvolutionState,stars:number):string {
   const organization = state.capability_points?.organization;
-  return JSON.stringify([state.n_worlds,state.k_tier,state.tech_levels_5,stars,...(organization ? [organization] : [])]);
+  const risk = state.stability;
+  const extra = risk && (risk.heat_overload_pct > 0 || risk.overlap_pct > 0) ? [risk.heat_overload_pct, risk.overlap_pct] : [];
+  return JSON.stringify([state.n_worlds,state.k_tier,state.tech_levels_5,stars,...(organization ? [organization] : []),...extra]);
 }
 export function createStability(now:number,sOrg:number):StabilityState {
   return stabilityStateSchema.parse({sampled_sim_ms:now,sampled_k:0.56,lag_u:0,lag_target:0,fixed:0,s_org:sOrg,source_signature:'',remote_span_ly:0});
@@ -60,7 +64,9 @@ export function projectStability(state:EvolutionState,stars:number) {
   breakdown.tier_tech=multiplier*(legacyTierLoad+STRIKE[tech.strike]!+observation+0.08*Math.log(stars)-PERSIST[tech.persist]!);
   breakdown.pulse=multiplier*risk.pulse;
   breakdown.fixed=100*risk.fixed;
-  const raw=breakdown.involution+breakdown.concentration+breakdown.colony+breakdown.lag+breakdown.tier_tech+breakdown.pulse+breakdown.fixed;
+  breakdown.heat_overload=risk.heat_overload_pct;
+  breakdown.overlap_arrived=risk.overlap_pct;
+  const raw=breakdown.involution+breakdown.concentration+breakdown.colony+breakdown.lag+breakdown.tier_tech+breakdown.pulse+breakdown.fixed+breakdown.heat_overload+breakdown.overlap_arrived;
   return {sdi_mode:'dynamic' as const,sdi_sampled_sim_s:risk.sampled_sim_ms/1000,sdi_total:Math.max(0,Math.min(100,raw)),sdi_raw:raw,sdi_breakdown:breakdown};
 }
 

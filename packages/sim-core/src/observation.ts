@@ -20,6 +20,8 @@ export const waveSourceSchema = z.object({
   local_pos_vec3: vec3,
   local_velocity_vec3: vec3.default([0, 0, 0]),
   progenitor_unstable: z.boolean().default(false),
+  is_decoy: z.boolean().default(false),
+  is_predecessor_monument: z.boolean().default(false),
   start_sim_s: nonnegative,
   end_sim_s: nonnegative.nullable().default(null),
   pre_epoch: z.boolean().default(false),
@@ -70,18 +72,21 @@ export function createObservation(seed: string, nowMs = 0): ObservationState {
         local_pos_vec3: pointAt(irDist, irTheta, irPhi), local_velocity_vec3: [0, 0, 0], progenitor_unstable: false,
         start_sim_s: 0, end_sim_s: null, pre_epoch: true,
         source_strength: 0.001, extinction_per_ly: 0.0002, em_stealth_at_emission: 1,
+        is_decoy: false, is_predecessor_monument: false,
       },
       {
         source_id: 'deep:nu:1', band: 'neutrino', messenger: 'neutrino',
         local_pos_vec3: pointAt(nuDist, nuTheta, nuPhi), local_velocity_vec3: [0, 0, 0], progenitor_unstable: false,
         start_sim_s: 0, end_sim_s: null, pre_epoch: true,
         source_strength: 0.008, extinction_per_ly: 0, em_stealth_at_emission: 0.0001,
+        is_decoy: false, is_predecessor_monument: false,
       },
       {
         source_id: 'deep:gw:1', band: 'gw', messenger: 'gw',
         local_pos_vec3: pointAt(gwDist, gwTheta, gwPhi), local_velocity_vec3: [0, 0, 0], progenitor_unstable: false,
         start_sim_s: 0, end_sim_s: null, pre_epoch: true,
         source_strength: 0.080, extinction_per_ly: 0, em_stealth_at_emission: 0,
+        is_decoy: false, is_predecessor_monument: false,
       },
     ],
   };
@@ -172,7 +177,7 @@ function stationGain(messenger: WaveSource['messenger'], obsLevel: number, infoP
   return base * capabilityMultiplier(infoPoints) * powerFrac;
 }
 
-function evaluateAtStation(source: WaveSource, stationPos: Point3, sampleSimS: number, obsLevel: number, gain: number) {
+function evaluateAtStation(source: WaveSource, stationPos: Point3, sampleSimS: number, obsLevel: number, gain: number, emClutterRatio = 1) {
   if (sampleSimS < 0 || gain <= 0) return undefined;
   const { dir, distance } = unitFrom(stationPos, source.local_pos_vec3);
   const shiftS = source.pre_epoch ? distance * SIM_SECONDS_PER_YEAR : 0;
@@ -184,12 +189,13 @@ function evaluateAtStation(source: WaveSource, stationPos: Point3, sampleSimS: n
     extinction_per_ly: source.extinction_per_ly,
     em_stealth_at_emission: source.em_stealth_at_emission,
   };
+  const noise = source.messenger === 'em' ? BG_NOISE * Math.max(1, emClutterRatio) : BG_NOISE;
   const received = receiveSignal(segment, {
     now_sim_s: sampleSimS + shiftS,
     distance_ly: distance,
     observation_level: obsLevel,
     gain,
-    noise: BG_NOISE,
+    noise,
     dissipation_threshold: DISSIPATION[source.messenger],
   });
   return { ...received, dir, distance, arrive_sim_s: source.pre_epoch ? source.start_sim_s : source.start_sim_s + distance * SIM_SECONDS_PER_YEAR };
@@ -202,12 +208,19 @@ export interface RemoteStationCandidate {
   access?: z.infer<typeof stationAccessSchema>;
 }
 
+export interface ObservationExtras {
+  clutterRatio?: number;
+  echoLocks?: Record<string, { arrive_sim_ms: number; message?: string }>;
+  extraSources?: readonly WaveSource[];
+}
+
 export function projectWavefronts(
   state: ObservationState | undefined,
   evolution: EvolutionState,
   nowMs: number,
   core: CatalogStar,
   remotes: readonly RemoteStationCandidate[],
+  extras: ObservationExtras = {},
 ): z.infer<typeof observationSchema>[] {
   if (!state) return [];
   const effectiveMs = evolution.halted_sim_ms ?? nowMs;
@@ -217,19 +230,22 @@ export function projectWavefronts(
   if (obsLevel < 1 || powerFrac <= 0) return [];
 
   const infoPoints = evolution.capability_points?.information ?? 0;
+  const infoMult = capabilityMultiplier(infoPoints);
+  const clutterRatio = extras.clutterRatio ?? 1;
   const status = telescopeStatus(state, evolution, effectiveMs)!;
   const pointing = directionFromAngles(state.theta_deg, state.phi_deg);
   const cosHalfFov = 1 - 2 * Math.min(FULL_SKY_DEG2, state.omega_deg2) / FULL_SKY_DEG2;
   const seed = evolution.growth?.seed ?? 'reference';
   const results: z.infer<typeof observationSchema>[] = [];
+  const allSources = extras.extraSources?.length ? [...state.sources, ...extras.extraSources] : state.sources;
 
-  for (const source of state.sources) {
+  for (const source of allSources) {
     const baseGain = stationGain(source.messenger, obsLevel, infoPoints, powerFrac);
     if (baseGain <= 0) continue;
     const { dir, distance } = unitFrom(core.local_pos_vec3, source.local_pos_vec3);
     const inBeam = source.messenger === 'em' && state.omega_deg2 < FULL_SKY_DEG2 && status.slew_rem_real_s === 0 && dot(dir, pointing) >= cosHalfFov;
     const focusMult = inBeam ? 1 + status.eta_int * (Math.sqrt(FULL_SKY_DEG2 / state.omega_deg2) - 1) : 1;
-    const primary = evaluateAtStation(source, core.local_pos_vec3, nowSimS, obsLevel, baseGain * focusMult);
+    const primary = evaluateAtStation(source, core.local_pos_vec3, nowSimS, obsLevel, baseGain * focusMult, clutterRatio);
     if (!primary || primary.snr < 1 || primary.dissipation_margin_ratio < 1) continue;
 
     // Collect remote stations whose observation sample has causally arrived at A under active authorization.
@@ -303,10 +319,13 @@ export function projectWavefronts(
       continue;
     }
 
-    // EM channel: weak (1 <= SNR < 5) -> bearing (SNR >= 5, single station) -> ranged (SNR >= 5 + arrived parallax baseline).
+    // EM channel: weak (1 <= SNR < 5) -> bearing (SNR >= 5, single station) -> ranged (SNR >= 5 + arrived parallax baseline or two-way echo).
+    const echo = extras.echoLocks?.[source.source_id];
+    const hasEcho = !!echo && echo.arrive_sim_ms <= effectiveMs;
     const bPerp = maxTransverse > 0 ? Math.max(0.01, maxTransverse) : 0.01;
     const baselineBoost = maxTransverse > 0 ? 1 + BETA_BASELINE[obsLevel]! * Math.log(Math.max(1, bPerp / 0.01)) : 1;
-    const snr = primary.snr * baselineBoost;
+    const echoBoost = hasEcho ? Math.max(3.5, 5.2 / Math.max(0.1, primary.snr * baselineBoost)) : 1;
+    const snr = primary.snr * baselineBoost * echoBoost;
     const sigma = PSF_RAD[obsLevel]! / snr;
     const coarse = coarseDirection(seed, source.source_id, dir, sigma);
     if (snr < 5) {
@@ -319,15 +338,22 @@ export function projectWavefronts(
       continue;
     }
     const posSigma = maxTransverse >= 0.1 ? distance * (distance / maxTransverse) * sigma : Infinity;
-    if (posSigma < distance * 0.5) {
+    const decoyFlag = source.is_decoy && snr * infoMult >= 8 ? { is_decoy_verified: true } : {};
+    const pingField = hasEcho && echo.message ? { ping_payload: echo.message } : {};
+    if (posSigma < distance * 0.5 || hasEcho) {
+      const evidence = posSigma < distance * 0.5 ? 'parallax' : 'two_way_echo';
+      const finalPosSigma = posSigma < distance * 0.5 ? posSigma : 0.02;
       results.push(observationSchema.parse({
         kind: 'ranged', event_id: source.source_id, t_arrive_sim_s: primary.arrive_sim_s,
         band: source.band, messenger_class: 'em', snr_current: snr,
         dissipation_margin_ratio: primary.dissipation_margin_ratio,
         coarse_dir_vec3: coarse, dir_sigma_rad: sigma, local_dir_vec3: dir,
-        ranging_evidence: 'parallax', local_pos_vec3: source.local_pos_vec3,
-        target_node_id: source.source_id, t_source_sim_s: Math.max(0, nowSimS - distance * SIM_SECONDS_PER_YEAR),
-        pos_sigma_ly: posSigma, local_velocity_vec3: source.local_velocity_vec3,
+        ...decoyFlag, ...pingField,
+        ranging_evidence: evidence, local_pos_vec3: source.local_pos_vec3,
+        target_node_id: source.source_id,
+        ...(distance <= 25 && !source.is_decoy ? { navigation_node_id: source.source_id } : {}),
+        t_source_sim_s: Math.max(0, nowSimS - distance * SIM_SECONDS_PER_YEAR),
+        pos_sigma_ly: finalPosSigma, local_velocity_vec3: source.local_velocity_vec3,
         vel_sigma_mps: 200 / snr, progenitor_unstable: source.progenitor_unstable,
       }));
     } else {
@@ -336,6 +362,7 @@ export function projectWavefronts(
         band: source.band, messenger_class: 'em', snr_current: snr,
         dissipation_margin_ratio: primary.dissipation_margin_ratio,
         coarse_dir_vec3: coarse, dir_sigma_rad: sigma, local_dir_vec3: dir,
+        ...decoyFlag,
       }));
     }
   }

@@ -55,6 +55,8 @@ const kindKey = { weak: 'obsWeak', bearing: 'obsBearing', ranged: 'obsRanged' } 
           <template v-if="wf.kind === 'ranged'">
             · {{ t(`evidence_${wf.ranging_evidence}`) }} · {{ dist(wf.local_pos_vec3) }} ± {{ wf.pos_sigma_ly.toFixed(2) }} LY
           </template>
+          <template v-if="(wf.kind === 'bearing' || wf.kind === 'ranged') && wf.is_decoy_verified"> · {{ t('decoyVerified') }}</template>
+          <template v-if="(wf.kind === 'bearing' || wf.kind === 'ranged') && wf.ping_payload"> · "{{ wf.ping_payload }}"</template>
         </p>
         <button v-if="wf.messenger_class === 'em' && wf.kind === 'weak' && obsLevel >= 1" type="button" :disabled="!writable"
           @click="focusOn(wf.coarse_dir_vec3, wf.dir_sigma_rad)">{{ t('telescopeFocus') }}</button>

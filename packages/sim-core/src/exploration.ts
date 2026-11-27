@@ -5,8 +5,9 @@ import type { SimulationState } from './index.js';
 
 // The command core keeps the survey data delivered with each successful expedition receipt.
 export function surveySystems(state: SimulationState): string[] {
-  if (state.station_access) return ['A',...Object.entries(state.station_access).filter(([,access])=>access.survey_received).map(([node])=>node)];
-  return ['A', ...state.expeditions.filter(({route}) => route.status === 'confirmed').map(({route}) => route.target_node_id)];
+  const base = state.core_node_id && state.core_node_id !== 'A' ? ['A', state.core_node_id] : ['A'];
+  if (state.station_access) return [...new Set([...base,...Object.entries(state.station_access).filter(([,access])=>access.survey_received).map(([node])=>node)])];
+  return [...new Set([...base, ...state.expeditions.filter(({route}) => route.status === 'confirmed').map(({route}) => route.target_node_id)])];
 }
 
 export function analyzeSurvey(state: SimulationState, nodeId: string, site: string, release: SurveyRelease, expectedRevision?: number): void {
