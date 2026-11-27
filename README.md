@@ -43,7 +43,7 @@
 | **技术架构** | 银河系万级分片架构、浮动原点、海外 Web-First + OIDC 登录与移动辅端 | [技术架构](docs/specs/ARCHITECTURE.md) |
 | **席位契约** | 同口径只读投影、局部 $SO(3)$ 坐标系、11 项设计指令与 L1 / Agent 边界 | [席位契约规格（v0.17.0）](docs/specs/SEAT-CONTRACT.md) |
 | **首个开发切片** | 4 光年定向远征场景、双视角交互流程与 M1–M2 自动化验收 | [M1–M2 开发规格](docs/specs/M1-M2-FRONTIER.md) |
-| **界面与视听规范** | 航天遥测 HUD 布局、配色与面积配比、确定性图形语法与 `zh-CN`/`en` 双语规范 | [美学设计（Art Direction v0.3）](docs/specs/AESTHETICS.md) |
+| **界面与视听规范** | 航天遥测 HUD 布局、配色与面积配比、确定性图形语法、`zh-CN`/`en` 双语与官网视觉统一规范 | [美学设计（Art Direction v0.4）](docs/specs/AESTHETICS.md) |
 | **跨端客户端基础** | 已实现的玩法切片、Vue 界面与 Web 分级表现 | [客户端分层](docs/implementation/CLIENT-FOUNDATION.md) |
 | **当前实施基线** | 当前仓库代码边界、M1/M2 已实现范围与延后项说明 | [框架实施基线](docs/implementation/FOUNDATION.md) |
 | **静态官网与游玩说明** | 独立官网目录（含登录、注册、进入游戏、iOS/安卓下载预留路由及 `/guide/` 游玩说明） | [官网目录](website/README.md) |

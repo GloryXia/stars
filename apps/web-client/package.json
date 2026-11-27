@@ -13,6 +13,7 @@
     "@stars/client-core": "workspace:*",
     "@stars/contracts": "workspace:*",
     "@stars/i18n": "workspace:*",
+    "@stars/sim-core": "workspace:*",
     "@stars/ui-tokens": "workspace:*",
     "three": "^0.180.0",
     "vue": "^3.5.45"

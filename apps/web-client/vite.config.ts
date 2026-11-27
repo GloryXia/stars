@@ -9,5 +9,14 @@ export default defineConfig({
       '/health': 'http://127.0.0.1:3000',
     },
   },
-  build: { target: 'es2022', rollupOptions: { input: { game: 'index.html', admin: 'admin/index.html' } } },
+  build: {
+    target: 'es2022',
+    rollupOptions: {
+      input: {
+        game: 'index.html',
+        replay: 'replay/index.html',
+        admin: 'admin/index.html',
+      },
+    },
+  },
 });

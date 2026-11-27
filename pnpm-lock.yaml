@@ -63,6 +63,9 @@ importers:
       '@stars/i18n':
         specifier: workspace:*
         version: link:../../packages/i18n
+      '@stars/sim-core':
+        specifier: workspace:*
+        version: link:../../packages/sim-core
       '@stars/ui-tokens':
         specifier: workspace:*
         version: link:../../packages/ui-tokens
