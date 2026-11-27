@@ -23,7 +23,7 @@ const emit = defineEmits<{
   select: [id: string | undefined];
   dispatch: [];
   extraction: [fraction:number];
-  access:[node:string,dispatchTonnes:number,termYears:number,shareSurvey:boolean];
+  access:[node:string,dispatchTonnes:number,termYears:number,shareSurvey:boolean,shareObservations:boolean];
   coordinate: [id: string, mode: 'detach_outer_node' | 'sync'];
 }>();
 const telemetry = computed(() => props.view?.['self.telemetry']);
@@ -41,7 +41,7 @@ const starStatus = computed(() => report.value?.last_confirmed_status ??
 const coordination = computed(() => coordinationControls(props.view, props.selected));
 const accessBook=computed(()=>props.view?.['self.network'].station_access);
 const agreement=computed(()=>props.selected ? accessBook.value?.[props.selected] : undefined);
-const dispatchTonnes=ref('0'),termYears=ref('20'),shareSurvey=ref(true);
+const dispatchTonnes=ref('0'),termYears=ref('20'),shareSurvey=ref(true),shareObservations=ref(true);
 const eligibleStation=computed(()=>!!accessBook.value && props.selected!=='A' && !!report.value && ['confirmed','detached_autonomous'].includes(starStatus.value));
 const stationStock=computed(()=>{
   const id=props.selected,net=props.view?.['self.network'];
@@ -51,8 +51,8 @@ const stationStock=computed(()=>{
 function requestAccess() {
   if (!eligibleStation.value || !props.writable || !props.selected || agreement.value?.pending) return;
   const tonnes=Number(dispatchTonnes.value),years=Number(termYears.value);
-  if (Number.isFinite(tonnes) && tonnes>=0 && Number.isFinite(years) && years>0 && (tonnes>0 || shareSurvey.value))
-    emit('access',props.selected,tonnes,years,shareSurvey.value);
+  if (Number.isFinite(tonnes) && tonnes>=0 && Number.isFinite(years) && years>0 && (tonnes>0 || shareSurvey.value || shareObservations.value))
+    emit('access',props.selected,tonnes,years,shareSurvey.value,shareObservations.value);
 }
 const hints: Partial<Record<TranslationKey, TranslationKey>> = {
   ship_lost: 'retryExpedition', station_failed: 'retryExpedition',
@@ -127,14 +127,16 @@ const year = (seconds: number) => `${(seconds / SIM_SECONDS_PER_YEAR).toFixed(2)
         <h3>{{ t('stationAccess') }}</h3>
         <p>{{ t(agreement?.survey_received?'stationSurveyReceived':'stationSurveyAbsent') }}</p>
         <p v-if="stationStock !== undefined">{{ t('stationEstimatedStock') }} {{ tonnes.format(stationStock) }} t</p>
+        <p v-if="agreement?.observations && nowSim < agreement.observations.valid_until_sim_s">{{ t('stationObsActive') }} {{ year(agreement.observations.valid_until_sim_s) }}</p>
         <p v-if="agreement?.dispatch">{{ t('authorizedFreight') }} {{ tonnes.format(nowSim<agreement.dispatch.valid_until_sim_s ? agreement.dispatch.remaining_t : 0) }} t · {{ t('accessExpiry') }} {{ year(agreement.dispatch.valid_until_sim_s) }}</p>
         <p v-if="agreement?.pending" role="status">{{ t('accessPending') }}</p>
         <p v-if="agreement?.timed_out" role="status">{{ t('accessTimeout') }}</p>
         <form @submit.prevent="requestAccess">
           <label><input v-model="shareSurvey" type="checkbox" /> {{ t('requestSurvey') }}</label>
+          <label><input v-model="shareObservations" type="checkbox" /> {{ t('requestObservations') }}</label>
           <label>{{ t('requestFreight') }} <input v-model="dispatchTonnes" type="number" min="0" step="any" required /></label>
           <label>{{ t('accessTerm') }} <input v-model="termYears" type="number" min="0" step="any" required /></label>
-          <button :disabled="!writable || !!agreement?.pending || !(Number(termYears)>0) || !(shareSurvey || Number(dispatchTonnes)>0)">{{ t('requestAccess') }}</button>
+          <button :disabled="!writable || !!agreement?.pending || !(Number(termYears)>0) || !(shareSurvey || shareObservations || Number(dispatchTonnes)>0)">{{ t('requestAccess') }}</button>
         </form>
       </section>
       <div class="coordination-actions">

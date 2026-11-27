@@ -30,7 +30,7 @@ flowchart BT
 - 合同 `schema_version=0.9.0` 支持远征、节点协同、建设、托管与 B1a 手动偏转。远征的 `scheduled` 状态表示出发指令已受理、舰队尚未从远端枢纽起飞。
 - Web 通过 Google OIDC 绑定账号和独立席位，使用同源 Cookie 会话。客户端 `principal` 必须与认证结果一致；Apple 登录和 WSS 单次票据仍待实现。见 [登录联调](DEVELOPMENT.md#google-登录与独立开局)。
 - 本地测试令牌由显式开关和 loopback 绑定隔离，生产禁用。M1 回放仍是 Tier 2 协议夹具；新账号从真实 Tier 1 初态开始，旧存档保留原模式。
-- 运行时投影包含六个视图键。失稳死亡写入灭绝简报，区域撞击写入 `hazards.b1`；`lightcone.wavefronts` 当前返回空数组，哨兵规则列表为空。
+- 运行时投影包含七个视图键（含成长模式下的 `self.exploration`）。失稳死亡写入灭绝简报，区域撞击写入 `hazards.b1`；新建 `local_engineering_v1` 世代启用 `lightcone.wavefronts` 多信使深空观测、`self.telemetry.telescope` 驻留聚焦与 3 槽白名单 `sentinel.reflex_rules`（M1 协议夹具与旧存档保持原空列表）。
 - 队列外部状态采用契约表中的 `queued`；正文 `ready` 视为内部瞬时可执行态。已实现单施工位、5 槽 FIFO、点数/前置等待、移除队列项与自动恢复；20 步长期托管计划已接入。
 - 固定 kappa_t=525960，模拟年 31557600 秒；事件向上量化整数模拟毫秒，稳定排序；超出 JS 安全整数范围拒绝推进，数据库采用 bigint 预留长期时间。
 - M1 世代坐标采用合法 SO(3) 单位旋转，仅作为固定夹具；随机世代旋转/星表生成器在后续阶段实现。
@@ -38,7 +38,7 @@ flowchart BT
 
 ## 延后与待验收
 
-B1b–B4 天灾、科技完整物理反馈、L1、弱异常凝视、万级八叉树/分片、WAL 接管、WSS、Capacitor 均待实现。数据库中的预留表不代表对应运行时已实现。v0.17 标定文档和数值脚本由用户持续更新，本轮未运行完整蒙特卡洛回归，不将其列为框架通过证据。
+B1b–B4 天灾、隐匿热沉与定向打击完整物理反馈、跨席位波前广播、万级八叉树/分片、WAL 接管、WSS、Capacitor 均待实现。数据库中的预留表不代表对应运行时已实现。v0.17 标定文档和数值脚本由用户持续更新，本轮未运行完整蒙特卡洛回归，不将其列为框架通过证据。
 
 参考实现依据 [Fastify Server](https://fastify.dev/docs/latest/Reference/Server/)、[Vite Guide](https://vite.dev/guide/) 和 [node-postgres transactions](https://node-postgres.com/features/transactions)；事务中的语句必须使用同一连接。
 

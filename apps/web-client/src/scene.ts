@@ -272,5 +272,27 @@ export class Observatory {
         addGridLine([point(theta,-.4),point(theta,.4)],true);
 
     }
+    // Certainty grammar for arrived multi-messenger wavefronts (non-pickable in weak/bearing stages).
+    for(const wf of this.view?.['lightcone.wavefronts']??[]){
+      const tint=wf.messenger_class==='gw'?color.gw:wf.kind==='bearing'?color.front:wf.kind==='ranged'?color.thermal:color.selfDim;
+      if(wf.kind==='bearing'){
+        const dir=new THREE.Vector3(...wf.local_dir_vec3).normalize();
+        const far=this.mode==='celestial'?8:6.5;
+        this.route.add(this.line([new THREE.Vector3(0,0,0),dir.multiplyScalar(far)],tint,true));
+      }else if(wf.kind==='ranged'){
+        const rel=new THREE.Vector3(...wf.local_pos_vec3).sub(this.origin);
+        const pos=this.mode==='celestial'?rel.normalize().multiplyScalar(8):rel.length()>6.5?rel.normalize().multiplyScalar(6.5):rel;
+        const marker=this.arc(this.mode==='celestial'?.22:.16,0,360,32,tint);
+        marker.position.copy(pos);if(this.mode==='celestial')marker.lookAt(0,0,0);
+        this.route.add(marker);
+      }else{
+        const dir=new THREE.Vector3(...wf.coarse_dir_vec3).normalize();
+        const pos=dir.multiplyScalar(this.mode==='celestial'?8:5.8);
+        const radius=Math.min(1.2,Math.max(.22,Math.tan(Math.min(1.1,wf.dir_sigma_rad))*(this.mode==='celestial'?4:2.5)));
+        const cone=this.arc(radius,0,360,48,tint,true);
+        cone.position.copy(pos);cone.lookAt(0,0,0);
+        this.route.add(cone);
+      }
+    }
   }
 }

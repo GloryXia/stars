@@ -10,6 +10,8 @@ export const SCHEMA_VERSION = '0.9.0' as const;
 export const KAPPA_T = 525_960;
 export const SIM_SECONDS_PER_YEAR = 31_557_600;
 export const EXPEDITION_SPEED_C = 0.1;
+export const FULL_SKY_DEG2 = 41_253;
+export const MIN_TELESCOPE_OMEGA_DEG2 = [FULL_SKY_DEG2, 4_125.3, 41.25, 0.4125, 2.58e-5] as const;
 export const HUMAN_REFERENCE_K = 0.56;
 export const START_K_SPREAD = 0.012;
 export const MIN_START_K = HUMAN_REFERENCE_K - START_K_SPREAD;
@@ -107,7 +109,22 @@ export const b1OutcomeSchema=z.discriminatedUnion('outcome',[
   z.object({event_id:eventId,t_sim_s:nonnegative,outcome:z.literal('damaged'),k_lost:nonnegative}).strict(),
 ]);
 export const b1HazardSchema=z.object({enabled:z.boolean(),warning:b1WarningSchema.nullable(),last_outcome:b1OutcomeSchema.nullable()}).strict();
+export const telescopeTelemetrySchema=z.object({
+  theta_deg:finite.min(0).max(360),phi_deg:finite.min(-90).max(90),omega_deg2:finite.positive().max(FULL_SKY_DEG2),
+  dwell_real_s:nonnegative,slew_rem_real_s:nonnegative,eta_int:fraction,
+}).strict();
+export const reflexSlotSchema=z.union([z.literal(1),z.literal(2),z.literal(3)]);
+export const reflexRuleConfigSchema=z.discriminatedUnion('condition',[
+  z.object({slot:reflexSlotSchema,condition:z.literal('b1_warning'),action:z.literal('deflect_b1')}).strict(),
+  z.object({slot:reflexSlotSchema,condition:z.literal('sdi_gte_80'),action:z.literal('detach_outer_node')}).strict(),
+]);
+export type ReflexRuleConfig=z.infer<typeof reflexRuleConfigSchema>;
+export const reflexRuleSchema=z.discriminatedUnion('condition',[
+  z.object({slot:reflexSlotSchema,condition:z.literal('b1_warning'),action:z.literal('deflect_b1'),cooldown_rem_real_s:nonnegative}).strict(),
+  z.object({slot:reflexSlotSchema,condition:z.literal('sdi_gte_80'),action:z.literal('detach_outer_node'),cooldown_rem_real_s:nonnegative}).strict(),
+]);
 export const evolutionTelemetryShape = {
+  telescope:telescopeTelemetrySchema.optional(),
   home_grid:z.object({independent_capacity:nonnegative,main_grid_online:z.boolean(),repair_remaining_sim_s:nonnegative.nullable(),last_restored_sim_s:nonnegative.optional(),
     storage:z.object({stored_power_years:nonnegative,capacity_power_years:nonnegative,charge_fraction:fraction,net_charge_power:finite}).strict().optional(),
     spares:z.object({reserved_t:nonnegative,rebuild_remaining_t:nonnegative,required_per_impact_t:nonnegative.positive()}).strict().optional()}).strict().optional(),
@@ -144,7 +161,9 @@ export const seatActionSchema = z.discriminatedUnion('type',[
   z.object({type:z.literal('invest_capability'),capability:capabilityNameSchema,points:finite.positive()}).strict(),
   z.object({type:z.literal('analyze_survey'),node_id:z.string().min(1).max(128),site:surveyIdSchema, survey_revision:surveyRevisionSchema.optional()}).strict(),
   z.object({type:z.literal('dispatch_expedition'),target_node_id:z.string().min(1).max(128),drive_mode:z.literal('standard_010c').optional(),cargo:expeditionCargoSchema.optional(),payload_t:finite.positive().optional()}).strict(),
-  z.object({type:z.literal('request_station_access'),node_id:z.string().min(1).max(128),dispatch_t:nonnegative,share_survey:z.boolean(),term_years:finite.positive()}).strict(),
+  z.object({type:z.literal('request_station_access'),node_id:z.string().min(1).max(128),dispatch_t:nonnegative,share_survey:z.boolean(),share_observations:z.boolean().optional(),term_years:finite.positive()}).strict(),
+  z.object({type:z.literal('orient_telescope'),theta_deg:finite.min(0).max(360),phi_deg:finite.min(-90).max(90),omega_deg2:finite.positive().max(FULL_SKY_DEG2)}).strict(),
+  z.object({type:z.literal('configure_sentinel_reflex'),trigger_mode:z.enum(['offline_only','always_armed']).optional(),rules:z.array(reflexRuleConfigSchema).max(3).optional()}).strict(),
   z.object({type:z.literal('set_node_coordination'),node_id:z.string().min(1).max(128),mode:z.enum(['detach_outer_node','sync'])}).strict(),
   z.object({type:z.literal('deflect_b1'),event_id:eventId}).strict(),
   z.object({type:z.literal('allocate_evolution_point'),dimension:evolutionDimensionSchema,unit_mass_t:finite.positive().optional(),queue_op:z.enum(['enqueue','remove_at']).optional(),queue_index:version.max(4).optional()}).strict(),
@@ -153,14 +172,19 @@ export const seatActionSchema = z.discriminatedUnion('type',[
 export const seatCommandSchema = seatContextSchema.extend({command_id:z.string().uuid().refine(v=>v[14]==='7','UUIDv7 required'),base_view_version:version,principal:actorPrincipalSchema,action:seatActionSchema}).strict().superRefine(({action},ctx)=>{
   if(action.type==='allocate_evolution_point' && ((action.queue_op==='remove_at') !== (action.queue_index!==undefined)))ctx.addIssue({code:'custom',path:['action','queue_index'],message:'queue_index is required only for remove_at'});
   if(action.type==='allocate_evolution_point' && action.unit_mass_t!==undefined && (!isHomeFacility(action.dimension) || action.queue_op==='remove_at'))ctx.addIssue({code:'custom',path:['action','unit_mass_t'],message:'Only new facility projects take a construction mass'});
+  if(action.type==='configure_sentinel_reflex'){
+    if(action.trigger_mode===undefined && action.rules===undefined)ctx.addIssue({code:'custom',path:['action'],message:'Specify trigger_mode or rules'});
+    if(action.rules && new Set(action.rules.map(r=>r.slot)).size!==action.rules.length)ctx.addIssue({code:'custom',path:['action','rules'],message:'Duplicate reflex slot'});
+  }
 });
 export type SeatCommandEnvelope = z.infer<typeof seatCommandSchema>;
 export const commandResultSchema = z.object({command_id:z.string().uuid(),accepted:z.literal(true),exp_id:z.string().optional(),view_version:version}).strict();
 export type CommandResult = z.infer<typeof commandResultSchema>;
 export const nodeReportSchema = z.object({node_id:z.string(),last_confirmed_status:z.enum(['confirmed','detached_autonomous','lost','destroyed','seceded']),t_source_sim_s:nonnegative,t_arrive_sim_s:nonnegative}).strict();
 export const stationAccessSchema=z.object({
-  pending:z.object({id:z.string().uuid(),dispatch_t:nonnegative,share_survey:z.boolean(),term_years:finite.positive()}).strict().optional(),
+  pending:z.object({id:z.string().uuid(),dispatch_t:nonnegative,share_survey:z.boolean(),share_observations:z.boolean().optional(),term_years:finite.positive()}).strict().optional(),
   survey_received:z.literal(true).optional(),
+  observations:z.object({granted_source_sim_s:nonnegative,valid_until_sim_s:nonnegative}).strict().optional(),
   dispatch:z.object({remaining_t:nonnegative,valid_until_sim_s:nonnegative}).strict().optional(),
   last_reply_sim_s:nonnegative.optional(),timed_out:z.literal(true).optional(),
 }).strict();
@@ -197,7 +221,7 @@ export const seatViewSchema = seatContextSchema.extend({
   'self.exploration':z.object({systems:z.array(z.string()),journal:z.array(surveyFindingSchema),sites:z.array(surveySiteInfoSchema).optional(),revision:surveyRevisionSchema.optional()}).strict().optional(),
   'lightcone.wavefronts':z.array(observationSchema),
   'hazards.b1':b1HazardSchema,
-  'sentinel.reflex_rules':z.object({max_slots:z.literal(3),trigger_mode:z.enum(['offline_only','always_armed']),grace_period_real_s:nonnegative,armed_now:z.boolean(),active_rules:z.array(z.never())}).strict(),
+  'sentinel.reflex_rules':z.object({max_slots:z.literal(3),trigger_mode:z.enum(['offline_only','always_armed']),grace_period_real_s:nonnegative,armed_now:z.boolean(),active_rules:z.array(reflexRuleSchema).max(3)}).strict(),
   'extinction.report':extinctionReportSchema
 }).strict();
 export type SeatViewProjection = z.infer<typeof seatViewSchema>;
@@ -222,6 +246,16 @@ export function expeditionRisk(distanceLy: number, support = 1, progress = 0) {
 export function starDistanceLy(a: CatalogStar, b: CatalogStar): number {
   const [x, y, z] = a.local_pos_vec3, [otherX, otherY, otherZ] = b.local_pos_vec3;
   return Math.hypot(x - otherX, y - otherY, z - otherZ);
+}
+export function directionFromAngles(thetaDeg: number, phiDeg: number): [number, number, number] {
+  const theta = thetaDeg * Math.PI / 180, phi = phiDeg * Math.PI / 180;
+  return [Math.cos(phi) * Math.cos(theta), Math.cos(phi) * Math.sin(theta), Math.sin(phi)];
+}
+export function anglesFromDirection([x, y, z]: readonly [number, number, number]): { theta_deg: number; phi_deg: number } {
+  const norm = Math.hypot(x, y, z) || 1;
+  const theta = (Math.atan2(y / norm, x / norm) * 180 / Math.PI + 360) % 360;
+  const phi = Math.asin(Math.max(-1, Math.min(1, z / norm))) * 180 / Math.PI;
+  return { theta_deg: theta, phi_deg: phi };
 }
 export function nearestExpeditionOrigin(catalog: PublicCatalog, target: CatalogStar, activeIds: readonly string[]): CatalogStar | undefined {
   return catalog.filter(star => activeIds.includes(star.catalog_id))

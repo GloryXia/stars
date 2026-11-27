@@ -10,9 +10,12 @@ export { KAPPA_T, SIM_SECONDS_PER_YEAR };
 import { SimError } from './errors.js';
 import { stabilityNetwork,projectStability } from './stability.js';
 import { instabilityStateSchema,createInstability,nextInstability,syncInstability,consumeCrisis,instabilityRates,type InstabilityKind } from './instability.js';
-import { evolutionStateSchema, createEvolution, allocateEvolution, configureAllocationPlan, nextEvolutionTime, settleEvolution, tickGrowth, projectEvolution, validateEvolution, shockEvolution,haltEvolution,type EvolutionOptions } from './evolution.js';
+import { evolutionStateSchema, createEvolution, allocateEvolution, configureAllocationPlan, nextEvolutionTime, settleEvolution, tickGrowth, projectEvolution, validateEvolution, shockEvolution,haltEvolution,observationPowerFraction,type EvolutionOptions } from './evolution.js';
 import { b1aStateSchema, createB1a, deflectB1a, nextB1aTime, projectB1a, settleB1a, validateB1a } from './b1a.js';
+import { observationStateSchema, createObservation, orientTelescope, telescopeStatus, projectWavefronts, validateObservation, waveSourceSchema, type WaveSource } from './observation.js';
+import { sentinelStateSchema, createSentinel, configureSentinel, noteHumanCommand, isSentinelArmed, nextSentinelTime, projectSentinel, validateSentinel, SENTINEL_COOLDOWN_SIM_MS } from './sentinel.js';
 export { SimError } from './errors.js';
+export type { WaveSource };
 import { BASE_EXTRACTION_SHARE, commitHomeFreight, homeFreight, investCapability, productivity, setConstructionSupply, setExtractionPower, setStorageCharge, transferRepairParts } from './evolution.js';
 import { sampleStartingDevelopment } from './growth.js';
 import { analyzeSurvey, surveySystems } from './exploration.js';
@@ -36,6 +39,8 @@ const stateSchema = z.object({
   evolution:evolutionStateSchema,
   instability:instabilityStateSchema.nullable().default(null),
   b1a:b1aStateSchema.nullable(),
+  observation:observationStateSchema.optional(),
+  sentinel:sentinelStateSchema.optional(),
   extinction:extinctionReportSchema.default({extinct:false,posthumous_callbacks:[]}),
   t_real_s: nonnegative, t_sim_ms:integer, view_version:integer,
   next_seq:integer, branch:z.enum(['success','no-ack','unavailable']),
@@ -144,6 +149,8 @@ export function createCivilization(options:SimulationOptions & {seed?:string; hu
   state.evolution.construction_economy='materials_v1';
   if (state.evolution.progression_model) {
     state.station_access={};
+    state.observation=createObservation(seed,state.t_sim_ms);
+    state.sentinel=createSentinel(state.t_sim_ms);
     state.evolution.home_facilities={power_plant:{count:0,installed_t:0},workshop:{count:0,installed_t:0},island_power:{count:0,installed_t:0},energy_storage:{count:0,installed_t:0},extractor:{count:0,installed_t:0}};
     state.evolution.home_freight.feedstock={stock_t:20,extraction_power_fraction:BASE_EXTRACTION_SHARE};
     state.evolution.storage={at_ms:0,stored:0,charge_fraction:0.1};
@@ -166,7 +173,7 @@ export function acceptCommand(state:SimulationState, raw:SeatCommandEnvelope, su
   if (command.epoch_id !== state.context.epoch_id || command.seat_id !== state.context.seat_id || command.civ_gen !== state.context.civ_gen) throw new SimError('SEAT_CONTEXT_MISMATCH',403);
   const constructionCommand=command.action.type==='allocate_evolution_point' || command.action.type==='configure_allocation_plan' ||
     command.action.type==='invest_capability' || command.action.type==='set_construction_supply' || command.action.type==='transfer_repair_parts' || command.action.type==='set_storage_charge' || command.action.type==='set_extraction_power';
-  const scope=constructionCommand ? 'ALLOW_AGENT_TECH_ALLOC' : 'CONTROL_SPHERE_STEALTH';
+  const scope=constructionCommand ? 'ALLOW_AGENT_TECH_ALLOC' : command.action.type==='configure_sentinel_reflex' ? 'CONFIGURE_REFLEX' : 'CONTROL_SPHERE_STEALTH';
   if (!command.principal.granted_scopes.includes(scope)) throw new SimError('MISSING_SCOPE',403);
   const key = `${command.principal.kind}:${command.command_id}`;
   const fingerprint = JSON.stringify(command);
@@ -177,15 +184,24 @@ export function acceptCommand(state:SimulationState, raw:SeatCommandEnvelope, su
   }
   if(state.extinction.extinct)throw new SimError('CIVILIZATION_EXTINCT',409);
   if (command.base_view_version !== state.view_version) throw new SimError('STALE_VIEW_VERSION',409);
-  if (command.action.type==='request_station_access') {
-    requestStationAccess(state,command.action,command.command_id);
-    const result={command_id:command.command_id,accepted:true as const,view_version:++state.view_version};
+  const recordAccepted=(result:CommandResult)=>{
+    if (command.principal.kind==='human') noteHumanCommand(state.sentinel,state.t_sim_ms);
+    if (settleSentinel(state)) {
+      state.view_version++;
+      result={...result,view_version:state.view_version};
+    }
     state.receipts[key]={fingerprint,result:structuredClone(result)};
     return result;
+  };
+  if (command.action.type==='request_station_access') {
+    requestStationAccess(state,command.action,command.command_id);
+    return recordAccepted({command_id:command.command_id,accepted:true as const,view_version:++state.view_version});
   }
   if (command.action.type !== 'dispatch_expedition' && command.action.type !== 'set_node_coordination') {
     if (command.action.type==='analyze_survey') analyzeSurvey(state,command.action.node_id,command.action.site,surveyRelease,command.action.survey_revision);
     else if (command.action.type==='deflect_b1') deflectB1a(state.b1a,state.evolution,state.t_sim_ms,command.action.event_id);
+    else if (command.action.type==='orient_telescope') orientTelescope(state.observation,state.evolution,state.t_sim_ms,command.action);
+    else if (command.action.type==='configure_sentinel_reflex') configureSentinel(state.sentinel,state.t_sim_ms,command.action);
     else {
       // Rejected commands must never partially mutate the persisted simulation.
       const evolution=structuredClone(state.evolution);
@@ -204,11 +220,9 @@ export function acceptCommand(state:SimulationState, raw:SeatCommandEnvelope, su
       settleInstability(state);
     }
     state.view_version++;
-    const result:CommandResult={command_id:command.command_id,accepted:true,view_version:state.view_version};
-    state.receipts[key]={fingerprint,result:structuredClone(result)};
-    return result;
+    return recordAccepted({command_id:command.command_id,accepted:true,view_version:state.view_version});
   }
-  if (command.action.type === 'set_node_coordination') return coordinateNode(state,command,key,fingerprint);
+  if (command.action.type === 'set_node_coordination') return recordAccepted(coordinateNode(state,command));
   if(state.evolution.growth && (state.evolution.n_worlds<2 || state.evolution.tech_levels_5.persist<1))throw new SimError('EXPEDITION_LOCKED',409);
   if (state.mode==='reference' && state.expeditions.length) throw new SimError('SCENARIO_ALREADY_STARTED',409,'The M1 fixture accepts one expedition; start a new isolated fixture to replay.');
   const catalog = publicCatalog(state);
@@ -264,14 +278,12 @@ export function acceptCommand(state:SimulationState, raw:SeatCommandEnvelope, su
   enqueue(state,{kind:'authorization',due_sim_ms:dueMs(authSim),phase_rank:0,request_id});
   enqueue(state,{kind:'expedition_arrival',due_sim_ms:dueMs(arrivalSim),phase_rank:1,request_id});
   enqueue(state,{kind:'timeout',due_sim_ms:dueMs(timeoutSim),phase_rank:3,request_id});
-  const result:CommandResult = {command_id:command.command_id,accepted:true,exp_id:command.command_id,view_version:state.view_version};
-  state.receipts[key] = {fingerprint,result:structuredClone(result)};
-  return result;
+  return recordAccepted({command_id:command.command_id,accepted:true,exp_id:command.command_id,view_version:state.view_version});
 }
 function requestStationAccess(state:SimulationState,action:Extract<SeatCommandEnvelope['action'],{type:'request_station_access'}>,id:string) {
-  const {node_id,dispatch_t,share_survey,term_years}=action;
+  const {node_id,dispatch_t,share_survey,share_observations,term_years}=action;
   if (!state.station_access) throw new SimError('STATION_ACCESS_UNAVAILABLE',409);
-  if (!dispatch_t && !share_survey) throw new SimError('EMPTY_ACCESS_REQUEST',422);
+  if (!dispatch_t && !share_survey && !share_observations) throw new SimError('EMPTY_ACCESS_REQUEST',422);
   const node=state.nodes.find(n=>n.node_id===node_id);
   if (!node || node_id==='A' || !['confirmed','detached_autonomous'].includes(node.last_confirmed_status)) throw new SimError('INVALID_NODE',422);
   const old=state.station_access[node_id];
@@ -281,7 +293,7 @@ function requestStationAccess(state:SimulationState,action:Extract<SeatCommandEn
   dueMs(now+oneWay+term_years*SIM_SECONDS_PER_YEAR);
   const access=(state.station_access[node_id]??={});
   delete access.timed_out;
-  access.pending={id,dispatch_t,share_survey,term_years};
+  access.pending={id,dispatch_t,share_survey,...(share_observations && {share_observations:true}),term_years};
   enqueue(state,{kind:'access_request',due_sim_ms:arrival,phase_rank:0,request_id:id,access_node:node_id});
   enqueue(state,{kind:'access_timeout',due_sim_ms:timeout,phase_rank:3,request_id:id,access_node:node_id});
 }
@@ -301,13 +313,14 @@ function settleAccessEvent(state:SimulationState,event:z.infer<typeof eventSchem
   }
   if (event.kind==='access_reply') {
     if (pending.share_survey) access.survey_received=true;
+    if (pending.share_observations) access.observations={granted_source_sim_s:event.valid_until_sim_s!-pending.term_years*SIM_SECONDS_PER_YEAR,valid_until_sim_s:event.valid_until_sim_s!};
     if (pending.dispatch_t>0) access.dispatch={remaining_t:event.offered_t!,valid_until_sim_s:event.valid_until_sim_s!};
     access.last_reply_sim_s=now;
   } else access.timed_out=true;
   delete access.pending;
   state.view_version++;
 }
-function coordinateNode(state:SimulationState,command:SeatCommandEnvelope,key:string,fingerprint:string):CommandResult {
+function coordinateNode(state:SimulationState,command:SeatCommandEnvelope):CommandResult {
   if (command.action.type !== 'set_node_coordination') throw new SimError('INVALID_COMMAND',400);
   const action = command.action;
   const node = state.nodes.find(candidate=>candidate.node_id === action.node_id);
@@ -336,9 +349,7 @@ function coordinateNode(state:SimulationState,command:SeatCommandEnvelope,key:st
   state.view_version++;
   if (settleNetworkEvolution(state,state.t_sim_ms)) state.view_version++;
   settleInstability(state);
-  const result:CommandResult = {command_id:command.command_id,accepted:true,view_version:state.view_version};
-  state.receipts[key] = {fingerprint,result:structuredClone(result)};
-  return result;
+  return {command_id:command.command_id,accepted:true,view_version:state.view_version};
 }
 function settleExpedition(state:SimulationState,expedition:ExpeditionState,simSeconds:number,eventKind:'authorization'|'expedition_arrival'|'deployment'):void {
   if (!expedition.arrived || expedition.joined || state.branch === 'unavailable') return;
@@ -364,6 +375,13 @@ export function scheduleNodeReport(state:SimulationState,report:z.infer<typeof r
   if (node_id==='A' || !publicCatalog(state).some(star=>star.catalog_id===node_id)) throw new SimError('INVALID_NODE',422);
   if (t_arrive_sim_s < sample.t_source_sim_s + cradleDistance(state,node_id)*SIM_SECONDS_PER_YEAR) throw new SimError('NON_CAUSAL_REPORT',422);
   enqueue(state,{kind:'receipt',due_sim_ms:dueMs(t_arrive_sim_s),phase_rank:2,report:{...sample,node_id}});
+}
+/** Test/worker adapter for deep-sky or inter-seat emission sources; never exposed on a client API. */
+export function scheduleWaveSource(state:SimulationState,source:z.input<typeof waveSourceSchema>,replaceAll=false):void {
+  const parsed=waveSourceSchema.parse(source);
+  state.observation ??= {theta_deg:0,phi_deg:0,omega_deg2:41_253,dwell_anchor_sim_ms:state.t_sim_ms,slew_ready_sim_ms:state.t_sim_ms,sources:[]};
+  if (replaceAll) state.observation.sources=[parsed];
+  else state.observation.sources=[...state.observation.sources.filter(s=>s.source_id!==parsed.source_id),parsed];
 }
 function receiveReport(state:SimulationState,event:z.infer<typeof eventSchema>):void {
   if(state.extinction.extinct)return;
@@ -406,7 +424,41 @@ function activeNodes(state:SimulationState) {
 }
 function closeStationAccess(state:SimulationState,nodeId:string) {
   const access=state.station_access?.[nodeId];
-  if (access) {delete access.dispatch;delete access.pending;}
+  if (access) {delete access.dispatch;delete access.observations;delete access.pending;}
+}
+function settleSentinel(state:SimulationState):boolean {
+  const sentinel=state.sentinel;
+  if (!sentinel || state.extinction.extinct || !isSentinelArmed(sentinel,state.t_sim_ms,false)) return false;
+  const now=state.t_sim_ms;
+  let changed=false;
+  for (const rule of sentinel.rules) {
+    const slotKey=String(rule.slot) as '1'|'2'|'3';
+    if ((sentinel.slot_cooldowns[slotKey]??0)>now) continue;
+    if (rule.condition==='b1_warning') {
+      const warning=projectB1a(state.b1a,false).warning;
+      if (!warning || rule.last_event_id===warning.event_id || warning.t_impact_sim_s<=now/1000) continue;
+      if (state.evolution.tech_levels_5.obs<1 || state.evolution.tech_levels_5.strike<1 || observationPowerFraction(state.evolution)===0) continue;
+      deflectB1a(state.b1a,state.evolution,now,warning.event_id);
+      rule.last_event_id=warning.event_id;
+      sentinel.slot_cooldowns[slotKey]=now+SENTINEL_COOLDOWN_SIM_MS;
+      state.diagnostics.push({kind:'l1_deflect_b1',t_sim_s:now/1000});
+      changed=true;
+    } else if (rule.condition==='sdi_gte_80') {
+      if (projectStability(state.evolution,confirmedStarCount(state)).sdi_total<80) continue;
+      const outer=activeNodes(state).filter(n=>n.node_id!=='A')
+        .sort((a,b)=>cradleDistance(state,b.node_id)-cradleDistance(state,a.node_id))[0];
+      if (!outer) continue;
+      const arrival=dueMs(now/1000+cradleDistance(state,outer.node_id)*SIM_SECONDS_PER_YEAR);
+      state.coordination[outer.node_id]={mode:'detached',t_decided_sim_s:now/1000};
+      enqueue(state,{kind:'node_detach',due_sim_ms:arrival,phase_rank:0,request_id:`l1:${slotKey}:${now}`});
+      settleNetworkEvolution(state,now);
+      settleInstability(state);
+      sentinel.slot_cooldowns[slotKey]=now+SENTINEL_COOLDOWN_SIM_MS;
+      state.diagnostics.push({kind:'l1_detach_outer_node',t_sim_s:now/1000});
+      changed=true;
+    }
+  }
+  return changed;
 }
 function cradleDistance(state:SimulationState,nodeId:string):number {
   const catalog=publicCatalog(state), star=catalog.find(star=>star.catalog_id===nodeId);
@@ -480,9 +532,12 @@ export function advanceSimulation(state:SimulationState,absoluteRealS:number):vo
   while (true) {
     const instability=nextInstability(state.extinction.extinct?null:state.instability);
     const impact=nextB1aTime(state.extinction.extinct?null:state.b1a,state.evolution,state.t_sim_ms);
-    const next=Math.min(state.events[0]?.due_sim_ms ?? Infinity,nextEvolutionTime(state.evolution,state.t_sim_ms,confirmedStarCount(state)),instability.time,impact);
+    const sentinelNext=nextSentinelTime(state.sentinel,state.t_sim_ms,state.extinction.extinct);
+    const slewNext=!state.extinction.extinct && state.observation && state.observation.slew_ready_sim_ms>state.t_sim_ms ? state.observation.slew_ready_sim_ms : Infinity;
+    const next=Math.min(state.events[0]?.due_sim_ms ?? Infinity,nextEvolutionTime(state.evolution,state.t_sim_ms,confirmedStarCount(state)),instability.time,impact,sentinelNext,slewNext);
     if (next>target) break;
     state.t_sim_ms=next;
+    if(next===slewNext)state.view_version++;
     if(tickGrowth(state.evolution,next))state.view_version++;
     // Apply every causal event at this instant before evaluating prerequisites.
     while (state.events[0] && state.events[0].due_sim_ms===next) {
@@ -545,6 +600,7 @@ export function advanceSimulation(state:SimulationState,absoluteRealS:number):vo
     if (settleNetworkEvolution(state,next)) state.view_version++;
     if (!state.extinction.extinct && settleB1a(state.b1a,state.evolution,next,confirmedStarCount(state))) state.view_version++;
     settleInstability(state,next===instability.time?instability.kind:undefined);
+    if (!state.extinction.extinct && settleSentinel(state)) state.view_version++;
   }
   state.t_sim_ms = target;
   state.t_real_s = absoluteRealS;
@@ -567,9 +623,17 @@ export function projectSeat(state:SimulationState, surveyRelease = LAUNCH_SURVEY
   const contactable=state.station_access ? [...controlled,...detached] : controlled;
   const reachable = contactable.filter(node=>node.node_id !== 'A' && state.links.some(link=>link.from_node_id === 'A' && link.to_node_id === node.node_id && link.available && link.valid_until_sim_s >= knownAt)).length;
   const routes=state.expeditions.map(expedition=>expedition.route);
+  const catalog=publicCatalog(state);
+  const syncedIds=new Set(controlled.map(node=>node.node_id));
+  const remotes=state.nodes.filter(node=>node.node_id!=='A' && node.last_confirmed_status!=='destroyed' && node.last_confirmed_status!=='seceded').flatMap(node=>{
+    const star=catalog.find(entry=>entry.catalog_id===node.node_id);
+    return star ? [{star,t_joined_source_sim_s:node.t_source_sim_s,synchronized:syncedIds.has(node.node_id),access:state.station_access?.[node.node_id]}] : [];
+  });
+  const telescope=telescopeStatus(state.observation,state.evolution,state.t_sim_ms);
   return seatViewSchema.parse({
     ...state.context,schema_version:SCHEMA_VERSION,view_version:state.view_version,t_sim_s:simSeconds,
     'self.telemetry':{...projectEvolution(state.evolution,state.t_sim_ms,controlled.length),
+      ...(telescope && {telescope}),
       instability:{enabled:state.instability!==null,crisis_count:state.instability?.crisis_count??0,shield_available:!!state.instability&&!state.extinction.extinct&&state.evolution.tech_levels_5.persist>=3&&!state.instability.shield_used,last_event:state.instability?.last_event??null},
       ...(state.evolution.stability ? stabilityNetwork(state.evolution,controlled.length) : {cradle_span_ly:0.01,active_sync_span_ly:Math.max(0.01,remoteSpan(state)),r_sync_ly:null,r_persist:controlled.length>1?1.45:1}),
       expeditions_in_flight_count:routes.filter(route=>route.status==='in_flight').length,controlled_node_count:controlled.length,detached_autonomous_node_count:detached.length,known_reachable_node_count:reachable},
@@ -577,9 +641,9 @@ export function projectSeat(state:SimulationState, surveyRelease = LAUNCH_SURVEY
       ...(state.freight_draws && {freight_draws:state.freight_draws,freight_remainders:state.freight_remainders,home_freight:homeFreight(state.evolution,state.t_sim_ms)})},
     ...(state.mode === 'frontier' ? {'self.exploration':{systems:surveySystems(state),journal:state.survey_journal,
       revision:surveyRelease.revision, sites:surveyRelease.catalog.sites.map(({id,name}) => ({id,name}))}} : {}),
-    'lightcone.wavefronts':[],
+    'lightcone.wavefronts':projectWavefronts(state.observation,state.evolution,state.t_sim_ms,catalog[0]!,remotes),
     'hazards.b1':projectB1a(state.b1a,state.extinction.extinct),
-    'sentinel.reflex_rules':{max_slots:3,trigger_mode:'offline_only',grace_period_real_s:30,armed_now:false,active_rules:[]},
+    'sentinel.reflex_rules':projectSentinel(state.sentinel,state.evolution,state.t_sim_ms,state.extinction.extinct),
     'extinction.report':state.extinction,
   });
 }
@@ -618,6 +682,8 @@ export function restoreSimulation(snapshot:unknown):SimulationState {
     if(!hazard)throw new SimError('INVALID_B1A_SNAPSHOT',422);
     validateB1a(state.b1a,state.evolution,state.t_sim_ms,death.extinct);
   }
+  if(state.observation)validateObservation(state.observation,state.evolution,state.t_sim_ms);
+  if(state.sentinel)validateSentinel(state.sentinel,state.evolution,state.t_sim_ms);
   if(state.evolution.growth?.confirmed_stars!==undefined && state.evolution.growth.confirmed_stars!==confirmedStarCount(state))throw new SimError('INVALID_GROWTH_SNAPSHOT',422);
   if(state.evolution.stability && state.evolution.stability.remote_span_ly!==remoteSpan(state))throw new SimError('INVALID_STABILITY_SNAPSHOT',422);
   const catalog=publicCatalog(state);
@@ -626,6 +692,7 @@ export function restoreSimulation(snapshot:unknown):SimulationState {
   for (const [node,access] of Object.entries(state.station_access??{})) {
     if (node==='A' || !nodeIds.has(node) || (access.last_reply_sim_s??0)>state.t_sim_ms/1000 ||
       (access.dispatch && (access.last_reply_sim_s===undefined || access.dispatch.remaining_t>FREIGHT_CAPACITY_T)) ||
+      (access.observations && (access.last_reply_sim_s===undefined || access.observations.valid_until_sim_s<=access.observations.granted_source_sim_s)) ||
       (access.survey_received && access.last_reply_sim_s===undefined)) throw new SimError('INVALID_STATION_ACCESS',422);
     if (access.pending) {
       const events=state.events.filter(event=>event.access_node===node && event.request_id===access.pending!.id);

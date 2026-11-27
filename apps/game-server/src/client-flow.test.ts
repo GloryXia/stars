@@ -588,6 +588,31 @@ describe('renderer-independent playable foundation',()=>{
     f.year(846);await session.refresh();expect(progression(session.state.view).stage).toBe('unconfirmed');
     expect(session.state.view?.['self.telemetry'].controlled_node_count).toBe(1);
   });
+  it('focuses the telescope, upgrades to parallax via autonomous observation sharing, and auto-deflects B1a offline',async()=>{
+    const f=setup(),session=f.client();
+    const sim=createCivilization({seed:'flight-0',humanReference:true,evolution:{inputs:{k_value:0.85},n_worlds:2,tech_levels_5:{persist:2,obs:2,strike:1}}});
+    sim.b1a!.impact_sim_ms=100*SIM_SECONDS_PER_YEAR*1000;
+    sim.instability!.fatal_remaining=1000;sim.instability!.crisis_remaining=1000;
+    f.repository.snapshot={simulation:sim,anchor_real_ms:0};
+    await session.connect('test-only');
+    const ir=()=>session.state.view!['lightcone.wavefronts'].find(w=>w.event_id==='deep:ir:1')!;
+    expect(ir().kind).toBe('weak');
+    expect(await session.send({type:'dispatch_expedition',target_node_id:'B'})).toBe(true);
+    expect(await session.send({type:'configure_sentinel_reflex',trigger_mode:'offline_only',rules:[{slot:1,condition:'b1_warning',action:'deflect_b1'}]})).toBe(true);
+    const [x,y,z]=ir().coarse_dir_vec3;
+    const theta_deg=(Math.atan2(y,x)*180/Math.PI+360)%360,phi_deg=Math.asin(Math.max(-1,Math.min(1,z)))*180/Math.PI;
+    expect(await session.send({type:'orient_telescope',theta_deg,phi_deg,omega_deg2:100})).toBe(true);
+    session.disconnect();f.year(44);await session.connect('test-only');
+    expect(ir().kind).toBe('bearing');
+    expect(await session.send({type:'request_station_access',node_id:'B',dispatch_t:0,share_survey:false,share_observations:true,term_years:30})).toBe(true);
+    session.disconnect();f.year(52);await session.connect('test-only');
+    expect(ir()).toMatchObject({kind:'ranged',ranging_evidence:'parallax'});
+    expect(session.state.view!['self.telemetry'].controlled_node_count).toBe(1);
+    expect(session.state.view!['self.network'].station_access?.B?.dispatch).toBeUndefined();
+    // Disconnect before B1a warning (year 70): offline sentinel arms after 30 real s and deflects automatically.
+    session.disconnect();f.year(75);await session.connect('test-only');
+    expect(session.state.view!['hazards.b1']).toMatchObject({warning:null,last_outcome:{outcome:'deflected'}});
+  });
 });
 
 describe('capability-based 3D presentation budget',()=>{

@@ -8,7 +8,9 @@ import ObservatoryPanel from './ObservatoryPanel.vue';
 import SeatPanel from './SeatPanel.vue';
 import ConstructionPanel from './ConstructionPanel.vue';
 import SurveyPanel from './SurveyPanel.vue';
+import WavefrontPanel from './WavefrontPanel.vue';
 import HazardPanel from './HazardPanel.vue';
+import SentinelPanel from './SentinelPanel.vue';
 
 const stageKeys: Record<ProgressStage, TranslationKey> = {
   incomplete:'incomplete', ship_lost:'ship_lost', station_failed:'station_failed', relay_only:'relay_only',
@@ -295,7 +297,7 @@ onUnmounted(() => {
     <SeatPanel v-model:payload-input="payloadInput" :invalid-payload="invalidPayload" :catalog="catalog" :view="view" :selected="selected" :now-sim="nowSim" :t="t"
       :writable="writable" :can-dispatch="canDispatch" :dispatch-label="dispatchLabel" :status="status" :route="online ? route : undefined"
       @select="selected = $event" @dispatch="dispatch" @coordinate="coordinate" @extraction="send({type:'set_extraction_power',fraction:$event})"
-      @access="(node_id,dispatch_t,term_years,share_survey)=>send({type:'request_station_access',node_id,dispatch_t,term_years,share_survey})" />
+      @access="(node_id,dispatch_t,term_years,share_survey,share_observations)=>send({type:'request_station_access',node_id,dispatch_t,term_years,share_survey,...(share_observations && {share_observations:true})})" />
     <section class="journey">
       <span>{{ t('nextObjective') }}</span><p id="journey-status" role="status">{{ t(journeyKey) }}</p>
       <p v-if="tierStage && tierStage !== 'complete' && telemetry">
@@ -307,9 +309,13 @@ onUnmounted(() => {
         <p v-if="queueFull">{{ t('tierTwoQueueFull') }}</p>
       </template>
     </section>
+    <WavefrontPanel :view="view" :writable="writable" :t="t"
+      @orient="(theta_deg, phi_deg, omega_deg2) => send({ type: 'orient_telescope', theta_deg, phi_deg, omega_deg2 })" />
     <SurveyPanel v-if="view?.['self.exploration']" :locale="locale" :exploration="view['self.exploration']" :node-id="selected ?? 'A'"
       :writable="writable" :t="t" @analyze="(node_id, site) => send({ type: 'analyze_survey', node_id, site, survey_revision: view?.['self.exploration']?.revision })" />
     <HazardPanel :view="view" :writable="writable" :t="t" @deflect="send({ type: 'deflect_b1', event_id: $event })" />
+    <SentinelPanel :view="view" :writable="writable" :t="t"
+      @configure="(trigger_mode, rules) => send({ type: 'configure_sentinel_reflex', trigger_mode, rules })" />
     <ConstructionPanel :key="constructionKey" :view="view" :online="online" :writable="writable" :t="t" :send="send"
       :can-restart="online && state.canRestart" :restart-disabled="blocked" :previous-extinction="state.previousExtinction"
       @restart="session.restartCivilization()" />

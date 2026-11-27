@@ -18,7 +18,7 @@
 
 **目标契约修订（2026-11-20）**　新规则世代按据点投影六项能力的数值、单位、可用量和采样时间，并分别披露建站报告、数据共享、预算和派遣授权。席位显示当前产点流速、未分配余额和六项已投入点数，分配命令幂等记账。工程预览显示先备设备、材料缺口及预计工期。远端预算只供已获授权的当地操作使用。新规则移除升阶指令、托管中的升阶目标及 `k_tier` 字段；下列涉及 Tier 的字段与指令适用于旧规则世代。读写双方按世代和规则版本解释数据。[业务与迁移规格](CIVILIZATION-CAPABILITIES.md)
 
-下表列出设计中的五类基础视图。运行时契约 0.9.0 另含区域撞击视图，共六个键。Web 经 HTTP 获取快照；M1 回放从各分支的时间线读取相同结构。WSS 增量与 L1 规则求值属于后续交付。
+下表列出设计中的五类基础视图。运行时契约 0.9.0 另含区域撞击视图与星系调查视图。Web 经 HTTP 获取快照；M1 回放从各分支的时间线读取相同结构。新世代已启用多信使波前观测、望远镜聚焦与 L1 白名单规则求值；WSS 增量属于后续交付。
 
 | 视图键 | 核心字段与物理口径 |
 | --- | --- |
@@ -40,7 +40,7 @@
 
 新派舰指令指定目标。服务端按当前生产力、实际航段和已有工程量结算。航线 `reported_progress` 为 0 至 1 的累计完成比例，仅在报告抵达后公开。工程未完工的航线与对应请求记为 `incomplete`，收到报告后可向该目标再发运输；完成后记为 `confirmed`。旧 `cargo` 字段仍可解析和幂等重试，新派舰忽略该字段。旧 `relay_only` 报告按半座据点折算后续工程量。[距离风险与工程进度](CIVILIZATION-CAPABILITIES.md#远征距离风险)
 
-有 `self.network.station_access` 的世代可通过 `request_station_access {node_id, dispatch_t, share_survey, term_years}` 向已确认或自治的远端据点发起协作请求（要求 `CONTROL_SPHERE_STEALTH` 权限，`dispatch_t > 0` 与 `share_survey` 至少启用一项）。无未决请求时可随时发起新请求更新或续签授权：请求按单程光时抵达当地，按当地当时可用库存对 `dispatch_t` 封顶批准，并在返程光时后替换更新 `dispatch: {remaining_t, valid_until_sim_s}` 及写入 `survey_received`；超过 `2d/c + 2 sim yr` 仍无回信则记 `timed_out: true`。节点损毁或永久解列会关闭未决请求与派遣授权。`self.network.home_freight.capacity_t` 另披露扣除维修预留后的母系通用构件仓容上限。远程建设授权与多站观测样本联合解算仍待后续切片接入。[自治分支提案](../reviews/civilization-transitions-2026-11-19.md)
+有 `self.network.station_access` 的世代可通过 `request_station_access {node_id, dispatch_t, share_survey, share_observations?, term_years}` 向已确认或自治的远端据点发起协作请求（要求 `CONTROL_SPHERE_STEALTH` 权限，`dispatch_t > 0`、`share_survey` 与 `share_observations` 至少启用一项）。无未决请求时可随时发起新请求更新或续签授权：请求按单程光时抵达当地，按当地当时可用库存对 `dispatch_t` 封顶批准，并在返程光时后替换更新 `dispatch: {remaining_t, valid_until_sim_s}`、`observations: {granted_source_sim_s, valid_until_sim_s}` 及写入 `survey_received`；超过 `2d/c + 2 sim yr` 仍无回信则记 `timed_out: true`。已同步节点或处于有效 `observations` 授权期内的自治节点，其当地 `t - d/c` 采样按光速抵达母星后可参与双站视差（`parallax`）与三站非共线引力波三角定位（`gw_triangulation`）。节点损毁或永久解列会关闭未决请求、观测共享与派遣授权。`self.network.home_freight.capacity_t` 另披露扣除维修预留后的母系通用构件仓容上限。远程建设授权仍待后续切片接入。[自治分支提案](../reviews/civilization-transitions-2026-11-19.md)
 
 ### 关键因果与网络摘要约束
 1. **严禁超光速信息泄露与真空伪摩擦**：交叠边界告警 `kind: "boundary_contact"` 与交叠摩擦 `overlap_arrived` 均仅在共享恒星节点／中继／物理设施产生争夺且报告以光速抵达己方指挥核后方才生成与累加（`t_arrive_sim_s` 后可见；纯真空波壳交叉零摩擦）；若处于宿主 EM 波壳覆盖下，仅电磁通道杂波噪底 `N_local` 随实际抵达波前升高，中微子与引力波保持透明穿透。
@@ -92,7 +92,7 @@ export interface SeatCommandEnvelope {
 | 指令名 | 参数载荷 | 权威仲裁规则与约束 |
 | --- | --- | --- |
 | `dispatch_expedition` | `{target_node_id: string, drive_mode?: "standard_010c", payload_t?: number}` | 成长模式在第二个世界与存续 Lv.1 就绪后开放远征。采用枢纽库存的世代可指定正数吨建站物资，省略则自动装载。旧世代按已确认同步枢纽库存核算；有 `station_access` 的新世代对远端枢纽另校验仍在有效期内（出发指令抵达前未过期）的 `dispatch.remaining_t` 授权余额。航速为 $0.10c$，远端派遣命令与回执按 $1.00c$ 传播。固定 M1 回放沿用原指令。[航线、库存与风险](CIVILIZATION-CAPABILITIES.md#远征距离风险) |
-| `request_station_access` | `{node_id: string, dispatch_t: number, share_survey: boolean, term_years: number}` | 仅对含 `self.network.station_access` 的新世代开放，使用 `CONTROL_SPHERE_STEALTH` 权限。目标须为非摇篮的 `confirmed` 或 `detached_autonomous` 节点，且无在途协作请求。请求按 $1.00c$ 抵达当地后按实有库存封顶批复调拨吨数并计有效期 `term_years`，回信按 $1.00c$ 返回后解锁当地调查分析或远端发船额度。 |
+| `request_station_access` | `{node_id: string, dispatch_t: number, share_survey: boolean, share_observations?: boolean, term_years: number}` | 仅对含 `self.network.station_access` 的新世代开放，使用 `CONTROL_SPHERE_STEALTH` 权限。目标须为非摇篮的 `confirmed` 或 `detached_autonomous` 节点，且无在途协作请求。请求按 $1.00c$ 抵达当地后按实有库存封顶批复调拨吨数并计有效期 `term_years`，回信按 $1.00c$ 返回后解锁当地调查分析、有效期内观测样本共享或远端发船额度。 |
 | `set_node_coordination` | `{node_id: string, mode: "detach_outer_node" \| "sync"}` | 控制已入网远端节点的协同状态：`detach_outer_node` 可由玩家或 L1 规则（`sdi >= 80`）触发，将外围恒星节点挂起为断联自治待机（**保留物理实体与本地产线不作物理抹除**，退出 `active_sync_span_ly` 与多星加成以迅速压低集中与延迟摩擦）；`"sync"` 对完好待机节点重新发起 $1.00c$ 并网请求，须待对方确认回执按光速抵达指挥核后才恢复多星同步计数（彻底舍弃节点须显式提交 `abandon_node` 指令）。 |
 | `abandon_node` | `{node_id: string}` | 显式自愿弃守一个非摇篮的己方节点：当地基地按物理规律拆解为废墟，节点转 `seceded`/废墟态并退出 $N_{\text{stars,confirmed}}$ 与全部加成；与 `detach_outer_node`（临时断联自治、保留实体）严格区分。须指挥端已确认该节点且非锚定摇篮；弃守指令本身按 $1.00c$ 抵达该节点后才当地生效。M1 子集暂不受理（返回明确拒绝）。 |
 | `orient_telescope` | `{theta_deg: number, phi_deg: number, omega_deg2: number}` | 校验视场与观测等级允许范围；改指向或收窄视场按 GDD §7.2 重置驻留积分；观测 Lv.4 转向 $>15^\circ$ 结算 **45 real s**（`0.75 sim yr`）焦点轨重构延迟。 |
