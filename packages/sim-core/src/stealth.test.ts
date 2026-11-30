@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { SIM_SECONDS_PER_YEAR, type SeatCommandEnvelope } from '@stars/contracts';
 import {
   acceptCommand, advanceToRealSeconds, createCivilization as createLiveCivilization, createSimulation,
-  fixtureCommand, projectSeat, restoreSimulation, serializeSimulation, type SimulationState,
+  fixtureCommand, projectSeat, restoreSimulation, serializeSimulation, stealthHeatMultiplierAt, type SimulationState,
 } from './index.js';
+import { suppressStealth } from './stealth.js';
 
 function command(state: SimulationState, id: number, action: SeatCommandEnvelope['action']): SeatCommandEnvelope {
   return {
@@ -102,5 +103,50 @@ describe('stealth modes, adiabatic heat sink, and L1 auto-venting', () => {
     expect(triggered.stealth?.mode).toBe('vent_sink');
     expect(triggered.sdi_breakdown.heat_overload).toBe(0);
     expect(advanceToRealSeconds(state, 221 * 60)['self.telemetry'].stealth).toMatchObject({ mode: 'none', heat_sink_pct: 0 });
+  });
+
+  it('keeps historical retarded-time IR multipliers immutable across >128 transitions, legacy saves, and multiple suppressions', () => {
+    const state = createLiveCivilization({
+      seed: 'stealth-history-immutable', humanReference: true, instability: false,
+      evolution: { inputs: { k_value: 1.0 }, n_worlds: 2, tech_levels_5: { persist: 2, stealth: 3 } },
+    });
+    advanceToRealSeconds(state, 10 * 60);
+    acceptCommand(state, command(state, 1, { type: 'set_stealth_mode', mode: 'heat_sink' }));
+    // Apply two separate suppression windows at t = 50 yr and t = 120 yr.
+    advanceToRealSeconds(state, 50 * 60);
+    suppressStealth(state.stealth, state.evolution, state.t_sim_ms);
+    advanceToRealSeconds(state, 120 * 60);
+    suppressStealth(state.stealth, state.evolution, state.t_sim_ms);
+
+    // Perform 140 later mode toggles (past the old 128-entry splice cap).
+    for (let i = 0; i < 140; i++) {
+      advanceToRealSeconds(state, (160 + i) * 60);
+      acceptCommand(state, command(state, 10 + i, { type: 'set_stealth_mode', mode: i % 2 === 0 ? 'emcon' : 'none' }));
+    }
+
+    // Historical emission years seen by distant observers must remain intact.
+    expect(stealthHeatMultiplierAt(state.stealth, 15, [1, 0, 0])).toEqual({ mid: 0.006, far: 0.006 });
+    expect(stealthHeatMultiplierAt(state.stealth, 55, [1, 0, 0])).toEqual({ mid: 1, far: 1 });
+    expect(stealthHeatMultiplierAt(state.stealth, 125, [1, 0, 0])).toEqual({ mid: 1, far: 1 });
+
+    // Legacy snapshot with pre-existing mode and suppression (no history/windows arrays) preserves both on later actions.
+    const legacy = createLiveCivilization({
+      seed: 'stealth-legacy-history', humanReference: true, instability: false,
+      evolution: { inputs: { k_value: 1.0 }, n_worlds: 2, tech_levels_5: { persist: 2, stealth: 3 } },
+    });
+    advanceToRealSeconds(legacy, 10 * 60);
+    legacy.stealth!.mode = 'heat_sink';
+    legacy.stealth!.anchor_sim_ms = legacy.t_sim_ms;
+    legacy.stealth!.suppressed_until_sim_ms = 35 * SIM_SECONDS_PER_YEAR * 1000;
+    delete legacy.stealth!.history;
+    delete legacy.stealth!.suppression_windows;
+    advanceToRealSeconds(legacy, 40 * 60);
+    acceptCommand(legacy, command(legacy, 1, { type: 'set_stealth_mode', mode: 'none' }));
+    advanceToRealSeconds(legacy, 80 * 60);
+    suppressStealth(legacy.stealth, legacy.evolution, legacy.t_sim_ms);
+    expect(stealthHeatMultiplierAt(legacy.stealth, 20, [1, 0, 0])).toEqual({ mid: 1, far: 1 });
+    expect(stealthHeatMultiplierAt(legacy.stealth, 36, [1, 0, 0])).toEqual({ mid: 0.006, far: 0.006 });
+    expect(stealthHeatMultiplierAt(legacy.stealth, 45, [1, 0, 0])).toEqual({ mid: 1, far: 1 });
+    expect(stealthHeatMultiplierAt(legacy.stealth, 90, [1, 0, 0])).toEqual({ mid: 1, far: 1 });
   });
 });

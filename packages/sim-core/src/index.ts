@@ -344,7 +344,10 @@ function syncRuntimeTrackers(state: SimulationState): boolean {
     if (wfs.some(w => (w.kind === 'bearing' || w.kind === 'ranged') && w.is_decoy_verified)) {
       if (unlockAchievement(ops, 'fog_seeker', now / 1000)) changed = true;
     }
-    if (wfs.some(w => w.kind === 'ranged' && (w.event_id === 'deep:gw:1' || w.event_id.startsWith('remnant:gw:')))) {
+    const monumentIds = new Set(
+      (state.observation?.sources ?? []).filter(s => s.is_predecessor_monument).map(s => s.source_id),
+    );
+    if (wfs.some(w => w.kind === 'ranged' && (monumentIds.has(w.event_id) || w.event_id.startsWith('remnant:gw:')))) {
       if (unlockAchievement(ops, 'cross_generation_echo', now / 1000)) changed = true;
     }
   }
@@ -724,20 +727,14 @@ function emitDirectedRay(state: SimulationState, action: Extract<SeatCommandEnve
   const arriveMs = now + Math.ceil((windupYr + flightYr) * YEAR_MS);
   if (!Number.isSafeInteger(arriveMs)) throw new SimError('TIME_OUT_OF_RANGE', 422);
 
-  let beamPowerW: number | undefined;
-  let apertureM: number | undefined;
+  let fireSimMs: number | undefined;
   if (action.ray_type === 'dyson_beam') {
     const activeCoreBatches = (state.evolution.swarm?.batches ?? []).filter(
       b => b.host === coreStar.catalog_id && b.end_year === undefined,
     );
-    const capture = swarmOutput(activeCoreBatches).capture;
-    if (capture <= 0) throw new SimError('DYSON_SWARM_REQUIRED', 409);
-    beamPowerW = capture * stellarLuminosity(coreStar.spectral_type) * SOLAR_LUMINOSITY_W;
-    const infoPoints = state.evolution.capability_points?.information ?? 0;
-    apertureM =
-      state.evolution.tech_levels_5.obs >= 4 && infoPoints >= 500
-        ? ND_BEAM_COHERENT_APERTURE_M
-        : ND_BEAM_INCOHERENT_APERTURE_M;
+    if (swarmOutput(activeCoreBatches).capture <= 0) throw new SimError('DYSON_SWARM_REQUIRED', 409);
+    fireSimMs = now + Math.ceil(windupYr * YEAR_MS);
+    if (!Number.isSafeInteger(fireSimMs)) throw new SimError('TIME_OUT_OF_RANGE', 422);
   }
 
   const posSigmaLy = rangedWf && rangedWf.kind === 'ranged' ? rangedWf.pos_sigma_ly : 1e-10;
@@ -749,11 +746,11 @@ function emitDirectedRay(state: SimulationState, action: Extract<SeatCommandEnve
   ops.fired_any_strike = true;
   ops.strikes.push({
     strike_id: id, ray_type: action.ray_type as z.infer<typeof operationsStateSchema>['strikes'][number]['ray_type'],
-    target_node_id: targetId, target_pos_vec3: targetPos, progenitor_unstable: progenitorUnstable,
+    target_node_id: targetId, target_pos_vec3: targetPos,
+    origin_host: coreStar.catalog_id, origin_pos_vec3: [...corePos],
+    progenitor_unstable: progenitorUnstable,
     sigma_perp_m: sigmaPerpM,
-    ...(beamPowerW !== undefined ? { beam_power_w: beamPowerW } : {}),
-    ...(apertureM !== undefined ? { aperture_m: apertureM } : {}),
-    ...(action.ray_type === 'dyson_beam' ? { vel_sigma_mps: velSigmaMps } : {}),
+    ...(action.ray_type === 'dyson_beam' ? { vel_sigma_mps: velSigmaMps, fire_sim_ms: fireSimMs, beam_fired: false } : {}),
     launch_sim_ms: now, arrive_sim_ms: arriveMs,
   });
   ops.strike_ready_sim_ms = now + spec.cdYears * YEAR_MS;
@@ -1298,6 +1295,29 @@ function settleOperations(state: SimulationState, nowMs: number): boolean {
     }
   }
 
+  // Lock Dyson beam emission power and aperture only when the 10-yr windup completes and photons actually leave.
+  for (const strike of ops.strikes) {
+    if (strike.ray_type !== 'dyson_beam' || strike.fire_sim_ms === undefined || strike.beam_fired || strike.fire_sim_ms !== nowMs) continue;
+    const originHost = strike.origin_host ?? coreIdOf(state);
+    const originNode = state.nodes.find(n => n.node_id === originHost);
+    const intact = !!originNode && originNode.last_confirmed_status !== 'destroyed' && originNode.last_confirmed_status !== 'seceded';
+    const controlledHere = originHost === coreIdOf(state) && !state.evolution.grid_repair;
+    const originStar = publicCatalog(state).find(s => s.catalog_id === originHost);
+    const nowYr = nowMs / YEAR_MS;
+    const activeHostBatches = (state.evolution.swarm?.batches ?? []).filter(
+      b => b.host === originHost && b.online_year <= nowYr && (b.end_year === undefined || b.end_year > nowYr),
+    );
+    const capture = intact && controlledHere && originStar ? swarmOutput(activeHostBatches).capture : 0;
+    strike.beam_power_w = originStar ? capture * stellarLuminosity(originStar.spectral_type) * SOLAR_LUMINOSITY_W : 0;
+    const infoPoints = state.evolution.capability_points?.information ?? 0;
+    strike.aperture_m =
+      state.evolution.tech_levels_5.obs >= 4 && infoPoints >= 500
+        ? ND_BEAM_COHERENT_APERTURE_M
+        : ND_BEAM_INCOHERENT_APERTURE_M;
+    strike.beam_fired = true;
+    changed = true;
+  }
+
   // Resolve outbound relativistic strikes arriving at target.
   for (const strike of ops.strikes) {
     if (strike.arrive_sim_ms !== nowMs) continue;
@@ -1322,10 +1342,10 @@ function settleOperations(state: SimulationState, nowMs: number): boolean {
         pre_epoch: false, source_strength: 4.0, extinction_per_ly: 0.0002, em_stealth_at_emission: 1,
       });
     } else if (strike.ray_type === 'dyson_beam') {
-      const corePos = coreStarOf(state).local_pos_vec3;
-      const distLy = Math.hypot(strike.target_pos_vec3[0] - corePos[0], strike.target_pos_vec3[1] - corePos[1], strike.target_pos_vec3[2] - corePos[2]);
+      const originPos = strike.origin_pos_vec3 ?? coreStarOf(state).local_pos_vec3;
+      const distLy = Math.hypot(strike.target_pos_vec3[0] - originPos[0], strike.target_pos_vec3[1] - originPos[1], strike.target_pos_vec3[2] - originPos[2]);
       killed = nicollDysonDose(distLy, strike.sigma_perp_m, targetPersist, {
-        beam_power_w: strike.beam_power_w,
+        beam_power_w: strike.beam_power_w ?? (strike.fire_sim_ms !== undefined ? 0 : undefined),
         aperture_m: strike.aperture_m,
         vel_sigma_mps: strike.vel_sigma_mps,
       }).kill;

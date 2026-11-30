@@ -49,11 +49,15 @@ export const inFlightStrikeSchema = z.object({
   ray_type: z.enum(['kinetic_pulse', 'rkv', 'berserker', 'dyson_beam', 'induce_grb']),
   target_node_id: z.string().min(1).max(128),
   target_pos_vec3: vec3,
+  origin_host: z.string().min(1).max(128).optional(),
+  origin_pos_vec3: vec3.optional(),
   progenitor_unstable: z.boolean(),
   sigma_perp_m: nonnegative,
   beam_power_w: nonnegative.optional(),
   aperture_m: nonnegative.positive().optional(),
   vel_sigma_mps: nonnegative.optional(),
+  fire_sim_ms: integer.optional(),
+  beam_fired: z.boolean().optional(),
   launch_sim_ms: integer,
   arrive_sim_ms: integer,
 }).strict();
@@ -259,7 +263,10 @@ export function nextOperationsTime(state: OperationsState | undefined, haltedSim
     if (state.migration.arrive_sim_ms > nowMs) next = Math.min(next, state.migration.arrive_sim_ms);
   }
   for (const d of state.decoys) if (d.expires_sim_ms > nowMs) next = Math.min(next, d.expires_sim_ms);
-  for (const s of state.strikes) if (s.arrive_sim_ms > nowMs) next = Math.min(next, s.arrive_sim_ms);
+  for (const s of state.strikes) {
+    if (s.fire_sim_ms !== undefined && !s.beam_fired && s.fire_sim_ms > nowMs) next = Math.min(next, s.fire_sim_ms);
+    if (s.arrive_sim_ms > nowMs) next = Math.min(next, s.arrive_sim_ms);
+  }
   for (const b of state.berserker_threats) if (b.spread_due_sim_ms > nowMs) next = Math.min(next, b.spread_due_sim_ms);
   for (const echo of Object.values(state.echo_locks)) if (echo.arrive_sim_ms > nowMs) next = Math.min(next, echo.arrive_sim_ms);
   for (const shell of state.clutter_shells) {

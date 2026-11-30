@@ -174,25 +174,85 @@ const skyDirections: Vec[] = Array.from({ length: 256 }, (_, i) => {
     r = Math.sqrt(1 - z * z);
   return [r * Math.cos(az), r * Math.sin(az), z];
 });
+const COORBITAL_PHASE_SAMPLES = 128;
+
+function batchArc(p: DysonPlan, turn: number) {
+  return p.layout === 'ring' ? 1 : triangularArc(turn) + (p.layout === 'pair' ? triangularArc(turn - 0.5) : 0);
+}
+
 function harvest(batches: readonly DysonBatch[]) {
   const shares = new Map<DysonBatch, number>();
   const transmission = new Float64Array(skyDirections.length).fill(1);
-  for (const b of [...batches].sort((a, b) => a.plan.radius_au - b.plan.radius_au)) {
-    const p = b.plan,
-      normal = axis(p.pole_lon, p.pole_lat),
-      depth = strength(b);
-    let absorbed = 0;
-    for (const [i, sight] of skyDirections.entries()) {
-      const tau = depth * Math.max(0, 1 - Math.abs(dot(normal, sight)) / beltHeight);
-      if (tau === 0) continue;
-      // Average 1-exp(-tau*shape) over a triangular arc, including empty phase.
-      const arcMean = tau < 1e-5 ? tau / 2 - (tau * tau) / 6 : 1 + Math.expm1(-tau) / tau;
-      const fraction = p.layout === 'ring' ? -Math.expm1(-tau) : 2 * azimuthMean(p) * arcMean;
-      const intercepted = transmission[i]! * fraction;
-      transmission[i] = transmission[i]! - intercepted;
-      absorbed += intercepted;
+  // Group co-rotating batches sharing the exact same orbital radius and orbital plane
+  // so phase-locked overlapping clumps properly self-shadow instead of multiplying independently.
+  const groups = new Map<string, DysonBatch[]>();
+  for (const b of batches) {
+    const key = `${b.plan.radius_au}:${b.plan.pole_lon}:${b.plan.pole_lat}`;
+    const list = groups.get(key);
+    if (list) list.push(b);
+    else groups.set(key, [b]);
+  }
+  const orderedGroups = [...groups.values()].sort((a, b) => a[0]!.plan.radius_au - b[0]!.plan.radius_au);
+
+  for (const group of orderedGroups) {
+    if (group.length === 1) {
+      const b = group[0]!;
+      const p = b.plan,
+        normal = axis(p.pole_lon, p.pole_lat),
+        depth = strength(b);
+      let absorbed = 0;
+      for (const [i, sight] of skyDirections.entries()) {
+        const tau = depth * Math.max(0, 1 - Math.abs(dot(normal, sight)) / beltHeight);
+        if (tau === 0) continue;
+        // Average 1-exp(-tau*shape) over a triangular arc, including empty phase.
+        const arcMean = tau < 1e-5 ? tau / 2 - (tau * tau) / 6 : 1 + Math.expm1(-tau) / tau;
+        const fraction = p.layout === 'ring' ? -Math.expm1(-tau) : 2 * azimuthMean(p) * arcMean;
+        const intercepted = transmission[i]! * fraction;
+        transmission[i] = transmission[i]! - intercepted;
+        absorbed += intercepted;
+      }
+      shares.set(b, absorbed / transmission.length);
+      continue;
     }
-    shares.set(b, absorbed / transmission.length);
+
+    const p0 = group[0]!.plan;
+    const normal = axis(p0.pole_lon, p0.pole_lat);
+    const meta = group.map((b) => ({
+      batch: b,
+      depth: strength(b),
+      phaseOffset: b.plan.phase_deg / 360 - b.online_year / orbitalPeriod(b.plan, b.spectral_type),
+      absorbed: 0,
+    }));
+    const localTaus = new Float64Array(meta.length);
+
+    for (const [i, sight] of skyDirections.entries()) {
+      const belt = Math.max(0, 1 - Math.abs(dot(normal, sight)) / beltHeight);
+      if (belt === 0) continue;
+      const incoming = transmission[i]!;
+      let groupAbsSum = 0;
+      for (let k = 0; k < COORBITAL_PHASE_SAMPLES; k++) {
+        const u = (k + 0.5) / COORBITAL_PHASE_SAMPLES;
+        let tauTotal = 0;
+        for (let m = 0; m < meta.length; m++) {
+          const item = meta[m]!;
+          const t = item.depth * belt * batchArc(item.batch.plan, u - item.phaseOffset);
+          localTaus[m] = t;
+          tauTotal += t;
+        }
+        if (tauTotal <= 0) continue;
+        const absK = -Math.expm1(-tauTotal);
+        groupAbsSum += absK;
+        const weight = (incoming * absK) / (tauTotal * COORBITAL_PHASE_SAMPLES);
+        for (let m = 0; m < meta.length; m++) {
+          meta[m]!.absorbed += localTaus[m]! * weight;
+        }
+      }
+      transmission[i] = incoming * (1 - groupAbsSum / COORBITAL_PHASE_SAMPLES);
+    }
+
+    for (const item of meta) {
+      shares.set(item.batch, item.absorbed / transmission.length);
+    }
   }
   return shares;
 }

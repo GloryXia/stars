@@ -230,6 +230,26 @@ describe('multi-messenger observation, telescope dwell, and joint astrometry', (
     advanceToRealSeconds(gwNet, 68 * 60);
     const triangulated = projectSeat(gwNet)['lightcone.wavefronts'].find(w => w.event_id === 'deep:gw:1')!;
     expect(triangulated).toMatchObject({ kind: 'ranged', messenger_class: 'gw', ranging_evidence: 'gw_triangulation' });
+    // Default sample deep:gw:1 is NOT a predecessor monument, so cross_generation_echo must stay locked.
+    expect(projectSeat(gwNet)['self.telemetry'].achievements?.some(a => a.id === 'cross_generation_echo')).toBe(false);
+
+    // Triangulating a genuine predecessor GW monument DOES unlock cross_generation_echo.
+    const heir = createCivilization({
+      seed: 'gw-heir-v1', humanReference: true,
+      evolution: { n_worlds: 2, tech_levels_5: { persist: 2, obs: 3 } },
+      predecessorMonument: { pos_vec3: [1850, -920, 310], source_id: 'remnant:gw:gen-1' },
+    });
+    heir.expeditions.push(
+      { authorized: true, arrived: true, joined: true, outcome: 'success', route: { exp_id: 'exp-h-b', target_node_id: 'B', t_launch_sim_s: 0, eta_sim_s: 40 * SIM_SECONDS_PER_YEAR, origin_local_pos_vec3: [0, 0, 0], target_local_pos_vec3: [4, 0, 0], speed_c: 0.1, status: 'confirmed' } },
+      { authorized: true, arrived: true, joined: true, outcome: 'success', route: { exp_id: 'exp-h-c', target_node_id: 'C', t_launch_sim_s: 0, eta_sim_s: 45 * SIM_SECONDS_PER_YEAR, origin_local_pos_vec3: [0, 0, 0], target_local_pos_vec3: [0, 4.5, 0], speed_c: 0.1, status: 'confirmed' } },
+    );
+    scheduleNodeReport(heir, { node_id: 'B', event_id: 'B:join:h', status: 'confirmed', t_source_sim_s: 40 * SIM_SECONDS_PER_YEAR, t_arrive_sim_s: 44 * SIM_SECONDS_PER_YEAR });
+    scheduleNodeReport(heir, { node_id: 'C', event_id: 'C:join:h', status: 'confirmed', t_source_sim_s: 45 * SIM_SECONDS_PER_YEAR, t_arrive_sim_s: 49.5 * SIM_SECONDS_PER_YEAR });
+    advanceToRealSeconds(heir, 50 * 60);
+    acceptCommand(heir, command(heir, 1, { type: 'request_station_access', node_id: 'B', dispatch_t: 0, share_survey: false, share_observations: true, term_years: 50 }));
+    acceptCommand(heir, command(heir, 2, { type: 'request_station_access', node_id: 'C', dispatch_t: 0, share_survey: false, share_observations: true, term_years: 50 }));
+    advanceToRealSeconds(heir, 68 * 60);
+    expect(projectSeat(heir)['self.telemetry'].achievements?.some(a => a.id === 'cross_generation_echo')).toBe(true);
 
     const roundTrip = restoreSimulation(serializeSimulation(gwNet));
     expect(projectSeat(roundTrip)['lightcone.wavefronts']).toEqual(projectSeat(gwNet)['lightcone.wavefronts']);

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { SIM_SECONDS_PER_YEAR, type SeatCommandEnvelope } from '@stars/contracts';
 import {
   acceptCommand, advanceToRealSeconds, createCivilization, createSimulation, fixtureCommand,
-  nicollDysonDose, projectSeat, restoreSimulation, scheduleCataclysmEvent, scheduleNodeReport, scheduleSectorInteraction,
+  nicollDysonDose, projectSeat, publicCatalog, restoreSimulation, scheduleCataclysmEvent, scheduleNodeReport, scheduleSectorInteraction,
   scheduleWaveSource, serializeSimulation, ND_BEAM_INCOHERENT_APERTURE_M, type SimulationState,
 } from './index.js';
 import { SOLAR_LUMINOSITY_W } from '@stars/contracts';
@@ -93,26 +93,63 @@ describe('abandon, seed migration, remote build, beacons/strikes, clutter/overla
       type: 'emit_directed_ray', ray_type: 'dyson_beam', local_dir_vec3: [1, 0, 0], options: { target_node_id: 'B' },
     }))).toThrow('DYSON_SWARM_REQUIRED');
 
-    // Building a real Dyson batch on an isolated seat enables dyson_beam with real capture power and aperture.
+    // Building a real Dyson batch enables dyson_beam; power and aperture lock only at the end of the 10-yr windup,
+    // and migrating the core while the beam is in flight does not alter its emission origin distance.
     const beamSeat = createCivilization({
       seed: 'dyson-beam-live', humanReference: true, instability: false,
-      evolution: { inputs: { k_value: 1.5 }, n_worlds: 2, tech_levels_5: { persist: 3, obs: 3, strike: 4 } },
+      evolution: { inputs: { k_value: 1.5 }, n_worlds: 2, tech_levels_5: { persist: 4, obs: 3, strike: 4 } },
     });
+    beamSeat.custom_catalog = [
+      ...publicCatalog(beamSeat),
+      { catalog_id: 'Z', label: 'Z', local_pos_vec3: [0, -21, 0], spectral_type: 'G' },
+    ];
     acceptCommand(beamSeat, command(beamSeat, 1, {
       type: 'build_dyson_batch',
       plan: {
-        mass_t: 10, radius_au: 1, pole_lon: 0, pole_lat: 90, phase_deg: 0,
+        mass_t: 20, radius_au: 1, pole_lon: 0, pole_lat: 90, phase_deg: 0,
         layout: 'ring', radiator_share: 0.25, temperature_k: 300, vent_lon: 0, vent_lat: 0,
       },
     }));
-    advanceToRealSeconds(beamSeat, 12 * 60);
-    acceptCommand(beamSeat, command(beamSeat, 2, {
+    advanceToRealSeconds(beamSeat, 25 * 60);
+
+    // Branch A: decommissioning the Dyson swarm during the 10-yr windup zeroes emitted beam power and prevents the kill.
+    const aborted = restoreSimulation(serializeSimulation(beamSeat));
+    acceptCommand(aborted, command(aborted, 2, {
       type: 'emit_directed_ray', ray_type: 'dyson_beam', local_dir_vec3: [1, 0, 0], options: { target_node_id: 'B' },
     }));
+    expect(aborted.operations!.strikes[0]!.beam_fired).toBe(false);
+    expect(aborted.operations!.strikes[0]!.beam_power_w).toBeUndefined();
+    advanceToRealSeconds(aborted, 26 * 60);
+    acceptCommand(aborted, command(aborted, 3, { type: 'decommission_dyson_batch', batch_index: 0 }));
+    advanceToRealSeconds(aborted, 35 * 60);
+    expect(aborted.operations!.strikes[0]!.beam_fired).toBe(true);
+    expect(aborted.operations!.strikes[0]!.beam_power_w).toBe(0);
+    advanceToRealSeconds(aborted, 40 * 60);
+    expect(aborted.diagnostics.some(d => d.kind === 'strike_target_survived')).toBe(true);
+    expect(aborted.diagnostics.some(d => d.kind === 'strike_target_destroyed')).toBe(false);
+
+    // Branch B: keeping the swarm online locks real capture power at fire_sim_ms (t = 35 yr);
+    // migrating the core to C (0, 4.5, 0) completes at t = 53 yr BEFORE arrival at Z (0, -21, 0) at t = 56 yr.
+    // Settlement uses origin_pos_vec3 (21 ly -> lethal) rather than migrated core C (25.5 ly -> non-lethal).
+    acceptCommand(beamSeat, command(beamSeat, 2, {
+      type: 'emit_directed_ray', ray_type: 'dyson_beam', local_dir_vec3: [0, -1, 0], options: { target_node_id: 'Z' },
+    }));
+    advanceToRealSeconds(beamSeat, 35 * 60);
     const fired = beamSeat.operations!.strikes[0]!;
+    expect(fired.beam_fired).toBe(true);
     expect(fired.beam_power_w).toBeGreaterThan(0);
     expect(fired.beam_power_w).toBeLessThan(SOLAR_LUMINOSITY_W * 0.05);
     expect(fired.aperture_m).toBe(ND_BEAM_INCOHERENT_APERTURE_M);
+    expect(fired.origin_pos_vec3).toEqual([0, 0, 0]);
+    expect(nicollDysonDose(21, fired.sigma_perp_m, 1.5, { beam_power_w: fired.beam_power_w, aperture_m: fired.aperture_m }).kill).toBe(true);
+    expect(nicollDysonDose(25.5, fired.sigma_perp_m, 1.5, { beam_power_w: fired.beam_power_w, aperture_m: fired.aperture_m }).kill).toBe(false);
+    acceptCommand(beamSeat, command(beamSeat, 3, { type: 'migrate_seed', destination_node_id: 'C' }));
+    advanceToRealSeconds(beamSeat, 54 * 60);
+    expect(projectSeat(beamSeat)['self.telemetry'].core_node_id).toBe('C');
+    expect(beamSeat.diagnostics.some(d => d.kind === 'strike_target_destroyed')).toBe(false);
+    advanceToRealSeconds(beamSeat, 57 * 60);
+    expect(beamSeat.diagnostics.some(d => d.kind === 'strike_target_destroyed')).toBe(true);
+    expect(beamSeat.operations!.strikes[0]!.origin_pos_vec3).toEqual([0, 0, 0]);
     expect(restoreSimulation(serializeSimulation(beamSeat))).toEqual(beamSeat);
 
     // Inject a sub-light decoy source at 15 ly and boost Information so SNR * C_info >= 8 -> is_decoy_verified + fog_seeker!

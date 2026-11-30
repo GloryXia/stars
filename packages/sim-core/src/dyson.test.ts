@@ -78,6 +78,19 @@ describe('directional orbital collectors and stellar photometry', () => {
     const cold = { ...batch, plan: { ...plan, temperature_k: 45 } };
     expect(swarmOutput([cold]).power).toBeLessThan(swarmOutput([batch]).power);
     expect(swarmSignature([cold], [1, 0, 0], 0).far).toBeGreaterThan(swarmSignature([cold], [1, 0, 0], 0).mid);
+
+    // Co-orbital clumps at the exact same radius, plane, and phase self-shadow strongly;
+    // staggering their phases by 180 deg fills the gap and strictly increases total power.
+    const clumpA: DysonBatch = { ...batch, plan: { ...plan, mass_t: 40, layout: 'clump', phase_deg: 0 } };
+    const clumpOverlap: DysonBatch = { ...batch, plan: { ...plan, mass_t: 40, layout: 'clump', phase_deg: 0 } };
+    const clumpStaggered: DysonBatch = { ...batch, plan: { ...plan, mass_t: 40, layout: 'clump', phase_deg: 180 } };
+    const doublePair: DysonBatch = { ...batch, plan: { ...plan, mass_t: 80, layout: 'pair', phase_deg: 0 } };
+    const overlapOut = swarmOutput([clumpA, clumpOverlap]);
+    const staggeredOut = swarmOutput([clumpA, clumpStaggered]);
+    const reversedOut = swarmOutput([clumpStaggered, clumpA]);
+    expect(overlapOut.power).toBeLessThan(staggeredOut.power);
+    expect(staggeredOut.capture).toBeCloseTo(swarmOutput([doublePair]).capture, 4);
+    expect(reversedOut.capture).toBeCloseTo(staggeredOut.capture, 10);
   });
   it('charges construction once, competes for the active slot, and only changes power upon completion', () => {
     const s = create();

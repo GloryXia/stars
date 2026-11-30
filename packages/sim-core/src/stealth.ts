@@ -22,6 +22,11 @@ export const stealthHistoryEntrySchema = z.object({
   axis_vec3: z.tuple([finite, finite, finite]).optional(),
 }).strict();
 
+export const stealthSuppressionWindowSchema = z.object({
+  start_year: nonnegative,
+  end_year: nonnegative,
+}).strict();
+
 export const stealthStateSchema = z.object({
   mode: stealthModeSchema,
   axis_vec3: z.tuple([finite, finite, finite]).optional(),
@@ -32,24 +37,77 @@ export const stealthStateSchema = z.object({
   vent_start_stored: nonnegative,
   vent_start_overload_pct: nonnegative,
   suppressed_until_sim_ms: integer.default(0),
-  history: z.array(stealthHistoryEntrySchema).max(128).optional(),
+  history: z.array(stealthHistoryEntrySchema).optional(),
+  suppression_windows: z.array(stealthSuppressionWindowSchema).optional(),
 }).strict();
 export type StealthState = z.infer<typeof stealthStateSchema>;
 
-function recordStealthHistory(state: StealthState, nowMs: number): void {
+function sameAxis(
+  a: readonly [number, number, number] | undefined,
+  b: readonly [number, number, number] | undefined,
+): boolean {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
+}
+
+function seedLegacyStealthHistory(
+  state: StealthState,
+  prior?: { anchor_sim_ms: number; mode: StealthMode; axis_vec3?: [number, number, number] },
+): void {
+  if ((state.history && state.history.length > 0) || !prior || prior.mode === 'none') return;
+  state.history = [{
+    since_year: prior.anchor_sim_ms / YEAR_MS,
+    mode: prior.mode,
+    ...(prior.axis_vec3 ? { axis_vec3: [...prior.axis_vec3] } : {}),
+  }];
+}
+
+function recordStealthHistory(
+  state: StealthState,
+  nowMs: number,
+  prior?: { anchor_sim_ms: number; mode: StealthMode; axis_vec3?: [number, number, number] },
+): void {
   const since_year = nowMs / YEAR_MS;
+  // Preserve any pre-history active posture from legacy saves so past emission years are never rewritten.
+  if (prior && prior.anchor_sim_ms < nowMs) {
+    seedLegacyStealthHistory(state, prior);
+  }
+  const history = (state.history ??= []);
   const entry: z.infer<typeof stealthHistoryEntrySchema> = {
     since_year,
     mode: state.mode,
     ...(state.axis_vec3 ? { axis_vec3: [...state.axis_vec3] } : {}),
   };
-  const history = (state.history ??= []);
   const last = history.at(-1);
+  if (last && last.mode === entry.mode && sameAxis(last.axis_vec3, entry.axis_vec3)) return;
   if (last && last.since_year === since_year) {
-    history[history.length - 1] = entry;
+    const prev = history.length >= 2 ? history[history.length - 2] : undefined;
+    if (prev && prev.mode === entry.mode && sameAxis(prev.axis_vec3, entry.axis_vec3)) {
+      history.pop();
+    } else {
+      history[history.length - 1] = entry;
+    }
   } else {
     history.push(entry);
-    if (history.length > 128) history.splice(0, history.length - 128);
+  }
+}
+
+function recordSuppressionWindow(state: StealthState, startMs: number, endMs: number): void {
+  const start_year = startMs / YEAR_MS;
+  const end_year = endMs / YEAR_MS;
+  if (end_year <= start_year) return;
+  const windows = (state.suppression_windows ??= []);
+  if (windows.length === 0 && state.suppressed_until_sim_ms > 0) {
+    const legacyEnd = state.suppressed_until_sim_ms / YEAR_MS;
+    const legacyStart = Math.max(0, legacyEnd - STEALTH_SUPPRESS_SIM_MS / YEAR_MS);
+    if (legacyEnd > legacyStart) windows.push({ start_year: legacyStart, end_year: legacyEnd });
+  }
+  const last = windows.at(-1);
+  if (last && start_year <= last.end_year) {
+    last.end_year = Math.max(last.end_year, end_year);
+  } else {
+    windows.push({ start_year, end_year });
   }
 }
 
@@ -60,9 +118,17 @@ export function stealthHeatMultiplierAt(
   sight: readonly [number, number, number],
 ): { mid: number; far: number } {
   if (!state) return { mid: 1, far: 1 };
-  const suppressedEndYr = state.suppressed_until_sim_ms / YEAR_MS;
-  if (state.suppressed_until_sim_ms > 0 && emissionYear >= suppressedEndYr - 30 && emissionYear < suppressedEndYr) {
-    return { mid: 1, far: 1 };
+  if (state.suppression_windows && state.suppression_windows.length > 0) {
+    for (const w of state.suppression_windows) {
+      if (emissionYear >= w.start_year && emissionYear < w.end_year) {
+        return { mid: 1, far: 1 };
+      }
+    }
+  } else if (state.suppressed_until_sim_ms > 0) {
+    const suppressedEndYr = state.suppressed_until_sim_ms / YEAR_MS;
+    if (emissionYear >= suppressedEndYr - 30 && emissionYear < suppressedEndYr) {
+      return { mid: 1, far: 1 };
+    }
   }
   let mode: StealthMode = 'none';
   let axis: readonly [number, number, number] | undefined;
@@ -166,7 +232,8 @@ export function evaluateStealth(state: StealthState | undefined, evolution: Evol
 
 export function commitStealth(state: StealthState | undefined, evolution: EvolutionState, nowMs: number): boolean {
   if (!state) return false;
-  const prevMode = state.mode;
+  const prior = { anchor_sim_ms: state.anchor_sim_ms, mode: state.mode, axis_vec3: state.axis_vec3 };
+  seedLegacyStealthHistory(state, prior);
   const snap = evaluateStealth(state, evolution, nowMs);
   const modeChanged = snap.mode !== state.mode || snap.overload_pct !== state.overload_pct;
   state.mode = snap.mode;
@@ -178,19 +245,22 @@ export function commitStealth(state: StealthState | undefined, evolution: Evolut
     state.vent_start_stored = snap.stored;
     state.vent_start_overload_pct = snap.overload_pct;
   }
-  if (snap.mode !== prevMode) recordStealthHistory(state, nowMs);
+  if (snap.mode !== prior.mode) recordStealthHistory(state, nowMs, prior);
   return modeChanged;
 }
 
 export function suppressStealth(state: StealthState | undefined, evolution: EvolutionState, nowMs: number, durationMs = STEALTH_SUPPRESS_SIM_MS): void {
   if (!state) return;
+  const prior = { anchor_sim_ms: state.anchor_sim_ms, mode: state.mode, axis_vec3: state.axis_vec3 };
   commitStealth(state, evolution, nowMs);
   if (state.mode !== 'heat_sink' && state.mode !== 'vent_sink') {
     state.mode = 'none';
     delete state.axis_vec3;
-    recordStealthHistory(state, nowMs);
+    recordStealthHistory(state, nowMs, prior);
   }
-  state.suppressed_until_sim_ms = Math.max(state.suppressed_until_sim_ms, nowMs + durationMs);
+  const endMs = nowMs + durationMs;
+  recordSuppressionWindow(state, nowMs, endMs);
+  state.suppressed_until_sim_ms = Math.max(state.suppressed_until_sim_ms, endMs);
 }
 
 export function setStealthMode(
@@ -214,11 +284,12 @@ export function setStealthMode(
   if (mode !== 'none' && mode !== 'vent_sink' && state.suppressed_until_sim_ms > nowMs) {
     throw new SimError('STEALTH_SUPPRESSED', 409);
   }
+  const prior = { anchor_sim_ms: state.anchor_sim_ms, mode: state.mode, axis_vec3: state.axis_vec3 };
   commitStealth(state, evolution, nowMs);
   if (mode === 'vent_sink' && state.stored_power_years <= 0) {
     state.mode = 'none';
     delete state.axis_vec3;
-    recordStealthHistory(state, nowMs);
+    recordStealthHistory(state, nowMs, prior);
     return;
   }
   if (mode === 'heat_sink' && state.stored_power_years === 0) {
@@ -235,7 +306,7 @@ export function setStealthMode(
   } else {
     delete state.axis_vec3;
   }
-  recordStealthHistory(state, nowMs);
+  recordStealthHistory(state, nowMs, prior);
 }
 
 export function nextStealthTime(state: StealthState | undefined, evolution: EvolutionState, nowMs: number, currentBaseSdiRawPct: number): number {
