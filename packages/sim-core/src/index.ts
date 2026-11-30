@@ -4,14 +4,19 @@ import {
   seatContextSchema, seatCommandSchema, seatViewSchema, commandResultSchema, publicCatalogSchema, installedCapacity, capabilityMultiplier,
   nodeReportSchema, linkReportSchema, frontierRequestSchema, expeditionSchema, expeditionFailures, permitsFollowup, knownStationProgress, stationAccessSchema, stationFreightStock,
   LAUNCH_SURVEY, timelineSchema, surveyFindingSchema, extinctionReportSchema, starDistanceLy, nearestExpeditionOrigin,
+  SOLAR_LUMINOSITY_W, stellarLuminosity, swarmOutput,
   type SeatContext, type SeatCommandEnvelope, type CommandResult, type ExtinctionCause, type SeatViewProjection, type PublicCatalog, type SeatTimeline,
 } from '@stars/contracts';
 export { KAPPA_T, SIM_SECONDS_PER_YEAR };
+export { unrotate, externalArray } from './photometry.js';
+export { applyRotation } from './galaxy.js';
+export type { SharedField, SharedStarlight } from './photometry.js';
+import { type SharedStarlight, photometrySchema, photometryStations, startPhotometry, stopPhotometry, nextPhotometryTime, settlePhotometry, projectCampaign } from './photometry.js';
 import { SimError } from './errors.js';
 import { stabilityNetwork, projectStability } from './stability.js';
 import { instabilityStateSchema, createInstability, nextInstability, syncInstability, consumeCrisis, instabilityRates, type InstabilityKind } from './instability.js';
 import {
-  evolutionStateSchema, createEvolution, allocateEvolution, configureAllocationPlan, nextEvolutionTime, settleEvolution, tickGrowth, projectEvolution, validateEvolution,
+  enqueueDyson, decommissionDyson, relocateSwarm, endSwarmAt, swarmPower, evolutionStateSchema, createEvolution, allocateEvolution, configureAllocationPlan, nextEvolutionTime, settleEvolution, tickGrowth, projectEvolution, validateEvolution,
   shockEvolution, haltEvolution, observationPowerFraction, applyEngineeringLockup, syncExternalStability, setCradleWorlds,
   BASE_EXTRACTION_SHARE, commitHomeFreight, homeFreight, investCapability, productivity, setConstructionSupply, setExtractionPower, setStorageCharge, transferRepairParts,
   type EvolutionOptions,
@@ -19,8 +24,12 @@ import {
 import { b1aStateSchema, createB1a, deflectB1a, nextB1aTime, projectB1a, settleB1a, validateB1a } from './b1a.js';
 import { observationStateSchema, createObservation, orientTelescope, telescopeStatus, projectWavefronts, validateObservation, waveSourceSchema, type WaveSource } from './observation.js';
 import { sentinelStateSchema, createSentinel, configureSentinel, noteHumanCommand, isSentinelArmed, nextSentinelTime, projectSentinel, validateSentinel, SENTINEL_COOLDOWN_SIM_MS } from './sentinel.js';
-import { stealthStateSchema, createStealth, evaluateStealth, commitStealth, suppressStealth, setStealthMode, nextStealthTime, projectStealth, validateStealth, HEAT_SINK_CAPACITY_YEARS, HEAT_VENT_NET_FACTOR } from './stealth.js';
+import { stealthStateSchema, createStealth, evaluateStealth, commitStealth, suppressStealth, setStealthMode, nextStealthTime, projectStealth, validateStealth, stealthHeatMultiplierAt, HEAT_SINK_CAPACITY_YEARS, HEAT_VENT_NET_FACTOR } from './stealth.js';
 import { galacticEnvironmentSchema, SOLAR_ANALOG_ENV, sectorIdForCoords, galacticFieldAt, computeGalacticEnvironment, sampleGalacticEnvironment, sampleRotationSO3, sampleSectorCatalog, type GalacticEnvironment } from './galaxy.js';
+import {
+  estimateScreenedStars, galacticPositionOf, galacticStarSignature, resolveGalacticStarById, screenGalacticStars, surveyBudget,
+  type ResolvedGalacticStar,
+} from './galactic-stars.js';
 import {
   cataclysmStateSchema, createCataclysms, b4FluenceAtNode, PHI_REF_B4_J_M2, recordCataclysm, b1bEventId, projectB1bWarning, deflectB1b,
   nextCataclysmTime, advanceB1bSchedule, advanceB2Schedule, advanceB3Schedule, detectB1bIfDue, survivalProtection, validateCataclysms, type B4Burst,
@@ -28,6 +37,7 @@ import {
 import {
   operationsStateSchema, createOperations, nicollDysonDose, sampleAiArchetype, unlockAchievement, localClutterRatio, currentOverlapPct,
   rayPrerequisites, projectOperations, nextOperationsTime, evaluatePosthumousCallback, validateOperations, LY_M,
+  ND_BEAM_COHERENT_APERTURE_M, ND_BEAM_INCOHERENT_APERTURE_M,
 } from './operations.js';
 import { sampleStartingDevelopment, uniform, YEAR_MS } from './growth.js';
 import { analyzeSurvey, surveySystems } from './exploration.js';
@@ -35,10 +45,11 @@ import { sampleExpedition } from './expedition.js';
 
 export {
   SimError, sampleExpedition, SOLAR_ANALOG_ENV, sectorIdForCoords, galacticFieldAt, computeGalacticEnvironment, sampleGalacticEnvironment,
-  sampleRotationSO3, sampleSectorCatalog, evaluateStealth, HEAT_SINK_CAPACITY_YEARS, HEAT_VENT_NET_FACTOR, b4FluenceAtNode, PHI_REF_B4_J_M2,
-  nicollDysonDose, sampleAiArchetype, LY_M,
+  sampleRotationSO3, sampleSectorCatalog, evaluateStealth, stealthHeatMultiplierAt, HEAT_SINK_CAPACITY_YEARS, HEAT_VENT_NET_FACTOR, b4FluenceAtNode, PHI_REF_B4_J_M2,
+  nicollDysonDose, sampleAiArchetype, LY_M, ND_BEAM_COHERENT_APERTURE_M, ND_BEAM_INCOHERENT_APERTURE_M,
+  estimateScreenedStars, galacticPositionOf, galacticStarSignature, resolveGalacticStarById, screenGalacticStars, surveyBudget,
 };
-export type { WaveSource, GalacticEnvironment };
+export type { WaveSource, GalacticEnvironment, ResolvedGalacticStar };
 
 const nonnegative = z.number().finite().nonnegative();
 const integer = nonnegative.int().max(Number.MAX_SAFE_INTEGER);
@@ -78,6 +89,7 @@ const stateSchema = z.object({
   stealth: stealthStateSchema.optional(),
   operations: operationsStateSchema.optional(),
   observation: observationStateSchema.optional(),
+  photometry: photometrySchema.optional(),
   sentinel: sentinelStateSchema.optional(),
   extinction: extinctionReportSchema.default({ extinct: false, posthumous_callbacks: [] }),
   t_real_s: nonnegative, t_sim_ms: integer, view_version: integer,
@@ -131,9 +143,13 @@ const FRONTIER_CATALOG: PublicCatalog = [
   { catalog_id: 'C', label: 'C', local_pos_vec3: [0, 4.5, 0], spectral_type: 'F' },
   { catalog_id: 'D', label: 'D', local_pos_vec3: [4, 0, 3], spectral_type: 'M' },
 ];
+export function frontierCatalog(environment?: GalacticEnvironment): PublicCatalog {
+  if (!environment || environment.spectral_type===FRONTIER_CATALOG[0]!.spectral_type) return FRONTIER_CATALOG;
+  return FRONTIER_CATALOG.map(star=>star.catalog_id==='A' ? {...star,spectral_type:environment.spectral_type} : star);
+}
 export function publicCatalog(state: SimulationState): PublicCatalog {
   if (state.custom_catalog) return state.custom_catalog;
-  return state.mode === 'frontier' ? FRONTIER_CATALOG : PUBLIC_CATALOG;
+  return state.mode === 'frontier' ? frontierCatalog(state.sector_env) : PUBLIC_CATALOG;
 }
 const coreIdOf = (state: SimulationState): string => state.core_node_id ?? 'A';
 function coreStarOf(state: SimulationState) {
@@ -228,6 +244,7 @@ export function createCivilization(options: SimulationOptions & { seed?: string;
       power_plant: { count: 0, installed_t: 0 }, workshop: { count: 0, installed_t: 0 },
       island_power: { count: 0, installed_t: 0 }, energy_storage: { count: 0, installed_t: 0 }, extractor: { count: 0, installed_t: 0 },
     };
+    enableSwarm(state);
     state.evolution.home_freight.feedstock = { stock_t: 20, extraction_power_fraction: BASE_EXTRACTION_SHARE };
     state.evolution.storage = { at_ms: 0, stored: 0, charge_fraction: 0.1 };
     state.evolution.grid_spares_t = 0;
@@ -245,6 +262,13 @@ export function createCivilization(options: SimulationOptions & { seed?: string;
   }
   syncRuntimeTrackers(state);
   return state;
+}
+
+function enableSwarm(state:SimulationState) {
+  if (!state.evolution.home_facilities || !state.observation || state.evolution.swarm) return;
+  state.evolution.home_facilities.dyson_array={count:0,installed_t:0};
+  state.evolution.swarm={host:coreIdOf(state),power:0,batches:[]};
+  state.photometry={campaign:null,samples:[],pending:[]};
 }
 
 function neighborWaveSources(state: SimulationState): WaveSource[] {
@@ -332,7 +356,7 @@ export function acceptCommand(state: SimulationState, raw: SeatCommandEnvelope, 
   if (!parsed.success) throw new SimError('INVALID_COMMAND', 400);
   const command = parsed.data;
   if (command.epoch_id !== state.context.epoch_id || command.seat_id !== state.context.seat_id || command.civ_gen !== state.context.civ_gen) throw new SimError('SEAT_CONTEXT_MISMATCH', 403);
-  const constructionCommand = command.action.type === 'allocate_evolution_point' || command.action.type === 'configure_allocation_plan' ||
+  const constructionCommand = command.action.type === 'build_dyson_batch' || command.action.type === 'decommission_dyson_batch' || command.action.type === 'allocate_evolution_point' || command.action.type === 'configure_allocation_plan' ||
     command.action.type === 'invest_capability' || command.action.type === 'set_construction_supply' || command.action.type === 'transfer_repair_parts' || command.action.type === 'set_storage_charge' || command.action.type === 'set_extraction_power';
   const strikeRay = command.action.type === 'emit_directed_ray' && rayPrerequisites(command.action.ray_type).kind === 'strike';
   const scope = constructionCommand ? 'ALLOW_AGENT_TECH_ALLOC'
@@ -395,12 +419,25 @@ export function acceptCommand(state: SimulationState, raw: SeatCommandEnvelope, 
       if (!deflectB1b(state.cataclysms, state.evolution, state.t_sim_ms, command.action.event_id)) {
         deflectB1a(state.b1a, state.evolution, state.t_sim_ms, command.action.event_id);
       }
-    } else if (command.action.type === 'orient_telescope') orientTelescope(state.observation, state.evolution, state.t_sim_ms, command.action);
+    } else if (command.action.type === 'observe_star') {
+      const {type:_,...plan}=command.action;
+      startPhotometry(state, publicCatalog(state), plan);
+    } else if (command.action.type === 'stop_photometry') stopPhotometry(state);
+    else if (command.action.type === 'orient_telescope') {
+      if (state.photometry?.campaign?.station===coreIdOf(state)) throw new SimError('PHOTOMETRY_BUSY',409);
+      orientTelescope(state.observation, state.evolution, state.t_sim_ms, command.action);
+    }
     else if (command.action.type === 'configure_sentinel_reflex') configureSentinel(state.sentinel, state.t_sim_ms, command.action);
     else {
       // Rejected commands must never partially mutate the persisted simulation.
       const evolution = structuredClone(state.evolution);
-      if (command.action.type === 'allocate_evolution_point') allocateEvolution(evolution, command.action, state.t_sim_ms, confirmedStarCount(state));
+      if (command.action.type === 'build_dyson_batch') {
+        const host=coreStarOf(state);
+        enqueueDyson(evolution,{host:host.catalog_id,spectral_type:host.spectral_type,plan:command.action.plan,replace_index:command.action.replace_index},state.t_sim_ms,confirmedStarCount(state));
+      } else if (command.action.type === 'decommission_dyson_batch') {
+        const host=coreStarOf(state);
+        decommissionDyson(evolution,host.catalog_id,command.action.batch_index,state.t_sim_ms,confirmedStarCount(state));
+      } else if (command.action.type === 'allocate_evolution_point') allocateEvolution(evolution, command.action, state.t_sim_ms, confirmedStarCount(state));
       else if (command.action.type === 'invest_capability') investCapability(evolution, command.action.capability, command.action.points, state.t_sim_ms, confirmedStarCount(state));
       else if (command.action.type === 'set_construction_supply') setConstructionSupply(evolution, { power: command.action.power, industry: command.action.industry }, state.t_sim_ms, confirmedStarCount(state));
       else if (command.action.type === 'transfer_repair_parts') transferRepairParts(evolution, command.action.tonnes, state.t_sim_ms, confirmedStarCount(state));
@@ -678,7 +715,8 @@ function emitDirectedRay(state: SimulationState, action: Extract<SeatCommandEnve
   const progenitorUnstable = rangedWf && rangedWf.kind === 'ranged' ? rangedWf.progenitor_unstable : Boolean(catStar?.progenitor_unstable);
   if (action.ray_type === 'induce_grb' && !progenitorUnstable) throw new SimError('TARGET_NOT_UNSTABLE_PROGENITOR', 422);
 
-  const corePos = coreStarOf(state).local_pos_vec3;
+  const coreStar = coreStarOf(state);
+  const corePos = coreStar.local_pos_vec3;
   const distLy = Math.max(0.05, Math.hypot(targetPos[0] - corePos[0], targetPos[1] - corePos[1], targetPos[2] - corePos[2]));
   const speedC = action.ray_type === 'kinetic_pulse' ? 0.50 : action.ray_type === 'rkv' ? 0.85 : action.ray_type === 'berserker' ? 0.25 : 1.00;
   const windupYr = action.ray_type === 'rkv' ? 2 : action.ray_type === 'berserker' || action.ray_type === 'induce_grb' ? 5 : action.ray_type === 'dyson_beam' ? 10 : 0;
@@ -686,15 +724,37 @@ function emitDirectedRay(state: SimulationState, action: Extract<SeatCommandEnve
   const arriveMs = now + Math.ceil((windupYr + flightYr) * YEAR_MS);
   if (!Number.isSafeInteger(arriveMs)) throw new SimError('TIME_OUT_OF_RANGE', 422);
 
+  let beamPowerW: number | undefined;
+  let apertureM: number | undefined;
+  if (action.ray_type === 'dyson_beam') {
+    const activeCoreBatches = (state.evolution.swarm?.batches ?? []).filter(
+      b => b.host === coreStar.catalog_id && b.end_year === undefined,
+    );
+    const capture = swarmOutput(activeCoreBatches).capture;
+    if (capture <= 0) throw new SimError('DYSON_SWARM_REQUIRED', 409);
+    beamPowerW = capture * stellarLuminosity(coreStar.spectral_type) * SOLAR_LUMINOSITY_W;
+    const infoPoints = state.evolution.capability_points?.information ?? 0;
+    apertureM =
+      state.evolution.tech_levels_5.obs >= 4 && infoPoints >= 500
+        ? ND_BEAM_COHERENT_APERTURE_M
+        : ND_BEAM_INCOHERENT_APERTURE_M;
+  }
+
   const posSigmaLy = rangedWf && rangedWf.kind === 'ranged' ? rangedWf.pos_sigma_ly : 1e-10;
   const velSigmaMps = rangedWf && rangedWf.kind === 'ranged' ? rangedWf.vel_sigma_mps : 0;
-  const sigmaPerpM = Math.max(1e6, Math.min(1e9, posSigmaLy * 1e7 + velSigmaMps * flightYr * 1e5));
+  const sigmaPerpM = action.ray_type === 'dyson_beam'
+    ? Math.max(1e6, posSigmaLy * LY_M)
+    : Math.max(1e6, Math.min(1e9, posSigmaLy * 1e7 + velSigmaMps * flightYr * 1e5));
 
   ops.fired_any_strike = true;
   ops.strikes.push({
     strike_id: id, ray_type: action.ray_type as z.infer<typeof operationsStateSchema>['strikes'][number]['ray_type'],
     target_node_id: targetId, target_pos_vec3: targetPos, progenitor_unstable: progenitorUnstable,
-    sigma_perp_m: sigmaPerpM, launch_sim_ms: now, arrive_sim_ms: arriveMs,
+    sigma_perp_m: sigmaPerpM,
+    ...(beamPowerW !== undefined ? { beam_power_w: beamPowerW } : {}),
+    ...(apertureM !== undefined ? { aperture_m: apertureM } : {}),
+    ...(action.ray_type === 'dyson_beam' ? { vel_sigma_mps: velSigmaMps } : {}),
+    launch_sim_ms: now, arrive_sim_ms: arriveMs,
   });
   ops.strike_ready_sim_ms = now + spec.cdYears * YEAR_MS;
   ops.recoil_until_sim_ms = Math.max(ops.recoil_until_sim_ms, now + spec.recoilYears * YEAR_MS);
@@ -910,6 +970,7 @@ function attemptCoreHandover(state: SimulationState, nowMs: number, sdiPulse = 0
     oldCoreNode.t_source_sim_s = nowMs / 1000;
     oldCoreNode.t_arrive_sim_s = nowMs / 1000;
   }
+  relocateSwarm(state.evolution,newCore.node_id,nowMs,true);
   state.core_node_id = newCore.node_id;
   newCore.last_confirmed_status = 'confirmed';
   delete state.coordination[newCore.node_id];
@@ -1025,6 +1086,8 @@ function resolveB4BurstAt(state: SimulationState, burst: B4Burst, nowMs: number)
     if (node.node_id === cid) {
       if (!attemptCoreHandover(state, nowMs, 0.25 * lambda_b4)) {
         extinguish(state, 'B4_Supernova');
+        endSwarmAt(state.evolution,cid,nowMs/YEAR_MS);
+        if (state.evolution.swarm) state.evolution.swarm.power=0;
         return true;
       }
       changed = true;
@@ -1032,6 +1095,7 @@ function resolveB4BurstAt(state: SimulationState, burst: B4Burst, nowMs: number)
       // Remote physical destruction travels at 1.00c back to core (strict causal isolation).
       const dCore = cradleDistance(state, node.node_id);
       const reportDue = dueMs((nowMs / 1000) + dCore * SIM_SECONDS_PER_YEAR);
+      endSwarmAt(state.evolution,node.node_id,nowMs/YEAR_MS,reportDue/YEAR_MS);
       enqueue(state, {
         kind: 'receipt', due_sim_ms: reportDue, phase_rank: 2,
         report: { event_id: `b4loss:${burst.event_id}:${node.node_id}`, node_id: node.node_id, t_source_sim_s: nowMs / 1000, status: 'destroyed', k_drop: 0.03, sdi_pulse: 0.12 },
@@ -1203,6 +1267,7 @@ function settleOperations(state: SimulationState, nowMs: number): boolean {
   if (ops.migration && nowMs >= ops.migration.arrive_sim_ms) {
     const destId = ops.migration.destination_node_id;
     ops.migration = null;
+    relocateSwarm(state.evolution,destId,nowMs,false);
     state.core_node_id = destId;
     const existing = state.nodes.find(n => n.node_id === destId);
     const report = { node_id: destId, last_confirmed_status: 'confirmed' as const, t_source_sim_s: nowMs / 1000, t_arrive_sim_s: nowMs / 1000 };
@@ -1259,7 +1324,11 @@ function settleOperations(state: SimulationState, nowMs: number): boolean {
     } else if (strike.ray_type === 'dyson_beam') {
       const corePos = coreStarOf(state).local_pos_vec3;
       const distLy = Math.hypot(strike.target_pos_vec3[0] - corePos[0], strike.target_pos_vec3[1] - corePos[1], strike.target_pos_vec3[2] - corePos[2]);
-      killed = nicollDysonDose(distLy, strike.sigma_perp_m, targetPersist).kill;
+      killed = nicollDysonDose(distLy, strike.sigma_perp_m, targetPersist, {
+        beam_power_w: strike.beam_power_w,
+        aperture_m: strike.aperture_m,
+        vel_sigma_mps: strike.vel_sigma_mps,
+      }).kill;
     } else if (strike.ray_type === 'rkv') {
       killed = 6.0 * (dSelf ** 0.25) >= 0.5 * targetPersist;
     } else if (strike.ray_type === 'kinetic_pulse') {
@@ -1369,6 +1438,10 @@ function extinguish(state: SimulationState, cause: ExtinctionCause): void {
   if (state.extinction.extinct) return;
   commitStealth(state.stealth, state.evolution, state.t_sim_ms);
   haltEvolution(state.evolution, state.t_sim_ms);
+  if (state.photometry) {
+    state.photometry.campaign=null;
+    state.photometry.pending=[];
+  }
   const remnants = state.operations?.monument_active ? 'gw_monument_lv4' : undefined;
   state.extinction = {
     extinct: true, cause, t_extinct_sim_s: state.t_sim_ms / 1000,
@@ -1419,7 +1492,7 @@ function settleInstability(state: SimulationState, due?: InstabilityKind): void 
   syncInstability(hazard, now, evolution.inputs.sdi_fraction);
 }
 
-export function advanceSimulation(state: SimulationState, absoluteRealS: number): void {
+export function advanceSimulation(state: SimulationState, absoluteRealS: number, shared?:SharedStarlight): void {
   const target = Math.floor(realToSimSeconds(absoluteRealS) * 1000);
   if (target < state.t_sim_ms) throw new SimError('TIME_REVERSAL', 422);
   while (true) {
@@ -1442,6 +1515,7 @@ export function advanceSimulation(state: SimulationState, absoluteRealS: number)
     const next = Math.min(
       state.events[0]?.due_sim_ms ?? Infinity,
       nextEvolutionTime(state.evolution, state.t_sim_ms, confirmedStarCount(state)),
+      extinct ? Infinity : nextPhotometryTime(state),
       instability.time, impact, sentinelNext, slewNext, stealthNext, catNext, opsNext, callbackNext,
     );
     if (next > target) break;
@@ -1544,6 +1618,7 @@ export function advanceSimulation(state: SimulationState, absoluteRealS: number)
     if (!state.extinction.extinct && settleOperations(state, next)) state.view_version++;
     if (!state.extinction.extinct && settleB1a(state.b1a, state.evolution, next, confirmedStarCount(state))) state.view_version++;
     if (!state.extinction.extinct && settleCataclysms(state, next)) state.view_version++;
+    if (!state.extinction.extinct && settlePhotometry(state,catalog,shared)) state.view_version++;
     if (!state.extinction.extinct && syncRuntimeTrackers(state)) state.view_version++;
     settleInstability(state, next === instability.time ? instability.kind : undefined);
     if (!state.extinction.extinct && settleSentinel(state)) {
@@ -1646,6 +1721,29 @@ export function projectSeat(state: SimulationState, surveyRelease = LAUNCH_SURVE
         revision: surveyRelease.revision, sites: surveyRelease.catalog.sites.map(({ id, name }) => ({ id, name })),
       },
     } : {}),
+    ...(state.photometry && state.evolution.swarm && (() => {
+      const galactic =
+        state.sector_env && state.evolution.tech_levels_5.obs >= 1
+          ? screenGalacticStars(
+              state.sector_env,
+              state.evolution.tech_levels_5.obs,
+              state.evolution.capability_points?.information ?? 0,
+              state.evolution.growth?.seed ?? 'reference',
+            )?.survey
+          : undefined;
+      return {
+        'self.dyson': {
+          ...(state.photometry.fields && { fields: state.photometry.fields.map(({ star: { catalog_id, label } }) => ({ catalog_id, label })) }),
+          ...(galactic && { galactic_survey: galactic }),
+          batches: state.evolution.swarm.batches.map(({ loss_report_year, end_year, ...batch }) =>
+            end_year !== undefined && (loss_report_year ?? 0) <= effMs / YEAR_MS ? { ...batch, end_year } : batch),
+          power: swarmPower(state.evolution),
+          stations: photometryStations(state),
+          samples: state.photometry.samples,
+          campaign: projectCampaign(state),
+        },
+      };
+    })()),
     'lightcone.wavefronts': wavefronts,
     'hazards.b1': hazardView,
     'sentinel.reflex_rules': projectSentinel(state.sentinel, state.evolution, state.t_sim_ms, state.extinction.extinct),
@@ -1677,7 +1775,13 @@ export function restoreSimulation(snapshot: unknown): SimulationState {
   const version = raw && typeof raw === 'object' && 'snapshot_version' in raw ? raw.snapshot_version : undefined;
   const state = typeof version === 'number' && Number.isInteger(version) && version >= 2 && version <= 8 ? migrateLegacy(raw, version) : stateSchema.parse(raw);
   if (Math.floor(realToSimSeconds(state.t_real_s) * 1000) !== state.t_sim_ms) throw new SimError('INVALID_SNAPSHOT_CLOCK', 422);
+  enableSwarm(state);
   validateEvolution(state.evolution, state.t_sim_ms);
+  const log=state.photometry;
+  const swarm=state.evolution.swarm;
+  if (!!log!==!!swarm || !!swarm!==!!state.evolution.home_facilities?.dyson_array ||
+      (swarm && (swarm.host!==coreIdOf(state) || swarm.batches.some(b=>b.online_year>state.t_sim_ms/YEAR_MS || (b.end_year!==undefined && (b.end_year<b.online_year || b.end_year>state.t_sim_ms/YEAR_MS))))) ||
+      (log && !state.extinction.extinct && nextPhotometryTime(state)<=state.t_sim_ms)) throw new SimError('INVALID_SWARM_SNAPSHOT',422);
   const hazard = state.instability, death = state.extinction;
   if (death.extinct ? !hazard || state.evolution.halted_sim_ms === null || state.evolution.halted_sim_ms / 1000 !== death.t_extinct_sim_s : state.evolution.halted_sim_ms !== null) throw new SimError('INVALID_EXTINCTION_SNAPSHOT', 422);
   if (hazard) {

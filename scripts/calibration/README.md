@@ -8,6 +8,10 @@
 
 本目录的 5,000 年存活率保留为引入随机舰损与建站失败前的历史基准。当前游戏与能力实验的远征风险可用 `pnpm sim:capabilities` 复验。[航段概率与回执规则](../../docs/specs/CIVILIZATION-CAPABILITIES.md#远征距离风险)
 
+新引力波链路可从仓库根目录执行 `python3 scripts/calibration/gw_link.py` 复算。输出给定距离和比特用时下的受控质量、轨道偏移、推力与峰值功率，并复核同步解码的理论误码率与固定种子模拟。下文旧发现率仍使用原型强源。[链路参数与假设](../../docs/specs/MESSENGER-LINKS.md)
+
+戴森云轨道热力学与尼科尔–戴森光束账本可从仓库根目录执行 `python3 scripts/calibration/dyson_beam_link.py` 复算，输出不同轨道半径的平衡温与最小散热面积比、相干／非相干口径衍射限、星历外推散差与实建 1% 戴森云的近邻注量上限。[戴森云热力学与光束账本](../../docs/specs/DYSON-THERMODYNAMICS-AND-BEAM.md)
+
 ## 文件说明
 
 | 文件 | 说明 |

@@ -1,5 +1,7 @@
 # 《光锥之外》首个开发切片 · 4 光年定向远征接入与多信使星泡
 
+本规格中的 50／80 光年中微子弱源、3,000 光年 GW 三站定位和四级星碑使用原型预设源强。目标设计分别验收自然事件探测、载波检出、比特解码和发射功耗。[多信使链路规格](MESSENGER-LINKS.md)
+
 本规格同时列出可运行夹具和后续验收目标。固定双星 M1 回放继续专注派舰、等待、接入回执与超时（`lightcone.wavefronts` 在隔离协议夹具中为空数组）；新建 `local_engineering_v1` 成长席位已启用多信使波前接收、`orient_telescope` 凝视升锁、双站视差、三站非共线 GW 三角定位及 3 槽 L1 确定性哨兵。成功夹具预设 B 接受协同，回执到达后的计数变化只适用于这一分支。[场景与复跑命令](../../scenarios/m1/README.md)
 
 首个开发切片从指挥核发起定向跨星远征指令 `dispatch_expedition`（`4.00 ly` 邻星）开始。$0.10c$ 远征舰队从摇篮 A 飞向候选星 B 并在途中激发 $1.00c$ 传播衰减的信号波壳（EM + $\nu$），抵达建站后回传 `1.00c` 确认回执更新核心已确认节点数。M1 输出可复跑的时间线，M2 用 **Web-First 工程（Vue 3 + TypeScript + Three.js/WebGL2）** 在桌面与移动浏览器中呈现结果。Google OIDC 已接入独立成长席位；海外 WSS 与万级分片仍是 M3 目标，原生交付待评估。[技术架构](ARCHITECTURE.md) · [GDD §9](../../DESIGN.md#implementation-and-acceptance)

@@ -93,6 +93,8 @@ describe('母系施工的实际供给',()=>{
     expect(actual['self.telemetry'].evo_points_earned_total-earnedAtSwitch).toBeCloseTo(1.5*(baseEarned-earnedAtSwitch),13);
     const archived=createCivilization({humanReference:true,instability:false});
     delete archived.evolution.home_facilities;
+    delete archived.evolution.swarm;
+    delete archived.photometry;
     delete archived.evolution.home_freight!.feedstock;
     delete archived.evolution.storage;
     delete archived.evolution.grid_spares_t;

@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { KAPPA_T, SIM_SECONDS_PER_YEAR, stealthModeSchema, type SeatCommandEnvelope, type StealthMode } from '@stars/contracts';
 import { SimError } from './errors.js';
 import { installedCapacity, islandPowerCapacity } from '@stars/contracts';
-import type { EvolutionState } from './evolution.js';
+import { swarmPower, type EvolutionState } from './evolution.js';
 
 const finite = z.number().finite();
 const nonnegative = finite.nonnegative();
@@ -16,6 +16,12 @@ export const HEAT_VENT_NET_FACTOR = 4.0;
 export const HEAT_OVERLOAD_PCT_PER_YR = 1.5;
 export const STEALTH_SUPPRESS_SIM_MS = 30 * YEAR_MS;
 
+export const stealthHistoryEntrySchema = z.object({
+  since_year: nonnegative,
+  mode: stealthModeSchema,
+  axis_vec3: z.tuple([finite, finite, finite]).optional(),
+}).strict();
+
 export const stealthStateSchema = z.object({
   mode: stealthModeSchema,
   axis_vec3: z.tuple([finite, finite, finite]).optional(),
@@ -26,8 +32,65 @@ export const stealthStateSchema = z.object({
   vent_start_stored: nonnegative,
   vent_start_overload_pct: nonnegative,
   suppressed_until_sim_ms: integer.default(0),
+  history: z.array(stealthHistoryEntrySchema).max(128).optional(),
 }).strict();
 export type StealthState = z.infer<typeof stealthStateSchema>;
+
+function recordStealthHistory(state: StealthState, nowMs: number): void {
+  const since_year = nowMs / YEAR_MS;
+  const entry: z.infer<typeof stealthHistoryEntrySchema> = {
+    since_year,
+    mode: state.mode,
+    ...(state.axis_vec3 ? { axis_vec3: [...state.axis_vec3] } : {}),
+  };
+  const history = (state.history ??= []);
+  const last = history.at(-1);
+  if (last && last.since_year === since_year) {
+    history[history.length - 1] = entry;
+  } else {
+    history.push(entry);
+    if (history.length > 128) history.splice(0, history.length - 128);
+  }
+}
+
+/** Causal retarded-time IR emission multiplier for Dyson waste heat under stealth postures. */
+export function stealthHeatMultiplierAt(
+  state: StealthState | undefined,
+  emissionYear: number,
+  sight: readonly [number, number, number],
+): { mid: number; far: number } {
+  if (!state) return { mid: 1, far: 1 };
+  const suppressedEndYr = state.suppressed_until_sim_ms / YEAR_MS;
+  if (state.suppressed_until_sim_ms > 0 && emissionYear >= suppressedEndYr - 30 && emissionYear < suppressedEndYr) {
+    return { mid: 1, far: 1 };
+  }
+  let mode: StealthMode = 'none';
+  let axis: readonly [number, number, number] | undefined;
+  if (state.history && state.history.length > 0) {
+    for (const entry of state.history) {
+      if (entry.since_year <= emissionYear) {
+        mode = entry.mode;
+        axis = entry.axis_vec3;
+      } else {
+        break;
+      }
+    }
+  } else if (emissionYear >= state.anchor_sim_ms / YEAR_MS) {
+    mode = state.mode;
+    axis = state.axis_vec3;
+  }
+  if (mode === 'none') return { mid: 1, far: 1 };
+  if (mode === 'emcon') return { mid: 0.50, far: 0.50 };
+  if (mode === 'hemisphere') {
+    const align = axis ? sight[0] * axis[0] + sight[1] * axis[1] + sight[2] * axis[2] : 1;
+    const mult = align >= 0 ? 0.04 : 2.25;
+    return { mid: mult, far: mult };
+  }
+  if (mode === 'heat_sink') return { mid: 0.006, far: 0.006 };
+  if (mode === 'vent_sink') return { mid: 5.0, far: 5.0 };
+  // Lv.4 blackbody mimic shifts mid-IR waste heat down to 5-11 K cold far-IR radiation.
+  return { mid: 1e-4, far: 1.0 };
+}
 
 export function createStealth(nowMs = 0): StealthState {
   return {
@@ -41,7 +104,7 @@ export function currentThermalPower(evolution: EvolutionState): number {
   const installed = evolution.home_facilities;
   if (!installed) return 1;
   const indep = islandPowerCapacity(installed.island_power?.installed_t ?? 0, evolution.capability_points?.energy);
-  const main = evolution.grid_repair ? 0 : installedCapacity(installed.power_plant.installed_t, evolution.capability_points?.energy);
+  const main = evolution.grid_repair ? 0 : swarmPower(evolution) + installedCapacity(installed.power_plant.installed_t, evolution.capability_points?.energy);
   return Math.max(0.05, indep + main);
 }
 
@@ -103,6 +166,7 @@ export function evaluateStealth(state: StealthState | undefined, evolution: Evol
 
 export function commitStealth(state: StealthState | undefined, evolution: EvolutionState, nowMs: number): boolean {
   if (!state) return false;
+  const prevMode = state.mode;
   const snap = evaluateStealth(state, evolution, nowMs);
   const modeChanged = snap.mode !== state.mode || snap.overload_pct !== state.overload_pct;
   state.mode = snap.mode;
@@ -114,6 +178,7 @@ export function commitStealth(state: StealthState | undefined, evolution: Evolut
     state.vent_start_stored = snap.stored;
     state.vent_start_overload_pct = snap.overload_pct;
   }
+  if (snap.mode !== prevMode) recordStealthHistory(state, nowMs);
   return modeChanged;
 }
 
@@ -123,6 +188,7 @@ export function suppressStealth(state: StealthState | undefined, evolution: Evol
   if (state.mode !== 'heat_sink' && state.mode !== 'vent_sink') {
     state.mode = 'none';
     delete state.axis_vec3;
+    recordStealthHistory(state, nowMs);
   }
   state.suppressed_until_sim_ms = Math.max(state.suppressed_until_sim_ms, nowMs + durationMs);
 }
@@ -152,6 +218,7 @@ export function setStealthMode(
   if (mode === 'vent_sink' && state.stored_power_years <= 0) {
     state.mode = 'none';
     delete state.axis_vec3;
+    recordStealthHistory(state, nowMs);
     return;
   }
   if (mode === 'heat_sink' && state.stored_power_years === 0) {
@@ -168,6 +235,7 @@ export function setStealthMode(
   } else {
     delete state.axis_vec3;
   }
+  recordStealthHistory(state, nowMs);
 }
 
 export function nextStealthTime(state: StealthState | undefined, evolution: EvolutionState, nowMs: number, currentBaseSdiRawPct: number): number {

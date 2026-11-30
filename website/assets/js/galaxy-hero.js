@@ -623,13 +623,14 @@
       vec3 light = max(texture(galaxyLight, uv).rgb * exposureScale, vec3(0.));
 
       float lum = dot(light, vec3(.25, .62, .13));
-      vec3 boosted = light * (1. + .18 * smoothstep(.03, .28, lum));
-      float nuclearHot = smoothstep(.68, 2.6, lum);
-      vec3 coreWhite = vec3(lum * 1.03, lum * .98, lum * .91);
-      vec3 hdr = mix(boosted, coreWhite, nuclearHot * .62);
+      vec3 boosted = light * (1. + .12 * smoothstep(.04, .30, lum));
+      // Restrained nuclear core rolloff so the bulge glows warmly without blowing out the darkroom (>=85% dark area)
+      float nuclearHot = smoothstep(.78, 3.2, lum);
+      vec3 coreWarm = vec3(lum * .96, lum * .90, lum * .80);
+      vec3 hdr = mix(boosted, coreWarm, nuclearHot * .48);
 
-      vec3 mapped = 1. - exp(-hdr * 1.04);
-      mapped = pow(clamp(mapped, 0., 1.), vec3(.94));
+      vec3 mapped = (1. - exp(-hdr * .82)) * .78;
+      mapped = pow(clamp(mapped, 0., 1.), vec3(1.04));
 
       vec3 scene = clamp(bg + mapped * (1. - bg * .65), 0., 1.);
       pixel = vec4(scene, 1.);
@@ -738,9 +739,16 @@
 
     return (width, height, elapsed, galacticRotation, pure, view, pointer) => {
       const narrow = window.innerWidth <= 820;
+      // Art Direction v0.4: scale galaxy to ~72% viewport height, shifted right (x ~ 65%) to keep left 45% pure dark void
       const radius = width / height < 0.9
-        ? Math.max(width * 0.78, height * 0.49)
-        : Math.max(width * 0.58, height * 0.67 / Math.cos(initialTilt));
+        ? Math.max(width * 0.54, height * 0.32)
+        : Math.min(width * 0.39, height * 0.45 / Math.cos(initialTilt));
+      const centerX = width * (pure ? 0 : narrow ? 0.02 : 0.165);
+      const centerY = height * (pure ? 0 : narrow ? 0.21 : -0.02);
+      const camYaw = -0.18 + view.yaw + galacticRotation;
+      const camTilt = view.tilt;
+      const camRoll = -0.22;
+
       gl.bindFramebuffer(gl.FRAMEBUFFER, buffer);
       if (storedWidth !== canvas.width || storedHeight !== canvas.height) {
         storedWidth = canvas.width;
@@ -763,9 +771,9 @@
       gl.clear(gl.COLOR_BUFFER_BIT);
       gl.uniform1f(u.storageScale, storageScale);
       gl.uniform2f(u.viewport, width, height);
-      gl.uniform2f(u.center, width * (pure ? 0 : narrow ? 0.055 : 0.125), height * (pure ? 0 : narrow ? 0.20 : 0.045));
+      gl.uniform2f(u.center, centerX, centerY);
       gl.uniform2f(u.pointer, pointer.x, pointer.y);
-      gl.uniform3f(u.camera, -0.18 + view.yaw + galacticRotation, view.tilt, -0.22);
+      gl.uniform3f(u.camera, camYaw, camTilt, camRoll);
       gl.uniform1f(u.radius, radius);
       gl.uniform1f(u.time, elapsed);
 
@@ -801,9 +809,11 @@
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.disable(gl.BLEND);
       gl.useProgram(composite);
-      gl.uniform1f(exposureScale, 1 / storageScale);
+      gl.uniform1f(exposureScale, 0.54 / storageScale);
       gl.bindTexture(gl.TEXTURE_2D, light);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      return { centerX, centerY, camYaw, camTilt, camRoll, radius };
     };
   }
 
@@ -813,10 +823,26 @@
   const profile = coarse.matches || memory <= 4 || (navigator.hardwareConcurrency ?? 4) <= 4
     ? profiles.light : (navigator.hardwareConcurrency ?? 4) < 8 ? profiles.medium : profiles.high;
   const clock = document.getElementById('hero-sim-time');
+  const elapsedEl = document.getElementById('hero-elapsed-years');
+  const delaySvg = document.getElementById('galaxy-delay-svg');
+  const delayLine = document.getElementById('delay-line');
+  const delayPhoton = document.getElementById('delay-photon');
+  const delayGcGroup = document.getElementById('delay-gc-group');
+  const delaySolGroup = document.getElementById('delay-sol-group');
+  const delayCaption = document.getElementById('delay-caption');
   const gl = canvas.getContext('webgl2', {alpha: false, antialias: false, depth: false, stencil: false});
   const target = {x: 0, y: 0};
   const pointer = {x: 0, y: 0};
   const view = {yaw: 0, tilt: initialTilt};
+  const solarRadiusNorm = 8.15 * geometry.kpcToRadius;
+  const solarXY = [
+    Math.cos(geometry.solarAzimuth) * solarRadiusNorm,
+    Math.sin(geometry.solarAzimuth) * solarRadiusNorm
+  ];
+  let delayHovered = false;
+  let photonPhase = 0;
+  let autoPhotonTimer = 14.5; // First auto photon triggers ~5.5 s after page load, then every 20 s
+  let autoPhotonActive = false;
   let drag = null;
   let render = null;
   let visible = true;
@@ -826,31 +852,130 @@
   let elapsed = 0;
   let lastFrame = 0;
 
+  if (delaySvg) {
+    delaySvg.addEventListener('pointerenter', () => {
+      delayHovered = true;
+      autoPhotonActive = false;
+      photonPhase = 0;
+      schedule();
+    });
+    delaySvg.addEventListener('pointerleave', () => {
+      delayHovered = false;
+      autoPhotonTimer = 0;
+    });
+  }
+
+  function projectGalacticPoint(px, py, pz, cam, w, h) {
+    const cy = Math.cos(cam.camYaw), sy = Math.sin(cam.camYaw);
+    const rx = cy * px - sy * py;
+    const ry = sy * px + cy * py;
+    const ct = Math.cos(cam.camTilt), st = Math.sin(cam.camTilt);
+    const depth = ry * st - pz * ct;
+    const persp = 1 / (1 + depth * 0.27);
+    const tx = rx;
+    const ty = ry * ct + pz * st;
+    const cr = Math.cos(cam.camRoll), sr = Math.sin(cam.camRoll);
+    const projX = cr * tx - sr * ty;
+    const projY = sr * tx + cr * ty;
+    const ox = cam.centerX + projX * cam.radius * persp;
+    const oy = cam.centerY + projY * cam.radius * persp;
+    return [w * 0.5 + ox, h * 0.5 - oy];
+  }
+
+  function updateDelayOverlay(cam, dtSec) {
+    if (!delaySvg || !delayLine || !delayGcGroup || !delaySolGroup || !cam) return;
+    if (delaySvg.getAttribute('viewBox') !== `0 0 ${width} ${height}`) {
+      delaySvg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+    }
+    const [gcX, gcY] = projectGalacticPoint(0, 0, 0, cam, width, height);
+    const [solX, solY] = projectGalacticPoint(solarXY[0], solarXY[1], 0, cam, width, height);
+
+    delayLine.setAttribute('x1', gcX.toFixed(1));
+    delayLine.setAttribute('y1', gcY.toFixed(1));
+    delayLine.setAttribute('x2', solX.toFixed(1));
+    delayLine.setAttribute('y2', solY.toFixed(1));
+
+    delayGcGroup.setAttribute('transform', `translate(${gcX.toFixed(1)}, ${gcY.toFixed(1)})`);
+    delaySolGroup.setAttribute('transform', `translate(${solX.toFixed(1)}, ${solY.toFixed(1)})`);
+
+    if (delayCaption) {
+      const capX = clamp((gcX + solX) * 0.5, 160, Math.max(180, width - 160));
+      const capY = clamp(Math.max(gcY, solY) + 34, 80, height - 88);
+      delayCaption.setAttribute('x', capX.toFixed(1));
+      delayCaption.setAttribute('y', capY.toFixed(1));
+    }
+
+    if (delayPhoton) {
+      if (motion.matches) {
+        delayPhoton.setAttribute('opacity', '0');
+      } else if (delayHovered) {
+        photonPhase = (photonPhase + dtSec * 0.34) % 1;
+        const px = gcX + (solX - gcX) * photonPhase;
+        const py = gcY + (solY - gcY) * photonPhase;
+        delayPhoton.setAttribute('cx', px.toFixed(1));
+        delayPhoton.setAttribute('cy', py.toFixed(1));
+        delayPhoton.setAttribute('opacity', '0.95');
+      } else {
+        // Periodic automatic linear photon transit from Galactic Center -> Sol every ~20 s
+        if (autoPhotonActive) {
+          photonPhase += dtSec * 0.32;
+          if (photonPhase >= 1) {
+            autoPhotonActive = false;
+            autoPhotonTimer = 0;
+            photonPhase = 0;
+            delayPhoton.setAttribute('opacity', '0');
+          } else {
+            const px = gcX + (solX - gcX) * photonPhase;
+            const py = gcY + (solY - gcY) * photonPhase;
+            const edgeFade = Math.min(1, photonPhase / 0.1) * Math.min(1, (1 - photonPhase) / 0.12);
+            delayPhoton.setAttribute('cx', px.toFixed(1));
+            delayPhoton.setAttribute('cy', py.toFixed(1));
+            delayPhoton.setAttribute('opacity', (0.92 * edgeFade).toFixed(2));
+          }
+        } else {
+          autoPhotonTimer += dtSec;
+          if (autoPhotonTimer >= 20) {
+            autoPhotonActive = true;
+            photonPhase = 0;
+          }
+          delayPhoton.setAttribute('opacity', '0');
+        }
+      }
+    }
+  }
+
   function schedule() {
     if (request || !render || !visible || document.hidden) return;
     request = requestAnimationFrame(frame);
   }
 
   function updateClock() {
-    if (!clock || !visible || document.hidden) return;
-    const time = 'T+ ' + (initialSimYears + simYearsSinceLoad(performance.now())).toFixed(1) + ' YR';
-    if (clock.textContent !== time) clock.textContent = time;
+    if (!visible || document.hidden) return;
+    const passed = simYearsSinceLoad(performance.now());
+    if (clock) {
+      const time = 'T+ ' + (initialSimYears + passed).toFixed(1) + ' YR';
+      if (clock.textContent !== time) clock.textContent = time;
+    }
+    if (elapsedEl) {
+      const formatted = passed.toFixed(2);
+      if (elapsedEl.textContent !== formatted) elapsedEl.textContent = formatted;
+    }
   }
 
   function frame(now) {
     request = 0;
     if (!visible || document.hidden) return;
     if (!lastFrame || motion.matches || now - lastFrame >= profile.frameMs - 2) {
-      if (lastFrame && !motion.matches) {
-        elapsed += Math.min((now - lastFrame) / 1000, 0.08);
-      }
+      const dtSec = lastFrame && !motion.matches ? Math.min((now - lastFrame) / 1000, 0.08) : 0;
+      elapsed += dtSec;
       lastFrame = now;
       if (render && width && height && !gl.isContextLost()) {
         pointer.x = motion.matches ? 0 : pointer.x + (target.x - pointer.x) * 0.060;
         pointer.y = motion.matches ? 0 : pointer.y + (target.y - pointer.y) * 0.060;
         // Positive shader angles turn counterclockwise. Viewed from galactic north, the disc rotates clockwise.
         const galacticRotation = -TAU * (simYearsSinceLoad(now) % solarOrbitSimYears) / solarOrbitSimYears;
-        render(width, height, elapsed, galacticRotation, stage.classList.contains('is-pure-sky'), view, pointer);
+        const cam = render(width, height, elapsed, galacticRotation, stage.classList.contains('is-pure-sky'), view, pointer);
+        updateDelayOverlay(cam, dtSec);
         if (stage.dataset.galaxyState !== 'live') {
           stage.dataset.galaxyState = 'live';
           viewHint.hidden = false;
@@ -958,6 +1083,6 @@
     visible = entries[0].isIntersecting;
     resetFrame();
   }).observe(stage);
-  if (clock) setInterval(updateClock, 700);
+  if (clock || elapsedEl) setInterval(updateClock, 500);
   initialize();
 })();

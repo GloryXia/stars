@@ -1,3 +1,4 @@
+import type { StellarNeighborhood } from './stellar-survey.js';
 import { readSurveyRelease } from './gameplay-config.js';
 import { archivedExtinctionSchema, type SurveyRelease, type ArchivedExtinction, type SeatContext, type SeatViewProjection } from '@stars/contracts';
 import { withLockedSeat, type DatabasePool, type SeatSelection } from '@stars/database';
@@ -8,6 +9,8 @@ export interface SeatTransaction {
   context: SeatContext;
   isCurrent: boolean;
   surveyRelease?(): Promise<SurveyRelease>;
+  stellarNeighborhoods?(center:[number,number,number]):Promise<StellarNeighborhood[]>;
+  stellarSource?(source:SeatContext):Promise<StoredState | undefined>;
   snapshot: unknown;
   receipt(kind:string,id:string): Promise<Receipt | undefined>;
   save(state:StoredState,view:SeatViewProjection): Promise<void>;
@@ -53,6 +56,29 @@ export class PostgresSeatRepository implements SeatRepository {
           const release = await readSurveyRelease(client,this.latestSurvey);
           this.latestSurvey = release;
           return release;
+        },
+        async stellarNeighborhoods(center){
+          const result=await client.query<StellarNeighborhood>(`SELECT epoch_id,seat_id,civ_gen,
+            state_snapshot #>> '{simulation,evolution,growth,seed}' AS seed,
+            state_snapshot #> '{simulation,sector_env}' AS environment,
+            state_snapshot #> '{simulation,custom_catalog}' AS catalog
+            FROM civilization_generations WHERE epoch_id=$1 AND seat_id<>$2
+            AND state_snapshot #> '{simulation,sector_env}' IS NOT NULL
+            ORDER BY
+              power((state_snapshot #>> '{simulation,sector_env,r_gal_ly}')::float8 *
+                cos((state_snapshot #>> '{simulation,sector_env,theta_rad}')::float8)-$3,2) +
+              power((state_snapshot #>> '{simulation,sector_env,r_gal_ly}')::float8 *
+                sin((state_snapshot #>> '{simulation,sector_env,theta_rad}')::float8)-$4,2) +
+              power((state_snapshot #>> '{simulation,sector_env,z_ly}')::float8-$5,2),
+              seat_id,civ_gen DESC LIMIT 12`,[epoch_id,seat_id,...center]);
+          return result.rows;
+        },
+        async stellarSource(source){
+          if (source.epoch_id!==epoch_id || source.seat_id===seat_id) return;
+          const r=await client.query<{state_snapshot:StoredState}>(
+            'SELECT state_snapshot FROM civilization_generations WHERE epoch_id=$1 AND seat_id=$2 AND civ_gen=$3',
+            [epoch_id,source.seat_id,source.civ_gen]);
+          return r.rows[0]?.state_snapshot;
         },
         snapshot:generation.state_snapshot,
         async receipt(kind,id){const r=await client.query<Receipt>('SELECT payload_hash,http_status,result FROM command_receipts WHERE epoch_id=$1 AND seat_id=$2 AND civ_gen=$3 AND principal_kind=$4 AND command_id=$5',[...scope,kind,id]);return r.rows[0];},

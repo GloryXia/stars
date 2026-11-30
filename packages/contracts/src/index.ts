@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { dysonOrderSchema, dysonPlanSchema, dysonViewSchema, campaignPlanSchema } from './dyson.js';
+export * from './dyson.js';
 import { capabilityMultiplier, capabilityNameSchema, capabilityPointsSchema } from './civilization.js';
 export * from './civilization.js';
 import { surveyIdSchema, surveyFindingSchema, surveySiteInfoSchema, surveyRevisionSchema, surveyCatalogSchema, type SurveyRelease } from './survey.js';
@@ -27,7 +29,7 @@ export const capabilityScopeSchema = z.enum(['READ_SEAT_VIEW','CONTROL_SPHERE_ST
 export const HUMAN_SCOPES = capabilityScopeSchema.options;
 export const actorPrincipalSchema = z.object({kind:z.enum(['human','l1_reflex','internal_ai','external_agent']),subject_id:z.string().min(1).max(200),granted_scopes:z.array(capabilityScopeSchema).max(5)}).strict();
 export type ActorPrincipal = z.infer<typeof actorPrincipalSchema>;
-export const evolutionDimensionSchema = z.enum(['obs','beacon','stealth','strike','persist','world_up','k_tier_up','power_plant','workshop','island_power','energy_storage','extractor']);
+export const evolutionDimensionSchema = z.enum(['obs','beacon','stealth','strike','persist','world_up','k_tier_up','power_plant','workshop','island_power','energy_storage','extractor','dyson_array']);
 export type EvolutionDimension = z.infer<typeof evolutionDimensionSchema>;
 export function isHomeFacility(dimension:EvolutionDimension):dimension is keyof z.infer<typeof homeFacilitiesSchema> {
   return Object.hasOwn(homeFacilitiesSchema.shape,dimension);
@@ -50,13 +52,14 @@ export const homeFacilitiesSchema=z.object({
   island_power:facilityInventorySchema.optional(),
   energy_storage:facilityInventorySchema.optional(),
   extractor:facilityInventorySchema.optional(),
+  dyson_array:facilityInventorySchema.optional(),
 }).strict();
 export function constructionDimensions(localEngineering:boolean,homeFacilities:boolean|z.infer<typeof homeFacilitiesSchema>|undefined,islandPower=false,storage=false) {
   const facilities=typeof homeFacilities==='boolean'
-    ? {power_plant:homeFacilities,workshop:homeFacilities,island_power:islandPower,energy_storage:storage,extractor:false}
+    ? {power_plant:homeFacilities,workshop:homeFacilities,island_power:islandPower,energy_storage:storage,extractor:false,dyson_array:false}
     : homeFacilities;
   return evolutionDimensionSchema.options.filter(dimension=>isHomeFacility(dimension)
-    ? !!facilities?.[dimension] : dimension!=='k_tier_up' || !localEngineering);
+    ? dimension!=='dyson_array' && !!facilities?.[dimension] : dimension!=='k_tier_up' || !localEngineering);
 }
 export const engineeringDimensions=constructionDimensions(true,false);
 /** A tonne of installed plant or workshop takes one standard year of local labour. */
@@ -76,14 +79,15 @@ const techLevel = version.max(4);
 export const techLevelsSchema = z.object({obs:techLevel,beacon:techLevel,stealth:techLevel,strike:techLevel,persist:techLevel}).strict();
 const fraction = nonnegative.max(1);
 export const constructionSupplySchema = z.object({power:fraction,industry:fraction}).strict();
-export const buildQueueItemSchema = z.object({dimension:evolutionDimensionSchema,unit_mass_t:finite.positive().optional(),queued_at_sim_s:nonnegative,
+export const buildQueueItemSchema = z.object({dimension:evolutionDimensionSchema,unit_mass_t:finite.positive().optional(),dyson:dysonOrderSchema.optional(),queued_at_sim_s:nonnegative,
   status:z.enum(['queued','waiting_points','waiting_prerequisite','waiting_supply','waiting_materials']),material_shortage_t:nonnegative.optional()}).strict();
 function validProjectSpecification(item:{dimension:EvolutionDimension;target_level?:number;unit_mass_t?:number}) {
   return isHomeFacility(item.dimension) || (item.unit_mass_t===undefined && (item.target_level??0)<=4);
 }
 export const activeConstructionSchema = z.object({dimension:evolutionDimensionSchema,target_level:version.positive(),unit_mass_t:finite.positive().optional(),
-  rem_sim_s:nonnegative.nullable(),rem_real_s:nonnegative.nullable(),progress:fraction.optional()}).strict().refine(validProjectSpecification);
+  dyson:dysonOrderSchema.optional(),rem_sim_s:nonnegative.nullable(),rem_real_s:nonnegative.nullable(),progress:fraction.optional()}).strict().refine(validProjectSpecification);
 export const allocationPlanItemSchema = z.object({dimension:evolutionDimensionSchema,target_level:version.positive().optional(),unit_mass_t:finite.positive().optional(),min_k:finite.min(MIN_START_K).max(2).optional()}).strict().superRefine((item,ctx)=>{
+  if (item.dimension==='dyson_array') ctx.addIssue({code:'custom',message:'An orbital layout is required'});
   if (!validProjectSpecification(item) || (isHomeFacility(item.dimension) && item.target_level!==undefined)) ctx.addIssue({code:'custom',message:'Facilities take a construction mass and equipment takes a target level'});
   if(item.target_level!==undefined && ((item.dimension==='world_up' && item.target_level<2) || (item.dimension==='k_tier_up' && (item.target_level<2 || item.target_level>3))))ctx.addIssue({code:'custom',message:'Invalid construction target level'});
 });
@@ -211,6 +215,10 @@ export const evolutionTelemetryShape = {
 export const expeditionCargoSchema = z.enum(['station', 'redundant', 'repair']);
 // Legacy cargo is accepted for replay and idempotent command retries.
 export const seatActionSchema = z.discriminatedUnion('type',[
+  z.object({type:z.literal('build_dyson_batch'),plan:dysonPlanSchema,replace_index:version.optional()}).strict(),
+  z.object({type:z.literal('decommission_dyson_batch'),batch_index:version}).strict(),
+  campaignPlanSchema.extend({type:z.literal('observe_star')}),
+  z.object({type:z.literal('stop_photometry')}).strict(),
   constructionSupplySchema.extend({type:z.literal('set_construction_supply')}),
   z.object({type:z.literal('set_storage_charge'),fraction}).strict(),
   z.object({type:z.literal('set_extraction_power'),fraction}).strict(),
@@ -234,6 +242,7 @@ export const seatActionSchema = z.discriminatedUnion('type',[
   allocationPlanConfigSchema.extend({type:z.literal('configure_allocation_plan')})
 ]);
 export const seatCommandSchema = seatContextSchema.extend({command_id:z.string().uuid().refine(v=>v[14]==='7','UUIDv7 required'),base_view_version:version,principal:actorPrincipalSchema,action:seatActionSchema}).strict().superRefine(({action},ctx)=>{
+  if(action.type==='allocate_evolution_point' && action.dimension==='dyson_array' && action.queue_op!=='remove_at')ctx.addIssue({code:'custom',message:'Use build_dyson_batch with an orbital layout'});
   if(action.type==='allocate_evolution_point' && ((action.queue_op==='remove_at') !== (action.queue_index!==undefined)))ctx.addIssue({code:'custom',path:['action','queue_index'],message:'queue_index is required only for remove_at'});
   if(action.type==='allocate_evolution_point' && action.unit_mass_t!==undefined && (!isHomeFacility(action.dimension) || action.queue_op==='remove_at'))ctx.addIssue({code:'custom',path:['action','unit_mass_t'],message:'Only new facility projects take a construction mass'});
   if(action.type==='allocate_evolution_point' && action.node_id!==undefined && (!isHomeFacility(action.dimension) || action.queue_op==='remove_at'))ctx.addIssue({code:'custom',path:['action','node_id'],message:'Remote construction targets facility projects only'});
@@ -293,6 +302,7 @@ export const seatViewSchema = seatContextSchema.extend({
     station_access:z.record(stationAccessSchema).optional(),freight_remainders:z.record(nonnegative).optional(),home_freight:z.object({stock:nonnegative,capacity_t:nonnegative.optional(),construction_rate:nonnegative,packing_rate:nonnegative,
       feedstock:z.object({stock_t:nonnegative,capacity_t:nonnegative,extraction_power_fraction:fraction,mining_t_per_year:nonnegative,components_t_per_year:nonnegative}).strict().optional()}).strict().optional()}).strict(),
   'self.exploration':z.object({systems:z.array(z.string()),journal:z.array(surveyFindingSchema),sites:z.array(surveySiteInfoSchema).optional(),revision:surveyRevisionSchema.optional()}).strict().optional(),
+  'self.dyson':dysonViewSchema.optional(),
   'lightcone.wavefronts':z.array(observationSchema),
   'hazards.b1':b1HazardSchema,
   'sentinel.reflex_rules':z.object({max_slots:z.literal(3),trigger_mode:z.enum(['offline_only','always_armed']),grace_period_real_s:nonnegative,armed_now:z.boolean(),active_rules:z.array(reflexRuleSchema).max(3)}).strict(),

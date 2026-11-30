@@ -51,26 +51,63 @@
     }
   }
 
+  function initScrollHeader() {
+    const header = document.querySelector('.site-header.is-hero-header');
+    if (!header) return;
+    const sync = () => {
+      header.classList.toggle('is-scrolled', window.scrollY > 80);
+    };
+    window.addEventListener('scroll', sync, { passive: true });
+    sync();
+  }
+
   function initPureSkyToggle() {
     const btn = document.getElementById('pure-sky-btn');
+    const exitBtn = document.getElementById('pure-sky-exit');
+    const escToast = document.getElementById('pure-sky-toast');
     const hero = document.getElementById('hero-stage');
     if (!btn || !hero || !window.StarsI18n) return;
-    const panels = hero.querySelectorAll('.hero-content, .hero-telemetry-bottom');
+    const panels = hero.querySelectorAll('.hero-content, .hero-foot, .galaxy-delay-svg');
+    let toastTimer = null;
 
-    const updateBtn = () => {
+    const syncUi = () => {
       const active = hero.classList.contains('is-pure-sky');
+      document.body.classList.toggle('is-pure-sky', active);
       btn.setAttribute('aria-pressed', String(active));
-      btn.textContent = window.StarsI18n.t(active ? 'hero.puresky.exit' : 'hero.puresky');
+      const label = window.StarsI18n.t(active ? 'hero.puresky.exit' : 'hero.puresky');
+      btn.setAttribute('aria-label', label);
+      btn.setAttribute('title', label);
+      if (exitBtn) {
+        const exitLabel = window.StarsI18n.t('hero.puresky.exit');
+        exitBtn.hidden = !active;
+        exitBtn.setAttribute('aria-label', exitLabel);
+        exitBtn.setAttribute('title', exitLabel);
+      }
       panels.forEach(panel => { panel.inert = active; });
     };
 
-    btn.addEventListener('click', () => {
-      hero.classList.toggle('is-pure-sky');
-      updateBtn();
+    const setPureSky = (active) => {
+      hero.classList.toggle('is-pure-sky', active);
+      syncUi();
+      clearTimeout(toastTimer);
+      if (escToast) {
+        escToast.hidden = !active;
+        if (active) {
+          toastTimer = setTimeout(() => { escToast.hidden = true; }, 2200);
+        }
+      }
       document.dispatchEvent(new Event('stars:skychange'));
+    };
+
+    btn.addEventListener('click', () => setPureSky(!hero.classList.contains('is-pure-sky')));
+    if (exitBtn) exitBtn.addEventListener('click', () => setPureSky(false));
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && hero.classList.contains('is-pure-sky')) {
+        setPureSky(false);
+      }
     });
-    document.addEventListener('stars:localechange', updateBtn);
-    updateBtn();
+    document.addEventListener('stars:localechange', syncUi);
+    syncUi();
   }
 
   function initGrammarExplorer() {
@@ -491,11 +528,45 @@
     }
   }
 
+  function initScrollReveal() {
+    const items = Array.from(document.querySelectorAll('.reveal'));
+    if (!items.length) return;
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduced || !('IntersectionObserver' in window)) {
+      items.forEach((el) => el.classList.add('is-visible'));
+      return;
+    }
+    const revealVisible = () => {
+      const vh = window.innerHeight;
+      for (const el of items) {
+        if (el.classList.contains('is-visible')) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.top < vh * 0.96) {
+          el.classList.add('is-visible');
+        }
+      }
+    };
+    const observer = new IntersectionObserver((entries) => {
+      entries.forEach((entry) => {
+        if (entry.isIntersecting) {
+          entry.target.classList.add('is-visible');
+          observer.unobserve(entry.target);
+        }
+      });
+    }, { threshold: 0.02, rootMargin: '0px 0px -16px 0px' });
+
+    items.forEach((el) => observer.observe(el));
+    window.addEventListener('scroll', revealVisible, { passive: true });
+    revealVisible();
+  }
+
   document.addEventListener('DOMContentLoaded', () => {
     initCleanRoutes();
     initHeaderAndLang();
+    initScrollHeader();
     initSectionNavSync();
     initPureSkyToggle();
+    initScrollReveal();
     initGrammarExplorer();
     initRelayToggles();
     initAuthPages();

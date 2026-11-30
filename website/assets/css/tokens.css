@@ -1,0 +1,57 @@
+/* Shared Design Tokens — Beyond the Light Cone (Art Direction v0.4)
+ * Synchronized with packages/ui-tokens/src/index.ts for zero-build website/ usage. */
+:root {
+  --void0: #05070B;
+  --void1: #0A0F17;
+  --void2: #121A26;
+  --surface: rgba(10, 15, 23, 0.86);
+  --surface-strong: rgba(10, 15, 23, 0.94);
+  --void1-surface: var(--surface);
+  --rule: #24344A;
+  --hairline: rgba(36, 52, 74, 0.55);
+  --ink3: #5C6B7D;
+  --ink2: #9AA9BA;
+  --ink1: #E6EEF7;
+
+  --self: #6FE3FF;
+  --selfDim: #2C7F99;
+  --front: #EAF2FF;
+  --thermal: #FF8A3D;
+  --radio: #4CF2A0;
+  --laser: #FF4FA3;
+  --neutrino: #78C2FF;
+  --gw: #A98BFF;
+  --alert: #D96B43;
+  --dead: #7E8A66;
+
+  --star-o: #9DB4FF;
+  --star-b: #AABFFF;
+  --star-a: #CAD8FF;
+  --star-f: #FBF8FF;
+  --star-g: #FFF4E8;
+  --star-k: #FFDDB4;
+  --star-m: #FFBD6F;
+
+  --radius-panel: 4px;
+  --radius-chip: 2px;
+
+  --motion-press: 80ms;
+  --motion-quick: 160ms;
+  --motion-panel: 280ms;
+  --motion-arrival: 600ms;
+  --motion-trace: 300ms;
+  --motion-camera: 900ms;
+  --motion-breath: 4000ms;
+
+  --font-serif: "Source Han Serif SC", "Noto Serif SC", "Songti SC", "STSong", "Source Serif 4", Georgia, serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, "Noto Sans SC", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --fs-display: clamp(48px, 6vw, 88px);
+  --fs-title: 20px;
+  --fs-body: 14px;
+  --fs-data: 16px;
+  --fs-caption: 12px;
+  --fs-micro: 11px;
+  --space-section: clamp(120px, 16vh, 200px);
+}

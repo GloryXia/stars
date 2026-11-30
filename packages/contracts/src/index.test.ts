@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { observationSchema, seatCommandSchema, DEV_CONTEXT, HUMAN_SCOPES } from './index.js';
+import { observationSchema, seatCommandSchema, galacticSurveySchema, DEV_CONTEXT, HUMAN_SCOPES } from './index.js';
 describe('public contract boundary', () => {
   it('rejects hidden coordinates and target identifiers on 2D signals', () => {
     const bearing = {kind:'bearing',event_id:'signal',t_arrive_sim_s:0,band:'radio',messenger_class:'em',dissipation_margin_ratio:2,snr_current:5,coarse_dir_vec3:[1,0,0],dir_sigma_rad:0.1,local_dir_vec3:[1,0,0]};
@@ -34,5 +34,38 @@ describe('public contract boundary', () => {
       {...action,queue_op:'remove_at',queue_index:5}, {...action,queue_op:'remove_at',queue_index:0.5},
       {...action,dimension:'unknown'}, {...action,price:0}, {...action,target_level:4}, {...action,finishes_sim_ms:0},
     ]) expect(seatCommandSchema.safeParse({...command,action:invalid}).success).toBe(false);
+  });
+  it('enforces public-only fields on galactic background screening candidates', () => {
+    const valid = {
+      obs_level: 3,
+      survey_radius_ly: 2400,
+      sectors_in_range: 23,
+      screened_stars_est: 59_600_000,
+      narrow_fov_min_deg2: 0.4125,
+      candidates: [
+        {
+          catalog_id: 'GS-L-121_519_1-0',
+          label: 'GS-L-121_519_1-0 · K',
+          spectral_type: 'K',
+          distance_ly: 18.4,
+          sector_id: 'SEC-R26-A020-ZM',
+          tier: 'local',
+          clue: 'transit_candidate',
+        },
+      ],
+    };
+    expect(galacticSurveySchema.safeParse(valid).success).toBe(true);
+    expect(
+      galacticSurveySchema.safeParse({
+        ...valid,
+        candidates: [{ ...valid.candidates[0]!, nature: 'biosphere_candidate' }],
+      }).success,
+    ).toBe(false);
+    expect(
+      galacticSurveySchema.safeParse({
+        ...valid,
+        candidates: [{ ...valid.candidates[0]!, oxygen_height_km: 30 }],
+      }).success,
+    ).toBe(false);
   });
 });

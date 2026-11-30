@@ -1,0 +1,262 @@
+import { z } from 'zod';
+
+const positive = z.number().finite().positive();
+const angle = z.number().finite().min(0).max(360);
+const latitude = z.number().finite().min(-90).max(90);
+const epoch = z.number().finite().nonnegative();
+export const dysonPlanSchema = z
+  .object({
+    mass_t: positive.min(0.1).max(1000),
+    radius_au: positive.min(0.25).max(8),
+    pole_lon: angle,
+    pole_lat: latitude,
+    phase_deg: angle,
+    layout: z.enum(['ring', 'clump', 'pair']),
+    radiator_share: positive.min(0.01).max(0.99),
+    temperature_k: positive.min(40).max(600),
+    vent_lon: angle,
+    vent_lat: latitude,
+  })
+  .strict();
+export type DysonPlan = z.infer<typeof dysonPlanSchema>;
+const spectral = z.enum(['O', 'B', 'A', 'F', 'G', 'K', 'M']);
+export const dysonOrderSchema = z
+  .object({
+    plan: dysonPlanSchema,
+    host: z.string(),
+    spectral_type: spectral,
+    replace_index: z.number().int().nonnegative().optional(),
+  })
+  .strict();
+export const dysonBatchSchema = dysonOrderSchema.extend({ online_year: epoch, end_year: epoch.optional() });
+export type DysonBatch = z.infer<typeof dysonBatchSchema>;
+export const HOURS_PER_SIM_YEAR = 365.25 * 24;
+export const exposureSchema = z
+  .object({
+    target: z.string(),
+    station: z.string(),
+    sample_year: epoch,
+    source_year: z.number().finite(),
+    received_year: epoch,
+    optical: z.number().finite(),
+    sigma: positive,
+    infrared: z.number().finite().optional(),
+    ir_sigma: positive.optional(),
+    ir_band: z.enum(['mid', 'far']).optional(),
+    spectrum: z
+      .object({ oxygen_ppm: z.number().finite(), water_ppm: z.number().finite(), sigma_ppm: positive })
+      .strict()
+      .nullable()
+      .optional(),
+  })
+  .strict();
+export type Exposure = z.infer<typeof exposureSchema>;
+export const campaignPlanSchema = z
+  .object({
+    station: z.string().min(1).max(128),
+    target: z.string().min(1).max(128),
+    interval_years: positive.min(1 / HOURS_PER_SIM_YEAR).max(100),
+    first_sample_years: positive
+      .min(1 / HOURS_PER_SIM_YEAR)
+      .max(100)
+      .optional(),
+    count: z.number().int().min(1).max(96),
+    band: z.enum(['optical', 'mid', 'far', 'spectrum']),
+  })
+  .strict();
+export const galacticStarTierSchema = z.enum(['local', 'mid', 'galactic']);
+export type GalacticStarTier = z.infer<typeof galacticStarTierSchema>;
+export const galacticAnomalyClueSchema = z.enum([
+  'optical_dip',
+  'ir_excess',
+  'transit_candidate',
+  'luminous_variable',
+]);
+export type GalacticAnomalyClue = z.infer<typeof galacticAnomalyClueSchema>;
+export const galacticStarCandidateSchema = z
+  .object({
+    catalog_id: z.string().min(1).max(64),
+    label: z.string().min(1).max(96),
+    spectral_type: spectral,
+    distance_ly: positive,
+    sector_id: z.string().min(1).max(32),
+    tier: galacticStarTierSchema,
+    clue: galacticAnomalyClueSchema,
+  })
+  .strict();
+export type GalacticStarCandidate = z.infer<typeof galacticStarCandidateSchema>;
+export const galacticSurveySchema = z
+  .object({
+    obs_level: z.number().int().min(1).max(4),
+    survey_radius_ly: positive,
+    sectors_in_range: z.number().int().positive(),
+    screened_stars_est: z.number().int().nonnegative(),
+    narrow_fov_min_deg2: positive,
+    candidates: z.array(galacticStarCandidateSchema).max(24),
+  })
+  .strict();
+export type GalacticSurvey = z.infer<typeof galacticSurveySchema>;
+export const dysonViewSchema = z
+  .object({
+    fields: z.array(z.object({ catalog_id: z.string(), label: z.string() }).strict()).optional(),
+    galactic_survey: galacticSurveySchema.optional(),
+    batches: z.array(dysonBatchSchema),
+    power: epoch,
+    stations: z.array(z.string()),
+    samples: z.array(exposureSchema),
+    campaign: campaignPlanSchema.extend({ remaining: z.number().int(), finishes_year: epoch }).nullable(),
+  })
+  .strict();
+
+type Vec = readonly [number, number, number];
+const rad = Math.PI / 180;
+function axis(lon: number, lat: number): Vec {
+  return [Math.cos(lat * rad) * Math.cos(lon * rad), Math.cos(lat * rad) * Math.sin(lon * rad), Math.sin(lat * rad)];
+}
+const dot = (a: Vec, b: Vec) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+// Representative main-sequence mass and luminosity, in solar units.
+const stars = {
+  O: [25, 80000],
+  B: [5, 600],
+  A: [2, 16],
+  F: [1.3, 3],
+  G: [1, 1],
+  K: [0.8, 0.4],
+  M: [0.4, 0.04],
+} as const;
+export const SOLAR_LUMINOSITY_W = 3.828e26;
+export const AU_M = 149_597_870_700;
+export const STEFAN_BOLTZMANN = 5.670374419e-8;
+export const stellarMass = (type: DysonBatch['spectral_type']) => stars[type][0];
+export const stellarLuminosity = (type: DysonBatch['spectral_type']) => stars[type][1];
+export const orbitalPeriod = (plan: DysonPlan, type: DysonBatch['spectral_type']) =>
+  Math.sqrt(plan.radius_au ** 3 / stellarMass(type));
+
+/** Passive radiative equilibrium and radiator floor at circular orbit (radiusAu, spectralType). */
+export function orbitalThermalBounds(radiusAu: number, type: DysonBatch['spectral_type']) {
+  const lum = stellarLuminosity(type);
+  const rM = radiusAu * AU_M;
+  const irradiance_w_m2 = (lum * SOLAR_LUMINOSITY_W) / (4 * Math.PI * rM * rM);
+  const t_bb_k = (irradiance_w_m2 / (4 * STEFAN_BOLTZMANN)) ** 0.25;
+  const t_flat_1side_k = (irradiance_w_m2 / STEFAN_BOLTZMANN) ** 0.25;
+  // Minimum orbit keeping spherical blackbody below ~1,200 K structural limit, clamped to UI floor 0.25 AU.
+  const min_orbit_au = Math.max(0.25, Number((Math.sqrt(lum) * (278.3 / 1200) ** 2).toFixed(3)));
+  // Multi-layer sunshield passive radiator floor: ~45% of local spherical blackbody equilibrium, floor 40 K.
+  const min_radiator_k = Math.max(40, Math.round(0.45 * t_bb_k));
+  return { irradiance_w_m2, t_bb_k, t_flat_1side_k, min_orbit_au, min_radiator_k };
+}
+
+export function radiatorAreaRatio(irradianceWPerM2: number, temperatureK: number) {
+  return irradianceWPerM2 / (STEFAN_BOLTZMANN * temperatureK ** 4);
+}
+
+// Each tonne represents an orbital fabrication/receiver kit. Collection can be
+// limited by either panel area or radiator area (Stefan–Boltzmann scaling).
+function batchArea({ plan: p, spectral_type }: DysonBatch) {
+  const panels = (p.mass_t * (1 - p.radiator_share)) / (20 * p.radius_au ** 2);
+  const cooling =
+    (((p.mass_t * p.radiator_share) / 5) * (p.temperature_k / 300) ** 4) / stellarLuminosity(spectral_type);
+  return Math.min(panels, cooling);
+}
+const beltHeight = 0.2;
+const arcWidth = 0.12; // Half width in turns of a triangular clump.
+const azimuthMean = (p: DysonPlan) => (p.layout === 'ring' ? 1 : p.layout === 'pair' ? 2 * arcWidth : arcWidth);
+function strength(b: DysonBatch) {
+  // Normalize the angular shape so relocating the same panels within a belt
+  // conserves captured power in the dilute limit.
+  return (batchArea(b) * 0.015) / ((beltHeight / 2) * azimuthMean(b.plan));
+}
+// Equal-solid-angle quadrature. The power grid takes orbital mean output, while
+// the telescope samples instantaneous transits. Inner orbits intercept light first.
+const skyDirections: Vec[] = Array.from({ length: 256 }, (_, i) => {
+  const z = 1 - (2 * (i + 0.5)) / 256,
+    az = i * Math.PI * (3 - Math.sqrt(5)),
+    r = Math.sqrt(1 - z * z);
+  return [r * Math.cos(az), r * Math.sin(az), z];
+});
+function harvest(batches: readonly DysonBatch[]) {
+  const shares = new Map<DysonBatch, number>();
+  const transmission = new Float64Array(skyDirections.length).fill(1);
+  for (const b of [...batches].sort((a, b) => a.plan.radius_au - b.plan.radius_au)) {
+    const p = b.plan,
+      normal = axis(p.pole_lon, p.pole_lat),
+      depth = strength(b);
+    let absorbed = 0;
+    for (const [i, sight] of skyDirections.entries()) {
+      const tau = depth * Math.max(0, 1 - Math.abs(dot(normal, sight)) / beltHeight);
+      if (tau === 0) continue;
+      // Average 1-exp(-tau*shape) over a triangular arc, including empty phase.
+      const arcMean = tau < 1e-5 ? tau / 2 - (tau * tau) / 6 : 1 + Math.expm1(-tau) / tau;
+      const fraction = p.layout === 'ring' ? -Math.expm1(-tau) : 2 * azimuthMean(p) * arcMean;
+      const intercepted = transmission[i]! * fraction;
+      transmission[i] = transmission[i]! - intercepted;
+      absorbed += intercepted;
+    }
+    shares.set(b, absorbed / transmission.length);
+  }
+  return shares;
+}
+export function swarmOutput(batches: readonly DysonBatch[]) {
+  const capture = [...harvest(batches).values()].reduce((sum, v) => sum + v, 0);
+  return { capture, power: capture * 100 * (batches[0] ? stellarLuminosity(batches[0].spectral_type) : 0) };
+}
+function triangularArc(turns: number) {
+  return Math.max(0, 1 - Math.abs(turns - Math.round(turns)) / arcWidth);
+}
+export function directionalSignature(active: readonly DysonBatch[], direction: Vec) {
+  const captured = harvest(active);
+  return (year: number) => {
+    let optical = 1,
+      mid = 0,
+      far = 0;
+    for (const b of active) {
+      const p = b.plan;
+      const pole = axis(p.pole_lon, p.pole_lat);
+      const belt = Math.max(0, 1 - Math.abs(dot(pole, direction)) / beltHeight);
+      const along = axis(p.pole_lon + 90, 0);
+      const across = axis(p.pole_lon + 180, 90 - p.pole_lat);
+      const az = Math.atan2(dot(direction, across), dot(direction, along)) / (2 * Math.PI);
+      const turn = az - p.phase_deg / 360 - (year - b.online_year) / orbitalPeriod(p, b.spectral_type);
+      const arcs =
+        p.layout === 'ring' ? 1 : triangularArc(turn) + (p.layout === 'pair' ? triangularArc(turn - 0.5) : 0);
+      optical *= Math.exp(-strength(b) * belt * arcs);
+      // A diffuse background plus one Lambertian emitting face; sky average is one.
+      const heat = captured.get(b)! * (0.2 + 3.2 * Math.max(0, dot(direction, axis(p.vent_lon, p.vent_lat))));
+      const peak = 2898 / p.temperature_k;
+      const response = (microns: number) => Math.exp(-0.5 * (Math.log(peak / microns) / 0.65) ** 2);
+      mid += heat * response(12);
+      far += heat * response(70);
+    }
+    return { optical, mid, far };
+  };
+}
+export function swarmSignature(batches: readonly DysonBatch[], direction: Vec, year: number) {
+  const active = batches.filter((b) => year >= b.online_year && (b.end_year === undefined || year < b.end_year));
+  return directionalSignature(active, direction)(year);
+}
+
+// Require three resolved, separated troughs and samples of recovery in between.
+// Report a cadence of measured minima; it may be a harmonic of an orbit.
+export function measuredPeriod(samples: readonly Exposure[]) {
+  if (samples.length < 7) return;
+  const sorted = [...samples].sort((a, b) => a.sample_year - b.sample_year);
+  const flux = sorted.map((s) => s.optical).sort((a, b) => a - b);
+  const baseline = flux[Math.floor(flux.length * 0.75)]!;
+  const troughs: Exposure[] = [];
+  let low: Exposure | undefined;
+  let recovered = false;
+  for (const s of sorted) {
+    if (baseline - s.optical > 4 * s.sigma) {
+      if (recovered && (!low || s.optical < low.optical)) low = s;
+    } else {
+      if (low) troughs.push(low);
+      low = undefined;
+      recovered = true;
+    }
+  }
+  if (troughs.length < 3) return;
+  const [a, b, c] = troughs.slice(-3) as [Exposure, Exposure, Exposure];
+  const first = b.sample_year - a.sample_year,
+    second = c.sample_year - b.sample_year;
+  if (first > 0 && Math.abs(first - second) <= 0.15 * Math.min(first, second)) return (first + second) / 2;
+}

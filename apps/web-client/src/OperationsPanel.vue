@@ -1,7 +1,18 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { SIM_SECONDS_PER_YEAR, type PublicCatalog, type RayType, type SeatCommandEnvelope, type SeatViewProjection, type StealthMode } from '@stars/contracts';
+import {
+  SIM_SECONDS_PER_YEAR,
+  SOLAR_LUMINOSITY_W,
+  stellarLuminosity,
+  swarmOutput,
+  type PublicCatalog,
+  type RayType,
+  type SeatCommandEnvelope,
+  type SeatViewProjection,
+  type StealthMode,
+} from '@stars/contracts';
 import type { TranslationKey } from '@stars/i18n';
+import { UiField, UiInput, UiRadioList, UiSelect, type UiRadioOption, type UiSelectOption } from './ui/index.js';
 
 type Action = SeatCommandEnvelope['action'];
 const props = withDefaults(defineProps<{
@@ -32,6 +43,31 @@ const rayChoice = ref<RayType>('ping');
 const targetChoice = ref('');
 const pingMsg = ref('');
 const migrateDest = ref('B');
+
+const stealthRadioOptions = computed<UiRadioOption<StealthMode>[]>(() =>
+  stealthModes.map(m => ({
+    value: m,
+    label: props.t(`stealth_${m}`),
+    active: stealth.value?.mode === m,
+  })),
+);
+const rayTypeOptions = computed<UiSelectOption<RayType>[]>(() =>
+  rayTypes.map(rt => ({ value: rt, label: props.t(`ray_${rt}`) })),
+);
+const targetSelectOptions = computed<UiSelectOption<string>[]>(() =>
+  candidateTargets.value.map(cand => ({ value: cand.id, label: cand.label })),
+);
+const coreDysonBeamBudget = computed(() => {
+  const coreId = telemetry.value?.core_node_id ?? 'A';
+  const star = props.catalog.find(s => s.catalog_id === coreId);
+  const batches = (props.view?.['self.dyson']?.batches ?? []).filter(b => b.host === coreId && b.end_year === undefined);
+  const capture = swarmOutput(batches).capture;
+  const powerW = star ? capture * stellarLuminosity(star.spectral_type) * SOLAR_LUMINOSITY_W : 0;
+  return { capture, powerW };
+});
+const migrationSelectOptions = computed<UiSelectOption<string>[]>(() =>
+  migrationCandidates.value.map(s => ({ value: s.catalog_id, label: s.label, meta: s.spectral_type })),
+);
 
 const candidateTargets = computed(() => {
   const list: Array<{ id: string; label: string; dir: readonly [number, number, number]; ranged: boolean }> = [];
@@ -108,12 +144,13 @@ function launchMigration() {
 
       <form class="subblock stack-form" @submit.prevent="applyStealth">
         <div class="subblock-title">{{ t('stealthMode') }}</div>
-        <label class="field-label">
-          <select v-model="stealthChoice" :disabled="!writable">
-            <option v-for="m in stealthModes" :key="m" :value="m">{{ t(`stealth_${m}`) }}</option>
-          </select>
-        </label>
-        <div class="progress-bar"><span :style="{ width: `${Math.min(100, stealth.heat_sink_pct)}%` }"></span></div>
+        <UiRadioList v-model="stealthChoice" :options="stealthRadioOptions" :aria-label="t('stealthMode')" :disabled="!writable" />
+        <div class="dual-channel-bar is-heat">
+          <div class="bar-track">
+            <span class="bar-fill" :class="{ 'is-warn': stealth.heat_sink_pct >= 75, 'is-alert': stealth.heat_sink_pct >= 92 }"
+              :style="{ width: `${Math.min(100, stealth.heat_sink_pct)}%` }"></span>
+          </div>
+        </div>
         <p class="meta-line">
           {{ t('heatSinkLoad') }} {{ stealth.heat_sink_pct.toFixed(1) }}% · EM ×{{ stealth.em_visibility_mult }}
           <template v-if="stealth.heat_vent_rem_real_s > 0"> · {{ t('heatVentEta') }} {{ (stealth.heat_vent_rem_real_s / 60).toFixed(1) }} {{ t('realMinutes') }}</template>
@@ -129,20 +166,20 @@ function launchMigration() {
           {{ t('strikeCooldown') }} {{ ops.strike_cd_rem_real_s.toFixed(0) }}s ·
           {{ t('activeDecoys') }} {{ ops.decoy_active_count }} / 2
         </p>
-        <label class="field-label">
-          <span>{{ t('rayType') }}</span>
-          <select v-model="rayChoice" :disabled="!writable">
-            <option v-for="rt in rayTypes" :key="rt" :value="rt">{{ t(`ray_${rt}`) }}</option>
-          </select>
-        </label>
-        <label v-if="candidateTargets.length" class="field-label">
-          <span>{{ t('rayTarget') }}</span>
-          <select v-model="targetChoice" :disabled="!writable">
-            <option v-for="cand in candidateTargets" :key="cand.id" :value="cand.id">{{ cand.label }}</option>
-          </select>
-        </label>
-        <input v-if="rayChoice === 'ping'" v-model="pingMsg" maxlength="120" :disabled="!writable" placeholder="PING" />
-        <button type="submit" class="primary" :disabled="!writable">{{ t('fireRay') }}</button>
+        <UiField :label="t('rayType')">
+          <UiSelect v-model="rayChoice" :label="t('rayType')" :options="rayTypeOptions" :disabled="!writable" />
+        </UiField>
+        <UiField v-if="candidateTargets.length" :label="t('rayTarget')">
+          <UiSelect v-model="targetChoice" :label="t('rayTarget')" :options="targetSelectOptions" :disabled="!writable" />
+        </UiField>
+        <UiInput v-if="rayChoice === 'ping'" v-model="pingMsg" maxlength="120" :disabled="!writable" placeholder="PING" />
+        <p v-if="rayChoice === 'dyson_beam'" class="meta-line">
+          <template v-if="coreDysonBeamBudget.capture > 0">
+            {{ t('dysonBeamBudget') }} {{ (100 * coreDysonBeamBudget.capture).toFixed(4) }}% · {{ coreDysonBeamBudget.powerW.toExponential(2) }} W
+          </template>
+          <template v-else>{{ t('dysonBeamRequiresSwarm') }}</template>
+        </p>
+        <button type="submit" class="primary" :disabled="!writable || (rayChoice === 'dyson_beam' && coreDysonBeamBudget.capture <= 0)">{{ t('fireRay') }}</button>
       </form>
     </template>
   </div>
@@ -153,12 +190,9 @@ function launchMigration() {
       {{ t('migrateInFlight') }} {{ telemetry.migration.destination_node_id }} · ETA {{ (telemetry.migration.eta_sim_s / SIM_SECONDS_PER_YEAR).toFixed(1) }} {{ t('simulationYears') }}
     </p>
     <form v-else class="stack-form" @submit.prevent="launchMigration">
-      <label class="field-label">
-        <span>{{ t('migrateTarget') }}</span>
-        <select v-model="migrateDest" :disabled="!writable">
-          <option v-for="s in migrationCandidates" :key="s.catalog_id" :value="s.catalog_id">{{ s.label }} · {{ s.spectral_type }}</option>
-        </select>
-      </label>
+      <UiField :label="t('migrateTarget')">
+        <UiSelect v-model="migrateDest" :label="t('migrateTarget')" :options="migrationSelectOptions" :disabled="!writable" />
+      </UiField>
       <p v-if="(telemetry?.migrate_cd_rem_real_s ?? 0) > 0" class="meta-line">{{ t('migrateCooldown') }} {{ ((telemetry?.migrate_cd_rem_real_s ?? 0) / 60).toFixed(1) }} {{ t('realMinutes') }}</p>
       <button type="submit" class="primary" :disabled="!writable || (telemetry?.migrate_cd_rem_real_s ?? 0) > 0">{{ t('migrateLaunch') }}</button>
     </form>

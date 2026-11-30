@@ -10,6 +10,17 @@ import type { MapMode } from '../presentation.js';
 import { readJson } from '../transport.js';
 import ObservatoryPanel from '../ObservatoryPanel.vue';
 import SeatPanel from '../SeatPanel.vue';
+import {
+  UiField,
+  UiSegmented,
+  UiSelect,
+  UiSlider,
+  UiSwitch,
+  hasOpenUiOverlay,
+  isInteractiveUiTarget,
+  type UiSegmentOption,
+  type UiSelectOption,
+} from '../ui/index.js';
 
 const props = withDefaults(defineProps<{
   standalone?: boolean;
@@ -54,6 +65,29 @@ const drawerTab = ref<'archive' | 'display'>('archive');
 
 const scenario = ref<'success' | 'no-ack' | 'custom'>('success');
 const customName = ref('');
+
+const scenarioOptions = computed<UiSelectOption<'success' | 'no-ack' | 'custom'>[]>(() => [
+  { value: 'success', label: `M1 · ${t('success')}` },
+  { value: 'no-ack', label: `M1 · ${t('noAck')}` },
+  ...(customName.value ? [{ value: 'custom' as const, label: customName.value }] : []),
+]);
+const qualityOptions = computed<UiSelectOption<QualityPreference>[]>(() => [
+  { value: 'auto', label: t('qualityAuto') },
+  ...QUALITY_TIERS.map(tierOpt => ({ value: tierOpt, label: t(qualityLabels[tierOpt]) })),
+]);
+const languageOptions: readonly UiSelectOption<Locale>[] = [
+  { value: 'zh-CN', label: '中文', meta: 'ZH' },
+  { value: 'en', label: 'English', meta: 'EN' },
+];
+const speedOptions: readonly UiSelectOption<number>[] = [
+  { value: 1, label: '1×' },
+  { value: 60, label: '60×' },
+  { value: 240, label: '240×' },
+];
+const viewModeOptions = computed<UiSegmentOption<MapMode>[]>(() => [
+  { value: 'bubble', label: t('bubble'), id: 'bubble' },
+  { value: 'celestial', label: t('celestial'), id: 'celestial' },
+]);
 const replay = shallowRef<{ timeline: SeatTimeline; catalog: PublicCatalog }>();
 const replayStarted = ref(false);
 const playing = ref(false);
@@ -166,10 +200,10 @@ function jumpToSeconds(sec: number) {
   replayStarted.value = sec > 0;
   cursor.value = Math.min(replayEnd.value, Math.max(0, sec));
 }
-function seek(event: Event) {
+function seek(value: number) {
   playing.value = false;
   replayStarted.value = true;
-  cursor.value = (event.target as HTMLInputElement).valueAsNumber;
+  cursor.value = value;
 }
 function tickPlayback() {
   const now = performance.now();
@@ -187,14 +221,15 @@ function selectStar(id: string | undefined) {
 }
 
 function onKey(event: KeyboardEvent) {
+  if (event.defaultPrevented) return;
   if (event.key === 'Escape') {
+    if (hasOpenUiOverlay()) return;
     if (selected.value) { selected.value = undefined; return; }
     if (drawerOpen.value) { drawerOpen.value = false; return; }
     if (stargaze.value) { stargaze.value = false; return; }
     return;
   }
-  const el = event.target;
-  if (el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement || event.metaKey || event.ctrlKey || event.altKey) {
+  if (isInteractiveUiTarget(event.target) || event.metaKey || event.ctrlKey || event.altKey) {
     return;
   }
   if (event.code === 'Space') {
@@ -267,22 +302,11 @@ onUnmounted(() => {
 
       <div class="topbar-controls">
         <div class="map-switches">
-          <button v-if="mapMode === 'bubble'" id="toggle-diss-ring" type="button" role="switch" class="switch-control"
-            :aria-checked="dissRing" @click="dissRing = !dissRing">
-            <span class="switch-label">{{ t('toggleDissRing') }}</span>
-            <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-          </button>
-          <button id="toggle-stargaze" type="button" role="switch" class="switch-control"
-            :aria-checked="stargaze" @click="stargaze = !stargaze">
-            <span class="switch-label">{{ t('stargazeMode') }}</span>
-            <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-          </button>
+          <UiSwitch v-if="mapMode === 'bubble'" id="toggle-diss-ring" v-model="dissRing" :label="t('toggleDissRing')" />
+          <UiSwitch id="toggle-stargaze" v-model="stargaze" :label="t('stargazeMode')" />
         </div>
 
-        <div class="segment" role="group" aria-label="View mode">
-          <button id="bubble" type="button" class="segment-btn" :aria-pressed="mapMode === 'bubble'" @click="mapMode = 'bubble'">{{ t('bubble') }}</button>
-          <button id="celestial" type="button" class="segment-btn" :aria-pressed="mapMode === 'celestial'" @click="mapMode = 'celestial'">{{ t('celestial') }}</button>
-        </div>
+        <UiSegmented v-model="mapMode" :options="viewModeOptions" aria-label="View mode" size="sm" />
       </div>
     </header>
 
@@ -313,14 +337,9 @@ onUnmounted(() => {
         <div v-if="drawerTab === 'archive'" class="drawer-body">
           <div class="hud-section">
             <div class="subblock stack-form">
-              <label class="field-label">
-                <span>{{ t('scenario') }}</span>
-                <select id="scenario" v-model="scenario">
-                  <option value="success">M1 · {{ t('success') }}</option>
-                  <option value="no-ack">M1 · {{ t('noAck') }}</option>
-                  <option v-if="customName" value="custom">{{ customName }}</option>
-                </select>
-              </label>
+              <UiField :label="t('scenario')" for-id="scenario">
+                <UiSelect id="scenario" v-model="scenario" :label="t('scenario')" :options="scenarioOptions" />
+              </UiField>
               <label class="file-upload-btn">
                 <span>{{ t('importTimeline') }}</span>
                 <input type="file" accept=".json,application/json" class="sr-only" @change="onImportFile" />
@@ -360,24 +379,15 @@ onUnmounted(() => {
         <div v-else class="drawer-body">
           <div class="hud-section">
             <div class="subblock stack-form">
-              <label class="field-label">
-                <span>{{ t('quality') }}</span>
-                <select id="quality" v-model="quality">
-                  <option value="auto">{{ t('qualityAuto') }}</option>
-                  <option v-for="tierOpt in QUALITY_TIERS" :key="tierOpt" :value="tierOpt">{{ t(qualityLabels[tierOpt]) }}</option>
-                </select>
-              </label>
-              <p class="meta-line">{{ t(graphicsState.status) }}</p>
+              <UiField :label="t('quality')" for-id="quality" :hint="t(graphicsState.status)">
+                <UiSelect id="quality" v-model="quality" :label="t('quality')" :options="qualityOptions" />
+              </UiField>
             </div>
 
             <div class="subblock stack-form">
-              <label class="field-label">
-                <span>{{ t('language') }}</span>
-                <select id="language" v-model="locale">
-                  <option value="zh-CN">中文</option>
-                  <option value="en">English</option>
-                </select>
-              </label>
+              <UiField :label="t('language')" for-id="language">
+                <UiSelect id="language" v-model="locale" :label="t('language')" :options="languageOptions" />
+              </UiField>
             </div>
           </div>
         </div>
@@ -413,18 +423,13 @@ onUnmounted(() => {
       </button>
 
       <div class="scrubber-wrap">
-        <input id="seek" type="range" min="0" :max="replayEnd" step="1" :value="cursor" :aria-label="t('seek')"
-          :disabled="!replay" @input="seek" />
+        <UiSlider id="seek" :model-value="cursor" :min="0" :max="replayEnd" :step="1"
+          :aria-label="t('seek')" :disabled="!replay" @input="seek" />
         <span id="timeline-end" class="scrubber-meta">{{ (cursor / 60).toFixed(1) }} / {{ (replayEnd / 60).toFixed(0) }} YR</span>
       </div>
 
-      <label class="compact-select" :aria-label="t('speed')">
-        <select id="speed" v-model.number="speed">
-          <option :value="1">1×</option>
-          <option :value="60">60×</option>
-          <option :value="240">240×</option>
-        </select>
-      </label>
+      <UiSelect id="speed" v-model="speed" :options="speedOptions" :aria-label="t('speed')"
+        size="compact" placement="top" :min-menu-width="84" />
     </footer>
   </div>
 </template>

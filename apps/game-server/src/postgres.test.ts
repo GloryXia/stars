@@ -1,9 +1,9 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { afterAll,beforeAll,describe,expect,it } from 'vitest';
 import { createDatabasePool,migrate,seedDevelopment,type DatabasePool } from '@stars/database';
-import { DEV_CONTEXT } from '@stars/contracts';
+import { anglesFromDirection, DEV_CONTEXT, type SeatCommandEnvelope, type SeatContext, type SeatViewProjection } from '@stars/contracts';
 import { GameSession, RequestError, type ClientTransport } from '@stars/client-core';
-import { createCivilization } from '@stars/sim-core';
+import { applyRotation, createCivilization, sampleRotationSO3, SOLAR_ANALOG_ENV, type SharedField } from '@stars/sim-core';
 import { createApp,DEV_PRINCIPAL,canonical } from './app.js';
 import { PostgresSeatRepository } from './repository.js';
 import { PostgresWebAccounts } from './web-accounts.js';
@@ -185,4 +185,64 @@ describe.skipIf(!databaseUrl)('PostgreSQL HTTP command integration',()=>{
       await Promise.all([app.close(),other.close()]);
     }
   });
+  it('observes a second account’s offline construction after its light arrives, without exposing its identity or plans',async()=>{
+    const accounts=new PostgresWebAccounts(pool);
+    const origin='https://photometry.example.test';
+    const createSession=async(subject:string,z:number,anchor:number)=>{
+      const token=randomBytes(32).toString('base64url');
+      const tokenHash=createHash('sha256').update(token).digest('hex');
+      await accounts.signIn({subject,tokenHash,expiresAt:new Date(Date.now()+86400000),initialize:context=>({
+        simulation:createCivilization({context,seed:subject,instability:false,humanReference:true,
+          environment:{...SOLAR_ANALOG_ENV,z_ly:z},evolution:{n_worlds:2,tech_levels_5:{obs:3}}}),
+        anchor_real_ms:anchor,
+      })});
+      return {context:(await accounts.player(tokenHash))!.context, cookie:'__Host-stars_session='+token};
+    };
+    const source=await createSession('swarm-source',4,0);
+    const observer=await createSession('swarm-observer',0,60000);
+    let now=60000;
+    const {app}=createApp({repository:new PostgresSeatRepository(pool),now:()=>now,
+      webAuth:{origin,accounts,google:{
+        async authorizationUrl(){throw new Error('Unused login route');},
+        async verifyCallback(){throw new Error('Unused login route');},
+      }}});
+    const bootstrap=async(cookie:string)=>(await app.inject({url:'/api/session/bootstrap',headers:{cookie}})).json() as {
+      context:SeatContext;principal:SeatCommandEnvelope['principal'];view:SeatViewProjection;
+    };
+    const command=async(cookie:string,action:SeatCommandEnvelope['action'],id:string)=>{
+      const data=await bootstrap(cookie);
+      const response=await app.inject({method:'POST',url:'/api/commands',headers:{cookie,origin},payload:{
+        ...data.context,principal:data.principal,command_id:id,base_view_version:data.view.view_version,action,
+      }});
+      expect(response.statusCode,response.body).toBe(200);
+    };
+    try {
+      const before=(await bootstrap(observer.cookie)).view['self.dyson']!;
+      const savedFields=await pool.query<{fields:SharedField[]}>(`SELECT state_snapshot #> '{simulation,photometry,fields}' AS fields
+        FROM civilization_generations WHERE epoch_id=$1 AND seat_id=$2 AND civ_gen=$3`,
+        [observer.context.epoch_id,observer.context.seat_id,observer.context.civ_gen]);
+      const star=savedFields.rows[0]!.fields.find(f=>f.source.seat_id===source.context.seat_id && f.host==='A')!.star;
+      expect(before.fields).toContainEqual({catalog_id:star.catalog_id,label:star.label});
+      expect(JSON.stringify(before)).not.toContain(source.context.seat_id);
+      const sight=anglesFromDirection(applyRotation(sampleRotationSO3('swarm-source'),[0,0,-1]));
+      await command(source.cookie,{type:'build_dyson_batch',plan:{mass_t:10,layout:'ring',radius_au:1,phase_deg:0,
+        pole_lon:(sight.theta_deg+90)%360,pole_lat:0,radiator_share:0.25,temperature_k:300,
+        vent_lon:sight.theta_deg,vent_lat:sight.phi_deg}},'019a8700-0000-7000-8000-000000000044');
+      await command(observer.cookie,{type:'observe_star',target:star.catalog_id,station:'A',band:'mid',count:20,interval_years:1},
+        '019a8700-0000-7000-8000-000000000045');
+      now=21*60000;
+      const result=(await bootstrap(observer.cookie)).view['self.dyson']!;
+      expect(result.batches).toEqual([]);
+      expect(result.samples).toHaveLength(20);
+      const early=result.samples.filter(s=>s.source_year<10);
+      const late=result.samples.filter(s=>s.source_year>=10);
+      expect(early).toHaveLength(13);
+      expect(early.every(s=>Math.abs(s.infrared!)<5*s.ir_sigma!)).toBe(true);
+      expect(late.every(s=>s.infrared!>5*s.ir_sigma!)).toBe(true);
+      expect(Math.max(...late.map(s=>s.optical))).toBeLessThan(Math.min(...early.map(s=>s.optical)));
+      const saved=await pool.query("SELECT state_snapshot #>> '{simulation,t_real_s}' AS age FROM civilization_generations WHERE seat_id=$1",[source.context.seat_id]);
+      expect(Number(saved.rows[0].age)).toBe(60);
+    } finally {await app.close();}
+  });
+
 });

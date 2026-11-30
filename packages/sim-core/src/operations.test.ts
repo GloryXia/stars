@@ -3,8 +3,9 @@ import { SIM_SECONDS_PER_YEAR, type SeatCommandEnvelope } from '@stars/contracts
 import {
   acceptCommand, advanceToRealSeconds, createCivilization, createSimulation, fixtureCommand,
   nicollDysonDose, projectSeat, restoreSimulation, scheduleCataclysmEvent, scheduleNodeReport, scheduleSectorInteraction,
-  scheduleWaveSource, serializeSimulation, type SimulationState,
+  scheduleWaveSource, serializeSimulation, ND_BEAM_INCOHERENT_APERTURE_M, type SimulationState,
 } from './index.js';
+import { SOLAR_LUMINOSITY_W } from '@stars/contracts';
 
 function command(state: SimulationState, id: number, action: SeatCommandEnvelope['action']): SeatCommandEnvelope {
   return {
@@ -67,11 +68,52 @@ describe('abandon, seed migration, remote build, beacons/strikes, clutter/overla
     expect(fineDose.phi_recv_j_m2).toBeGreaterThan(2.2e18);
     expect(fineDose.kill).toBe(true);
 
+    // Physical beam budget checks (docs/specs/DYSON-THERMODYNAMICS-AND-BEAM.md):
+    // 1) Coherent 0.20 AU array at 3,000 ly with realistic 1 m/s velocity uncertainty cannot kill.
+    const unguidedLead = nicollDysonDose(3_000, 1e6, 1, { vel_sigma_mps: 1.0 });
+    expect(unguidedLead.r_lead_m).toBeGreaterThan(9e10);
+    expect(unguidedLead.i_target_w_m2).toBeLessThan(1_000);
+    expect(unguidedLead.kill).toBe(false);
+    // 2) Incoherent 10 km element mirrors at 3,000 ly fail to kill even with zero velocity error.
+    const incoherentFar = nicollDysonDose(3_000, 1e6, 1, { aperture_m: ND_BEAM_INCOHERENT_APERTURE_M });
+    expect(incoherentFar.kill).toBe(false);
+    // 3) 1% solar Dyson capture + 10 km mirrors is lethal at 4.22 ly but harmless as a weapon at 300 ly.
+    const onePctPower = 0.01 * SOLAR_LUMINOSITY_W;
+    expect(nicollDysonDose(4.22, 1e6, 1, { beam_power_w: onePctPower, aperture_m: ND_BEAM_INCOHERENT_APERTURE_M, vel_sigma_mps: 0.01 }).kill).toBe(true);
+    expect(nicollDysonDose(300, 1e6, 1, { beam_power_w: onePctPower, aperture_m: ND_BEAM_INCOHERENT_APERTURE_M, vel_sigma_mps: 0.01 }).kill).toBe(false);
+
     const state = createCivilization({
       seed: 'rays-and-strikes', humanReference: true, instability: false,
       evolution: { initial_points: 30, inputs: { k_value: 1.5 }, n_worlds: 2, tech_levels_5: { persist: 3, obs: 3, beacon: 4, strike: 4 } },
     });
     expect(projectSeat(state)['self.telemetry'].operations?.monument_active).toBe(true);
+
+    // Firing dyson_beam without an installed Dyson swarm on the core star is rejected.
+    expect(() => acceptCommand(state, command(state, 99, {
+      type: 'emit_directed_ray', ray_type: 'dyson_beam', local_dir_vec3: [1, 0, 0], options: { target_node_id: 'B' },
+    }))).toThrow('DYSON_SWARM_REQUIRED');
+
+    // Building a real Dyson batch on an isolated seat enables dyson_beam with real capture power and aperture.
+    const beamSeat = createCivilization({
+      seed: 'dyson-beam-live', humanReference: true, instability: false,
+      evolution: { inputs: { k_value: 1.5 }, n_worlds: 2, tech_levels_5: { persist: 3, obs: 3, strike: 4 } },
+    });
+    acceptCommand(beamSeat, command(beamSeat, 1, {
+      type: 'build_dyson_batch',
+      plan: {
+        mass_t: 10, radius_au: 1, pole_lon: 0, pole_lat: 90, phase_deg: 0,
+        layout: 'ring', radiator_share: 0.25, temperature_k: 300, vent_lon: 0, vent_lat: 0,
+      },
+    }));
+    advanceToRealSeconds(beamSeat, 12 * 60);
+    acceptCommand(beamSeat, command(beamSeat, 2, {
+      type: 'emit_directed_ray', ray_type: 'dyson_beam', local_dir_vec3: [1, 0, 0], options: { target_node_id: 'B' },
+    }));
+    const fired = beamSeat.operations!.strikes[0]!;
+    expect(fired.beam_power_w).toBeGreaterThan(0);
+    expect(fired.beam_power_w).toBeLessThan(SOLAR_LUMINOSITY_W * 0.05);
+    expect(fired.aperture_m).toBe(ND_BEAM_INCOHERENT_APERTURE_M);
+    expect(restoreSimulation(serializeSimulation(beamSeat))).toEqual(beamSeat);
 
     // Inject a sub-light decoy source at 15 ly and boost Information so SNR * C_info >= 8 -> is_decoy_verified + fog_seeker!
     scheduleWaveSource(state, {

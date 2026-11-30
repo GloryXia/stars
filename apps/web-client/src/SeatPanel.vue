@@ -4,6 +4,7 @@ import { coordinationControls, type expeditionRoute } from '@stars/client-core';
 import { SIM_SECONDS_PER_YEAR, stationFreightStock, type PublicCatalog, type SeatViewProjection, type SurveySite } from '@stars/contracts';
 import type { Locale, TranslationKey } from '@stars/i18n';
 import SurveyPanel from './SurveyPanel.vue';
+import { UiCheckbox } from './ui/index.js';
 
 const props = withDefaults(defineProps<{
   panelMode?: 'expedition' | 'logistics' | 'inspector';
@@ -38,7 +39,8 @@ const emit = defineEmits<{
 }>();
 
 const inspectorTab = ref<'overview' | 'access' | 'survey'>('overview');
-watch(() => props.selected, () => { inspectorTab.value = 'overview'; });
+const sheetExpanded = ref(false);
+watch(() => props.selected, () => { inspectorTab.value = 'overview'; sheetExpanded.value = false; });
 
 const telemetry = computed(() => props.view?.['self.telemetry']);
 const homeFreight = computed(() => props.view?.['self.network'].home_freight);
@@ -64,6 +66,39 @@ const shareSurvey = ref(true);
 const shareObservations = ref(true);
 const allowConstruction = ref(false);
 const coreId = computed(() => telemetry.value?.core_node_id ?? 'A');
+const coreStar = computed(() => props.catalog.find(entry => entry.catalog_id === coreId.value) ?? props.catalog[0]);
+const starDistanceLy = computed(() => {
+  if (!star.value || !coreStar.value) return 0;
+  const a = coreStar.value.local_pos_vec3;
+  const b = star.value.local_pos_vec3;
+  return Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+});
+const reportAgeYr = computed(() => {
+  if (!report.value) return undefined;
+  return Math.max(0, (props.nowSim - report.value.t_source_sim_s) / SIM_SECONDS_PER_YEAR);
+});
+const lightTransitYr = computed(() => {
+  if (report.value) {
+    return Math.max(0, (report.value.t_arrive_sim_s - report.value.t_source_sim_s) / SIM_SECONDS_PER_YEAR);
+  }
+  return starDistanceLy.value;
+});
+const lightLetterQuote = computed(() => {
+  if (!star.value) return '';
+  if (!report.value) return props.t('noLightLetterYet');
+  const ageStr = (reportAgeYr.value ?? 0).toFixed(1);
+  if (props.locale === 'zh-CN') {
+    return `你看到的 ${star.value.label}，是它 ${ageStr} 年前的样子。`;
+  }
+  return `You are seeing ${star.value.label} as it was ${ageStr} yr ago.`;
+});
+const expeditionPrereqLocked = computed(() => {
+  if (!telemetry.value) return false;
+  return telemetry.value.n_worlds < 2 || telemetry.value.tech_levels_5.persist < 1;
+});
+const worldsNow = computed(() => telemetry.value?.n_worlds ?? 1);
+const persistLv = computed(() => telemetry.value?.tech_levels_5.persist ?? 0);
+
 const eligibleStation = computed(() => !!accessBook.value && props.selected !== coreId.value && !!report.value && ['confirmed', 'detached_autonomous'].includes(starStatus.value));
 const canAbandon = computed(() => !!props.selected && props.selected !== coreId.value && !!report.value && ['confirmed', 'detached_autonomous'].includes(starStatus.value));
 const stationStock = computed(() => {
@@ -78,6 +113,11 @@ function nodeStatusFor(id: string): TranslationKey {
   if (rep) return rep.last_confirmed_status;
   const req = props.view?.['self.network'].pending_frontier_requests.filter(r => r.target_node_id === id).at(-1);
   return req?.status ?? 'catalog';
+}
+
+function starDistFor(entry: PublicCatalog[number]): number {
+  const origin = coreStar.value?.local_pos_vec3 ?? [0, 0, 0];
+  return Math.hypot(entry.local_pos_vec3[0] - origin[0], entry.local_pos_vec3[1] - origin[1], entry.local_pos_vec3[2] - origin[2]);
 }
 
 function requestAccess() {
@@ -95,11 +135,11 @@ const hints: Partial<Record<TranslationKey, TranslationKey>> = {
   confirmed: 'confirmedHint', detached_autonomous: 'autonomousHint', lost: 'lostHint', destroyed: 'destroyedHint',
   seceded: 'secededHint', timeout: 'timeoutHint', pending: 'pendingHint',
 };
-const year = (seconds: number) => `${(seconds / SIM_SECONDS_PER_YEAR).toFixed(2)} SIM YR`;
+const yearShort = (seconds: number) => `T+ ${(seconds / SIM_SECONDS_PER_YEAR).toFixed(1)}`;
 </script>
 
 <template>
-  <!-- Mode 1: Star Network & Expedition Dispatch (Left Drawer -> Network -> Stars & Dispatch) -->
+  <!-- Mode 1: Star Network & Expedition Dispatch -->
   <div v-if="panelMode === 'expedition'" class="hud-section">
     <div class="metrics">
       <div><span>{{ t('confirmed') }}</span><strong id="confirmed">{{ telemetry?.controlled_node_count ?? '—' }}</strong></div>
@@ -120,39 +160,66 @@ const year = (seconds: number) => `${(seconds / SIM_SECONDS_PER_YEAR).toFixed(2)
         <button v-for="entry in catalog" :key="entry.catalog_id" type="button" class="star-card"
           :data-star="entry.catalog_id" :data-state="nodeStatusFor(entry.catalog_id)"
           :aria-pressed="entry.catalog_id === selected" @click="emit('select', entry.catalog_id)">
-          <strong>{{ entry.label }} · {{ entry.spectral_type }}</strong>
+          <div class="star-card-head">
+            <strong>{{ entry.label }} · {{ entry.spectral_type }}</strong>
+            <span class="star-card-dist">{{ starDistFor(entry) > 0.01 ? `${starDistFor(entry).toFixed(1)} LY` : '0.0 LY' }}</span>
+          </div>
           <small>{{ t(nodeStatusFor(entry.catalog_id)) }}</small>
         </button>
       </div>
     </div>
 
     <div class="subblock dispatch-box">
-      <p v-if="route" id="route-preview" class="meta-line">
-        {{ t('expeditionOrigin') }} <strong>{{ route.origin.label }}</strong> → <strong>{{ route.target.label }}</strong>
-        · {{ t('expeditionReceiptEstimate') }} {{ route.receiptMinutes.toFixed(1) }} {{ t('realMinutes') }}
-      </p>
-      <p v-if="route && route.progress > 0" class="meta-line">{{ t('knownWork') }} {{ (100 * route.progress).toFixed(1) }}%</p>
-      <template v-if="route?.load">
-        <label class="field-label">
-          <span>{{ t('requestedPayload') }}</span>
-          <input v-model="payloadInput" inputmode="decimal" :disabled="!writable" :aria-invalid="invalidPayload" :placeholder="t('autoPayload')" />
-        </label>
-        <p class="meta-line">{{ t('freightStock') }} {{ tonnes.format(route.load.stock) }} t · {{ t('flightStores') }} {{ tonnes.format(route.load.consumables) }} t</p>
-        <p v-if="!invalidPayload && route.load.shortage > 0" class="warn-line">{{ t('freightShortage') }} {{ tonnes.format(route.load.shortage) }} t</p>
-        <p v-else-if="!invalidPayload && route.load.payload > 0" class="meta-line">{{ t('deliveredLoad') }} {{ tonnes.format(route.load.payload) }} t · {{ t('freightRemaining') }} {{ tonnes.format(route.load.remainder) }} t</p>
+      <template v-if="expeditionPrereqLocked">
+        <div class="prereq-card" role="status">
+          <div class="prereq-head">{{ t('expeditionPrereqHeading') }}</div>
+          <div class="prereq-grid">
+            <div class="prereq-item" :class="{ 'is-met': worldsNow >= 2 }">
+              <div class="prereq-meta">
+                <span>{{ t('prereqWorld') }}</span>
+                <strong>{{ worldsNow }} / 2</strong>
+              </div>
+              <div class="mini-bar"><span :style="{ width: `${Math.min(100, (worldsNow / 2) * 100)}%` }"></span></div>
+            </div>
+            <div class="prereq-item" :class="{ 'is-met': persistLv >= 1 }">
+              <div class="prereq-meta">
+                <span>{{ t('prereqPersist') }}</span>
+                <strong>Lv.{{ persistLv }} / 1</strong>
+              </div>
+              <div class="mini-bar"><span :style="{ width: `${Math.min(100, (persistLv / 1) * 100)}%` }"></span></div>
+            </div>
+          </div>
+          <p class="meta-line">{{ t('expeditionLocked') }}</p>
+        </div>
       </template>
-      <p v-if="route && !invalidPayload && !route.load?.shortage && route.load?.payload !== 0" id="expedition-odds" class="meta-line">
-        {{ t('shipLossRisk') }} {{ (100 * route.risk.shipLoss).toFixed(1) }}% ·
-        {{ t('incomplete') }} {{ (100 * route.risk.stationFailure).toFixed(1) }}% ·
-        {{ t('stationSuccess') }} {{ (100 * route.risk.success).toFixed(1) }}%
-      </p>
-      <p v-if="route?.exceedsSyncRadius" id="route-risk" class="warn-line">{{ t('expeditionSyncRisk') }}</p>
-      <button id="dispatch" type="button" class="primary" :disabled="!canDispatch" @click="emit('dispatch')">{{ dispatchLabel }}</button>
-      <p v-if="status" id="status" class="status-line" role="status">{{ status }}</p>
+      <template v-else>
+        <p v-if="route" id="route-preview" class="meta-line">
+          {{ t('expeditionOrigin') }} <strong>{{ route.origin.label }}</strong> → <strong>{{ route.target.label }}</strong>
+          · {{ t('expeditionReceiptEstimate') }} {{ route.receiptMinutes.toFixed(1) }} {{ t('realMinutes') }}
+        </p>
+        <p v-if="route && route.progress > 0" class="meta-line">{{ t('knownWork') }} {{ (100 * route.progress).toFixed(1) }}%</p>
+        <template v-if="route?.load">
+          <label class="field-label">
+            <span>{{ t('requestedPayload') }}</span>
+            <input v-model="payloadInput" inputmode="decimal" :disabled="!writable" :aria-invalid="invalidPayload" :placeholder="t('autoPayload')" />
+          </label>
+          <p class="meta-line">{{ t('freightStock') }} {{ tonnes.format(route.load.stock) }} t · {{ t('flightStores') }} {{ tonnes.format(route.load.consumables) }} t</p>
+          <p v-if="!invalidPayload && route.load.shortage > 0" class="warn-line">{{ t('freightShortage') }} {{ tonnes.format(route.load.shortage) }} t</p>
+          <p v-else-if="!invalidPayload && route.load.payload > 0" class="meta-line">{{ t('deliveredLoad') }} {{ tonnes.format(route.load.payload) }} t · {{ t('freightRemaining') }} {{ tonnes.format(route.load.remainder) }} t</p>
+        </template>
+        <p v-if="route && !invalidPayload && !route.load?.shortage && route.load?.payload !== 0" id="expedition-odds" class="meta-line">
+          {{ t('shipLossRisk') }} {{ (100 * route.risk.shipLoss).toFixed(1) }}% ·
+          {{ t('incomplete') }} {{ (100 * route.risk.stationFailure).toFixed(1) }}% ·
+          {{ t('stationSuccess') }} {{ (100 * route.risk.success).toFixed(1) }}%
+        </p>
+        <p v-if="route?.exceedsSyncRadius" id="route-risk" class="warn-line">{{ t('expeditionSyncRisk') }}</p>
+        <button id="dispatch" type="button" class="primary" :disabled="!canDispatch" @click="emit('dispatch')">{{ dispatchLabel }}</button>
+        <p v-if="status" id="status" class="status-line" role="status">{{ status }}</p>
+      </template>
     </div>
   </div>
 
-  <!-- Mode 2: Home Logistics & Starting Traits (Left Drawer -> Network -> Home Logistics) -->
+  <!-- Mode 2: Home Logistics & Starting Traits -->
   <div v-else-if="panelMode === 'logistics'" class="hud-section">
     <div v-if="homeFreight" class="subblock">
       <div class="subblock-title">{{ t('homeIndustry') }}</div>
@@ -184,18 +251,24 @@ const year = (seconds: number) => `${(seconds / SIM_SECONDS_PER_YEAR).toFixed(2)
         <template v-if="telemetry?.birth_traits">
           <div><dt>{{ t('birthLabor') }}</dt><dd>{{ (100 * telemetry.birth_traits.p_pop).toFixed(1) }}%</dd></div>
           <div><dt>{{ t('birthResearch') }}</dt><dd>{{ (100 * telemetry.birth_traits.i_sci).toFixed(1) }}%</dd></div>
-          <div><dt>{{ t('birthCoordination') }}</dt><dd>{{ (100 * telemetry.birth_traits.s_org).toFixed(1) }}</dd></div>
+          <div><dt>{{ t('birthCoordination') }}</dt><dd>{{ (100 * telemetry.birth_traits.s_org).toFixed(1) }}%</dd></div>
         </template>
       </dl>
     </div>
   </div>
 
-  <!-- Mode 3: Right Context-Sensitive Star Inspector Card -->
-  <aside v-else-if="star" id="detail" class="star-inspector" aria-labelledby="node-label">
+  <!-- Mode 3: Right Context-Sensitive Star Inspector & Light-Letter Postmark Card -->
+  <aside v-else-if="star" id="detail" class="star-inspector" :class="{ 'is-expanded': sheetExpanded }" aria-labelledby="node-label">
+    <button type="button" class="sheet-handle" :aria-label="t('details')" @click="sheetExpanded = !sheetExpanded">
+      <span></span>
+    </button>
     <div class="inspector-header">
       <div class="inspector-title-group">
-        <span class="eyebrow">{{ t('details') }}</span>
+        <span class="eyebrow">{{ t('details') }} · {{ starDistanceLy.toFixed(2) }} LY</span>
         <h2 id="node-label">{{ star.label }} · {{ star.spectral_type }}</h2>
+        <p class="inspector-sub">
+          {{ t('oneWayLight') }} {{ starDistanceLy.toFixed(1) }} {{ t('simYearUnit') }}
+        </p>
       </div>
       <button id="close-detail" type="button" class="icon-close" :aria-label="t('close')" @click="emit('select', undefined)">×</button>
     </div>
@@ -210,12 +283,31 @@ const year = (seconds: number) => `${(seconds / SIM_SECONDS_PER_YEAR).toFixed(2)
       <template v-if="inspectorTab === 'overview'">
         <p id="node-state" class="node-state" :data-state="starStatus">{{ t(starStatus) }}</p>
         <p id="node-description" class="meta-line">{{ t(hints[starStatus] ?? 'catalogHint') }}</p>
-        <dl class="readouts">
-          <div><dt>{{ t('sampled') }}</dt><dd id="sampled">{{ report ? year(report.t_source_sim_s) : t('unknown') }}</dd></div>
-          <div><dt>{{ t('arrived') }}</dt><dd id="arrived">{{ report ? year(report.t_arrive_sim_s) : '—' }}</dd></div>
-          <div><dt>{{ t('age') }}</dt><dd id="report-age">{{ report ? year(Math.max(0, nowSim - report.t_source_sim_s)) : '—' }}</dd></div>
-          <div v-if="lastShipment?.payload_t !== undefined"><dt>{{ t('dispatchedPayload') }}</dt><dd>{{ tonnes.format(lastShipment.payload_t) }} t</dd></div>
-        </dl>
+
+        <!-- Signature Light-Letter Postmark Card (§9.2) -->
+        <div class="postmark-block">
+          <div class="postmark-stamp-row">
+            <svg class="postmark-waves" viewBox="0 0 84 34" fill="none" aria-hidden="true">
+              <path d="M2 8 Q12 3 22 8 T42 8 T62 8 T82 8" stroke="var(--rule)" stroke-width="1"/>
+              <path d="M2 17 Q12 12 22 17 T42 17 T62 17 T82 17" stroke="var(--rule)" stroke-width="1"/>
+              <path d="M2 26 Q12 21 22 26 T42 26 T62 26 T82 26" stroke="var(--rule)" stroke-width="1"/>
+            </svg>
+            <div class="postmark-seal" :data-has-report="!!report">
+              <span class="seal-k">{{ report ? t('lightLetterDelay') : t('lightLetterInTransit') }}</span>
+              <strong class="seal-v">{{ report ? `${lightTransitYr.toFixed(1)} ${t('simYearUnit')}` : '—' }}</strong>
+              <span class="seal-sub">{{ report ? yearShort(report.t_arrive_sim_s) : `${starDistanceLy.toFixed(1)} LY` }}</span>
+            </div>
+          </div>
+
+          <dl class="readouts compact-readouts">
+            <div><dt>{{ t('sampled') }}</dt><dd id="sampled">{{ report ? `${yearShort(report.t_source_sim_s)} ${t('simYearUnit')}` : t('unknown') }}</dd></div>
+            <div><dt>{{ t('arrived') }}</dt><dd id="arrived">{{ report ? `${yearShort(report.t_arrive_sim_s)} ${t('simYearUnit')}` : '—' }}</dd></div>
+            <div><dt>{{ t('age') }}</dt><dd id="report-age">{{ reportAgeYr !== undefined ? `${reportAgeYr.toFixed(1)} ${t('simYearUnit')}` : '—' }}</dd></div>
+            <div v-if="lastShipment?.payload_t !== undefined"><dt>{{ t('dispatchedPayload') }}</dt><dd>{{ tonnes.format(lastShipment.payload_t) }} t</dd></div>
+          </dl>
+
+          <p class="postmark-quote" :class="{ 'is-empty': !report }">{{ lightLetterQuote }}</p>
+        </div>
 
         <div v-if="coordination.canDetach || coordination.canSync || canAbandon" class="coordination-actions">
           <button v-if="coordination.canDetach" id="detach-node" type="button" :disabled="!writable"
@@ -227,13 +319,36 @@ const year = (seconds: number) => `${(seconds / SIM_SECONDS_PER_YEAR).toFixed(2)
         </div>
 
         <div v-if="star.catalog_id !== coreId" class="subblock dispatch-box">
-          <template v-if="route?.load">
-            <label class="field-label">
-              <span>{{ t('requestedPayload') }}</span>
-              <input v-model="payloadInput" inputmode="decimal" :disabled="!writable" :aria-invalid="invalidPayload" :placeholder="t('autoPayload')" />
-            </label>
+          <template v-if="expeditionPrereqLocked">
+            <div class="prereq-card" role="status">
+              <div class="prereq-head">{{ t('expeditionPrereqHeading') }}</div>
+              <div class="prereq-grid">
+                <div class="prereq-item" :class="{ 'is-met': worldsNow >= 2 }">
+                  <div class="prereq-meta">
+                    <span>{{ t('prereqWorld') }}</span>
+                    <strong>{{ worldsNow }} / 2</strong>
+                  </div>
+                  <div class="mini-bar"><span :style="{ width: `${Math.min(100, (worldsNow / 2) * 100)}%` }"></span></div>
+                </div>
+                <div class="prereq-item" :class="{ 'is-met': persistLv >= 1 }">
+                  <div class="prereq-meta">
+                    <span>{{ t('prereqPersist') }}</span>
+                    <strong>Lv.{{ persistLv }} / 1</strong>
+                  </div>
+                  <div class="mini-bar"><span :style="{ width: `${Math.min(100, (persistLv / 1) * 100)}%` }"></span></div>
+                </div>
+              </div>
+            </div>
           </template>
-          <button type="button" class="primary" :disabled="!canDispatch" @click="emit('dispatch')">{{ dispatchLabel }}</button>
+          <template v-else>
+            <template v-if="route?.load">
+              <label class="field-label">
+                <span>{{ t('requestedPayload') }}</span>
+                <input v-model="payloadInput" inputmode="decimal" :disabled="!writable" :aria-invalid="invalidPayload" :placeholder="t('autoPayload')" />
+              </label>
+            </template>
+            <button type="button" class="primary" :disabled="!canDispatch" @click="emit('dispatch')">{{ dispatchLabel }}</button>
+          </template>
         </div>
       </template>
 
@@ -242,18 +357,18 @@ const year = (seconds: number) => `${(seconds / SIM_SECONDS_PER_YEAR).toFixed(2)
         <dl class="readouts">
           <div v-if="stationStock !== undefined"><dt>{{ t('stationEstimatedStock') }}</dt><dd>{{ tonnes.format(stationStock) }} t</dd></div>
           <div v-if="agreement?.dispatch"><dt>{{ t('authorizedFreight') }}</dt><dd>{{ tonnes.format(nowSim < agreement.dispatch.valid_until_sim_s ? agreement.dispatch.remaining_t : 0) }} t</dd></div>
-          <div v-if="agreement?.dispatch"><dt>{{ t('accessExpiry') }}</dt><dd>{{ year(agreement.dispatch.valid_until_sim_s) }}</dd></div>
+          <div v-if="agreement?.dispatch"><dt>{{ t('accessExpiry') }}</dt><dd>{{ yearShort(agreement.dispatch.valid_until_sim_s) }} {{ t('simYearUnit') }}</dd></div>
         </dl>
-        <p v-if="agreement?.observations && nowSim < agreement.observations.valid_until_sim_s" class="meta-line">{{ t('stationObsActive') }} {{ year(agreement.observations.valid_until_sim_s) }}</p>
-        <p v-if="agreement?.construction && nowSim < agreement.construction.valid_until_sim_s" class="meta-line">{{ t('stationConstructionActive') }} {{ year(agreement.construction.valid_until_sim_s) }}</p>
+        <p v-if="agreement?.observations && nowSim < agreement.observations.valid_until_sim_s" class="meta-line">{{ t('stationObsActive') }} {{ yearShort(agreement.observations.valid_until_sim_s) }}</p>
+        <p v-if="agreement?.construction && nowSim < agreement.construction.valid_until_sim_s" class="meta-line">{{ t('stationConstructionActive') }} {{ yearShort(agreement.construction.valid_until_sim_s) }}</p>
         <p v-if="agreement?.facilities" class="meta-line">{{ t('remoteFacilities') }} · {{ t('power_plant') }} {{ agreement.facilities.power_plant_t }} t · {{ t('workshop') }} {{ agreement.facilities.workshop_t }} t</p>
         <p v-if="agreement?.pending" class="status-line" role="status">{{ t('accessPending') }}</p>
         <p v-if="agreement?.timed_out" class="warn-line" role="status">{{ t('accessTimeout') }}</p>
 
         <form class="stack-form" @submit.prevent="requestAccess">
-          <label class="check-row"><input v-model="shareSurvey" type="checkbox" /> <span>{{ t('requestSurvey') }}</span></label>
-          <label class="check-row"><input v-model="shareObservations" type="checkbox" /> <span>{{ t('requestObservations') }}</span></label>
-          <label class="check-row"><input v-model="allowConstruction" type="checkbox" /> <span>{{ t('requestConstruction') }}</span></label>
+          <UiCheckbox v-model="shareSurvey" :disabled="!writable">{{ t('requestSurvey') }}</UiCheckbox>
+          <UiCheckbox v-model="shareObservations" :disabled="!writable">{{ t('requestObservations') }}</UiCheckbox>
+          <UiCheckbox v-model="allowConstruction" :disabled="!writable">{{ t('requestConstruction') }}</UiCheckbox>
           <label class="field-label"><span>{{ t('requestFreight') }}</span><input v-model="dispatchTonnes" type="number" min="0" step="any" required /></label>
           <label class="field-label"><span>{{ t('accessTerm') }}</span><input v-model="termYears" type="number" min="0" step="any" required /></label>
           <button type="submit" class="primary" :disabled="!writable || !!agreement?.pending || !(Number(termYears) > 0) || !(shareSurvey || shareObservations || allowConstruction || Number(dispatchTonnes) > 0)">{{ t('requestAccess') }}</button>

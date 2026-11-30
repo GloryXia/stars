@@ -8,6 +8,7 @@ import {
 } from '@stars/contracts';
 import { HOME_DEFENSE_PLAN_ID, STARTER_PLAN_ID, starterPlan } from '@stars/client-core';
 import type { TranslationKey } from '@stars/i18n';
+import { UiField, UiRadioList, UiSelect, type UiRadioOption, type UiSelectOption } from './ui/index.js';
 
 type Action = SeatCommandEnvelope['action'];
 type PlanItem = AllocationPlanConfig['items'][number];
@@ -32,6 +33,30 @@ const confirmRestart = ref(false);
 const telemetry = computed(() => props.view?.['self.telemetry']);
 const facilities = computed(() => telemetry.value?.home_facilities);
 const availableDimensions = computed(() => constructionDimensions(telemetry.value?.k_tier === undefined, facilities.value));
+const dimensionRadioOptions = computed<UiRadioOption<EvolutionDimension>[]>(() =>
+  availableDimensions.value.map(option => {
+    let meta = '—';
+    if (isHomeFacility(option)) {
+      meta = `${FACILITY_REFERENCE_T} t`;
+    } else {
+      const est = telemetry.value?.construction_estimates?.find(e => e.dimension === option);
+      if (est) {
+        meta = `Lv.${est.target_level} · ${
+          est.material_cost_t !== undefined
+            ? `${est.material_cost_t} t`
+            : `${est.point_cost} ${props.t('pointUnit')}`
+        }`;
+      }
+    }
+    return { value: option, label: props.t(dimensionKey(option)), meta };
+  }),
+);
+const dimensionSelectOptions = computed<UiSelectOption<EvolutionDimension>[]>(() =>
+  availableDimensions.value.map(option => ({ value: option, label: props.t(dimensionKey(option)) })),
+);
+const capabilitySelectOptions = computed<UiSelectOption<CivilizationCapability>[]>(() =>
+  civilizationCapabilities.map(name => ({ value: name, label: props.t(name) })),
+);
 const capability = ref<CivilizationCapability>('energy');
 const investment = ref('');
 const amount = computed(() => Number(investment.value));
@@ -255,12 +280,9 @@ function togglePlan() {
       </div>
 
       <form id="build-form" class="subblock stack-form" @submit.prevent="enqueue">
-        <label class="field-label">
-          <span>{{ t('buildProject') }}</span>
-          <select id="build-dimension" v-model="dimension" :disabled="!writable">
-            <option v-for="option in availableDimensions" :key="option" :value="option">{{ t(dimensionKey(option)) }}</option>
-          </select>
-        </label>
+        <div class="subblock-title">{{ t('buildProject') }}</div>
+        <UiRadioList id="build-dimension" v-model="dimension" :options="dimensionRadioOptions"
+          :aria-label="t('buildProject')" :disabled="!writable" />
         <label v-if="isHomeFacility(dimension)" class="field-label">
           <span>{{ t('facilityMass') }}</span>
           <input type="number" min="0" step="any" required :disabled="!writable" :value="facilityMass" @input="facilityMass = numericDraft($event)" />
@@ -323,12 +345,9 @@ function togglePlan() {
         </dl>
         <form class="stack-form" @submit.prevent="invest">
           <div class="form-row-2">
-            <label class="field-label">
-              <span>{{ t('capabilityChoice') }}</span>
-              <select v-model="capability" :disabled="!writable">
-                <option v-for="name in civilizationCapabilities" :key="name" :value="name">{{ t(name) }}</option>
-              </select>
-            </label>
+            <UiField :label="t('capabilityChoice')">
+              <UiSelect v-model="capability" :label="t('capabilityChoice')" :options="capabilitySelectOptions" :disabled="!writable" />
+            </UiField>
             <label class="field-label">
               <span>{{ t('investmentAmount') }}</span>
               <input type="number" step="any" min="0" :max="telemetry.evo_points_avail" :value="investment"
@@ -406,9 +425,9 @@ function togglePlan() {
           <legend class="sr-only">{{ t('planDraft') }}</legend>
           <ol id="plan-steps" class="compact-list">
             <li v-for="(row, index) in draft" :key="row.id" class="plan-step-card">
-              <select v-model="row.dimension" :aria-label="`${index + 1}. ${t('buildProject')}`" @change="dirty = true">
-                <option v-for="option in availableDimensions" :key="option" :value="option">{{ t(dimensionKey(option)) }}</option>
-              </select>
+              <UiSelect v-model="row.dimension" :options="dimensionSelectOptions"
+                :aria-label="`${index + 1}. ${t('buildProject')}`" :disabled="!writable"
+                @change="dirty = true" />
               <div class="form-row-2">
                 <label v-if="isHomeFacility(row.dimension)" class="field-label"><span>{{ t('facilityMass') }}</span><input type="number" min="0" step="any" :value="row.mass" @input="row.mass = numericDraft($event); dirty = true" /></label>
                 <label v-else class="field-label"><span>{{ t('targetLevel') }}</span><input type="number" min="1" max="4" step="1" :value="row.target" @input="row.target = numericDraft($event); dirty = true" /></label>

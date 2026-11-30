@@ -1,3 +1,4 @@
+import { dysonOrderSchema, dysonBatchSchema, orbitalThermalBounds, swarmOutput } from '@stars/contracts';
 import { z } from 'zod';
 import {
   KAPPA_T, MIN_START_K, SIM_SECONDS_PER_YEAR, FREIGHT_CAPACITY_T, FREIGHT_T_PER_YEAR, TIER_TWO_REQUIREMENTS, TIER_THREE_REQUIREMENTS, buildQueueItemSchema, evolutionDimensionSchema,
@@ -29,6 +30,7 @@ export const evolutionInputsSchema = z.object({
 }).strict();
 export const evolutionStateSchema = z.object({
   home_facilities:homeFacilitiesSchema.optional(),
+  swarm:z.object({host:z.string(),power:nonnegative.default(0),batches:z.array(dysonBatchSchema.extend({loss_report_year:nonnegative.optional()}))}).strict().optional(),
   grid_repair:z.object({at_ms:integer,work_left_ms:nonnegative.positive(),rebuild_left_ms:nonnegative.optional()}).strict().optional(),
   grid_spares_t:nonnegative.optional(),
   lockup_until_sim_ms:integer.optional(),
@@ -53,7 +55,7 @@ export const evolutionStateSchema = z.object({
   build_queue:z.array(buildQueueItemSchema.omit({material_shortage_t:true}).extend({plan_index:integer.max(19).optional()})).max(5),
   active_construction:z.object({
     dimension:evolutionDimensionSchema,target_level:integer.positive(),unit_mass_t:nonnegative.positive().optional(),
-    started_sim_ms:integer,finishes_sim_ms:integer.nullable(),plan_index:integer.max(19).optional(),
+    dyson:dysonOrderSchema.optional(),started_sim_ms:integer,finishes_sim_ms:integer.nullable(),plan_index:integer.max(19).optional(),
     work:z.object({at_ms:integer,completed_ms:nonnegative}).strict().optional(),
   }).strict().nullable(),
 }).strict();
@@ -96,11 +98,18 @@ export function productivity(state:EvolutionState,now=state.growth?.segment_sim_
   const xi_stochastic_factor = Math.exp(state.inputs.xi);
   return {pi_exp,xi_stochastic_factor,total:state.halted_sim_ms===null ? pi_exp * xi_stochastic_factor * (1-state.inputs.sdi_fraction) : 0};
 }
+export function swarmPower(state:EvolutionState) {
+  return state.swarm?.power??0;
+}
+function updateSwarmPower(state:EvolutionState) {
+  const swarm=state.swarm!;
+  swarm.power=swarmOutput(swarm.batches.filter(b=>b.host===swarm.host && b.end_year===undefined)).power;
+}
 function generatingCapacity(state:EvolutionState) {
   const installed=state.home_facilities;
   const independent=islandPowerCapacity(installed?.island_power?.installed_t??0,state.capability_points?.energy);
   return {
-    power_capacity:independent+(state.grid_repair ? 0 : installedCapacity(installed?.power_plant.installed_t??0,state.capability_points?.energy)),
+    power_capacity:independent+(state.grid_repair ? 0 : swarmPower(state)+installedCapacity(installed?.power_plant.installed_t??0,state.capability_points?.energy)),
     industry_capacity:installedCapacity(installed?.workshop.installed_t??0,state.capability_points?.industry),
   };
 }
@@ -187,7 +196,7 @@ function commitGridLoads(state:EvolutionState,now:number) {
 export function interruptHomeGrid(state:EvolutionState,now:number,stars:number) {
   const plant=state.home_facilities!;
   const independent=islandPowerCapacity(plant.island_power!.installed_t,state.capability_points?.energy);
-  const demand=Math.min(independent+installedCapacity(plant.power_plant.installed_t,state.capability_points?.energy),homeCapacity(state).industry_capacity);
+  const demand=Math.min(independent+swarmPower(state)+installedCapacity(plant.power_plant.installed_t,state.capability_points?.energy),homeCapacity(state).industry_capacity);
   commitGridLoads(state,now);
   commitStorage(state,now);
   commitGridRepair(state,now);
@@ -550,6 +559,12 @@ export function settleEvolution(state:EvolutionState,now:number,confirmedStars:n
       commitStorage(state,now);
       if (active.dimension==='workshop') commitGridRepair(state,now);
       const facility=state.home_facilities![active.dimension]!;
+      if (active.dyson) {
+        const batches=state.swarm!.batches;
+        if (active.dyson.replace_index!==undefined) batches[active.dyson.replace_index]!.end_year=now/YEAR_MS;
+        batches.push({...active.dyson,online_year:now/YEAR_MS});
+        updateSwarmPower(state);
+      }
       facility.count=active.target_level;
       facility.installed_t+=active.unit_mass_t??FACILITY_REFERENCE_T;
       if (state.home_facilities?.island_power) facility.last_commissioned_sim_s=now/1000;
@@ -593,7 +608,7 @@ export function settleEvolution(state:EvolutionState,now:number,confirmedStars:n
     if (price.materials>0) state.home_freight!.stock-=price.materials;
     state.spent_points+=price.points;
     state.build_queue.shift();
-    state.active_construction={dimension:head.dimension,target_level:level,started_sim_ms:now,finishes_sim_ms:finish,...(head.unit_mass_t!==undefined && {unit_mass_t:head.unit_mass_t}),...(head.plan_index===undefined ? {} : {plan_index:head.plan_index})};
+    state.active_construction={dimension:head.dimension,target_level:level,started_sim_ms:now,finishes_sim_ms:finish,...(head.dyson && {dyson:head.dyson}),...(head.unit_mass_t!==undefined && {unit_mass_t:head.unit_mass_t}),...(head.plan_index===undefined ? {} : {plan_index:head.plan_index})};
     if (state.construction_supply) {
       state.active_construction.work={at_ms:now,completed_ms:0};
       updateCompletion(state);
@@ -660,6 +675,56 @@ function kThresholdTime(state:EvolutionState,now:number,threshold:number):number
   return lo;
 }
 
+export function enqueueDyson(state:EvolutionState, order:z.infer<typeof dysonOrderSchema>, now:number, stars:number) {
+  if (!state.swarm || state.swarm.host!==order.host) throw new SimError('PROJECT_UNAVAILABLE',409);
+  if (state.n_worlds<2) throw new SimError('DYSON_REQUIRES_ORBITAL_INDUSTRY',409);
+  const thermal=orbitalThermalBounds(order.plan.radius_au,order.spectral_type);
+  if (order.plan.radius_au<thermal.min_orbit_au) throw new SimError('DYSON_ORBIT_TOO_HOT',422);
+  if (order.plan.temperature_k<thermal.min_radiator_k) throw new SimError('DYSON_RADIATOR_BELOW_EQUILIBRIUM',422);
+  if (order.replace_index!==undefined) {
+    const previous=state.swarm.batches[order.replace_index];
+    const reserved=[...state.build_queue,state.active_construction].some(job=>job?.dyson?.replace_index===order.replace_index);
+    if (!previous || previous.host!==order.host || previous.end_year!==undefined || reserved) throw new SimError('INVALID_SWARM_REFIT',409);
+  }
+  checkProject(state,'dyson_array',order.plan.mass_t,now);
+  if (state.build_queue.length>=5) throw new SimError('BUILD_QUEUE_FULL',409);
+  state.build_queue.push({dimension:'dyson_array',unit_mass_t:order.plan.mass_t,dyson:order,queued_at_sim_s:now/1000,status:'queued'});
+  settleEvolution(state,now,stars);
+}
+export function decommissionDyson(state:EvolutionState, host:string, batchIndex:number, now:number, stars:number) {
+  const swarm=state.swarm;
+  if (!swarm || swarm.host!==host) throw new SimError('PROJECT_UNAVAILABLE',409);
+  const batch=swarm.batches[batchIndex];
+  const reserved=[...state.build_queue,state.active_construction].some(job=>job?.dyson?.replace_index===batchIndex);
+  if (!batch || batch.host!==host || batch.end_year!==undefined || reserved) {
+    throw new SimError('INVALID_SWARM_DECOMMISSION',409);
+  }
+  commitGridLoads(state,now);
+  commitStorage(state,now);
+  batch.end_year=now/YEAR_MS;
+  updateSwarmPower(state);
+  updateCompletion(state);
+  settleEvolution(state,now,stars);
+}
+export function endSwarmAt(state:EvolutionState,host:string,year:number,reportYear=year) {
+  for (const batch of state.swarm?.batches??[]) {
+    if (batch.host!==host || batch.end_year!==undefined) continue;
+    batch.end_year=year;
+    batch.loss_report_year=reportYear;
+  }
+}
+export function relocateSwarm(state:EvolutionState, host:string, now:number, destroyed:boolean) {
+  const swarm=state.swarm;
+  if (!swarm || swarm.host===host) return;
+  commitGridLoads(state,now);
+  commitStorage(state,now);
+  if (destroyed) endSwarmAt(state,swarm.host,now/YEAR_MS);
+  state.build_queue=state.build_queue.filter(item=>!item.dyson);
+  if (state.active_construction?.dyson) state.active_construction=null;
+  swarm.host=host;
+  updateSwarmPower(state);
+  updateCompletion(state);
+}
 export function allocateEvolution(state:EvolutionState,action:Extract<SeatCommandEnvelope['action'],{type:'allocate_evolution_point'}>,now:number,confirmedStars:number):void {
   if (action.queue_op==='remove_at') {
     const index=action.queue_index!;
@@ -704,7 +769,7 @@ export function projectEvolution(state:EvolutionState,now:number,confirmedStars=
     k_value:k,k_max_confirmed:state.growth?.k_max??Math.max(k,confirmedKCap(state.n_worlds,confirmedStars)),
     n_eff_stars:confirmedStars,stage:confirmedStars>1?'multi_star' as const:state.n_worlds>1?'multi_planet' as const:'single_planet' as const,
     ...(state.progression_model ? {progression_model:state.progression_model} : {k_tier:state.k_tier}),n_worlds:state.n_worlds,tech_levels_5:state.tech_levels_5,
-    active_construction:active ? {dimension:active.dimension,target_level:active.target_level,...(active.unit_mass_t!==undefined && {unit_mass_t:active.unit_mass_t}),rem_sim_s:remaining,rem_real_s:remaining===null?null:remaining/KAPPA_T,
+    active_construction:active ? {dimension:active.dimension,...(active.dyson && {dyson:active.dyson}),target_level:active.target_level,...(active.unit_mass_t!==undefined && {unit_mass_t:active.unit_mass_t}),rem_sim_s:remaining,rem_real_s:remaining===null?null:remaining/KAPPA_T,
       ...(supply && {progress:Math.min(1,completedWork(active,now,supply.work_rate)/durationMs(state,active.dimension,active.target_level,active.unit_mass_t))})} : null,
     build_queue:state.build_queue.map(({plan_index:_,...item})=>item.status==='waiting_materials'
       ? {...item,material_shortage_t:Math.max(0,projectCost(state,item.dimension,currentLevel(state,item.dimension)+1,item.unit_mass_t).materials-homeFreight(state,now)!.stock)}
@@ -736,6 +801,15 @@ export function validateEvolution(state:EvolutionState,now:number):void {
     (state.grid_repair.rebuild_left_ms??0)>state.grid_repair.work_left_ms)) throw new SimError('INVALID_GRID_STORES_SNAPSHOT',422);
   for (const item of [...state.build_queue,...state.allocation_plan.items,...(state.active_construction ? [state.active_construction] : [])]) {
     if (isHomeFacility(item.dimension) ? !state.home_facilities?.[item.dimension] : item.unit_mass_t!==undefined) throw new SimError('INVALID_FACILITIES_SNAPSHOT',422);
+  }
+  const swarmOrders=[...state.build_queue,...(state.active_construction ? [state.active_construction] : [])];
+  for (const item of swarmOrders) {
+    if ((item.dimension==='dyson_array')!==!!item.dyson) throw new SimError('INVALID_SWARM_ORDER',422);
+    const order=item.dyson;
+    if (!order) continue;
+    const old=order.replace_index===undefined ? undefined : state.swarm?.batches[order.replace_index];
+    if (order.host!==state.swarm?.host || item.unit_mass_t!==order.plan.mass_t ||
+        (order.replace_index!==undefined && (!old || old.host!==order.host || old.end_year!==undefined))) throw new SimError('INVALID_SWARM_ORDER',422);
   }
   if (state.build_queue.some(item=>item.status==='waiting_materials') && !state.construction_economy) throw new SimError('INVALID_MATERIALS_SNAPSHOT',422);
   if (state.home_freight && (state.home_freight.at_ms>(state.halted_sim_ms??now) ||

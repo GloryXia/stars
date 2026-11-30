@@ -6,7 +6,7 @@
       'brand.title': '光锥之外',
       'brand.sub': 'BEYOND THE LIGHT CONE',
 
-      'nav.features': '游戏特色',
+      'nav.features': '观测实景',
       'nav.cosmos': '银河模拟',
       'nav.guide': '游玩说明',
       'nav.home': '首页',
@@ -15,21 +15,74 @@
       'nav.login': '登录',
       'nav.register': '注册',
 
-      /* Homepage Hero */
+      /* Homepage Hero (Art Direction v0.4) */
       'hero.eyebrow': '银河系尺度 · 文明演化模拟',
-      'hero.title': '所见皆往昔，\n在真实银河里演化文明。',
-      'hero.subtitle': '从一颗行星出发，在 1 分钟等于 1 年的时间尺度里探索、远征，等待跨越光年的星光抵达。',
+      'hero.title': '所见皆往昔。',
+      'hero.subtitle': '在一座按光速运行的银河里，\n让一个文明走完它的一生。',
       'hero.cta.play': '进入游戏',
+      'hero.cta.guide': '游玩说明 →',
       'hero.cta.download': '下载应用（iOS / 安卓）',
       'hero.cta.login': '登录',
       'hero.cta.register': '注册',
-      'hero.puresky': '纯享星空',
-      'hero.puresky.exit': '显示文字',
+      'hero.puresky': '纯享观星',
+      'hero.puresky.exit': '恢复界面',
+      'hero.puresky.esc': '按 Esc 退出纯享观星',
       'hero.view.label': '银河系斜俯视图，可用方向键调整视角',
-      'hero.view.hint': '拖动调整视角',
-      'hero.simLabel': '游戏时间',
+      'hero.view.hint': '拖动以旋转',
+      'hero.simLabel': '天时',
       'hero.rateLabel': '时间尺标',
       'hero.rateValue': '1 分钟 = 1 年',
+      'hero.elapsed.prefix': '自你打开此页，银河已过去 ',
+      'hero.elapsed.suffix': ' 年',
+      'hero.solar.label': '太阳 · 你在这里',
+      'hero.gc.label': '银心',
+      'hero.delay.caption': '26 000 ly · 你看到的银心，是 2.6 万年前的光',
+
+      /* Screen 2: Three Numbers */
+      'scale.1.num': '100 000',
+      'scale.1.unit': '光年',
+      'scale.1.label': '同一座银河长期运行，不强制删档重置',
+      'scale.2.num': '1 分钟 = 1 年',
+      'scale.2.unit': '真实光行速率',
+      'scale.2.label': '星光与航程遵循真实距离，匀速推进',
+      'scale.3.num': '10 000',
+      'scale.3.unit': '个文明',
+      'scale.3.label': '玩家与生态文明异步演进，各自留存历史',
+
+      /* Screen 3: Three Physical Axioms */
+      'cosmos.eyebrow': '01 · 三条物理公理',
+      'cosmos.title': '同一座银河，按现实物理运行',
+      'cosmos.lead': '没有剧本，也没有上帝视角。每个文明都在同一套法则下从一颗行星起步。',
+
+      'cosmos.c1.tag': '光速因果 · LIGHT CONE',
+      'cosmos.c1.t': '光速决定你能看见什么',
+      'cosmos.c1.d': '没有即时刷新的全图透视。无论远方星光还是赴邻星的舰队，都必须跨越漫长真空才能抵达。你看到的每一颗星，都带着它的时间差。',
+
+      'cosmos.c2.tag': '亮即暴露 · THERMAL SHELL',
+      'cosmos.c2.t': '发光就会被看见，沉默也有代价',
+      'cosmos.c2.d': '扩张与高耗能活动会让废热与电磁波壳传得更远；即使此刻转入隐匿，过去发出的光仍会化作空心波壳继续远去。何时点亮，由你决定。',
+
+      'cosmos.c3.tag': '长期留存 · GW REMNANT',
+      'cosmos.c3.t': '发展与遗迹留在银河里',
+      'cosmos.c3.d': '没有付费免死护盾，天灾与失稳人机同律。无论文明延续还是熄灭，建成的引力波星碑、废墟与在途信号都会留在银盘上等待后人发现。',
+
+      /* Screen 4: Live Game Preview */
+      'feat.eyebrow': '02 · 观测实景',
+      'feat.title': '星图本身就是你的仪器',
+      'feat.lead': '在环顾全天的「天球仪」与俯瞰星网的「节点网络」间切换。宇宙时间匀速流淌，支持离线托管与自动守护。',
+      'preview.c1.tag': '节点字形',
+      'preview.c1.text': '待确认虚环 · 回执抵达前不妄断归属',
+      'preview.c2.tag': '波壳视界',
+      'preview.c2.text': '1.00c 衰减波壳与消散边界参考圈',
+      'preview.c3.tag': '光信邮戳',
+      'preview.c3.text': '每份观测记录标明采样时刻与情报年龄',
+      'preview.c4.tag': '因果弧线',
+      'preview.c4.text': '光速授权、航程抵达与回执返抵匀速推移',
+      'preview.alt': '《光锥之外》三维节点网络与遥测界面实景',
+
+      /* Screen 5: Closing */
+      'closing.quote': '灯会熄灭，光会继续走。',
+      'closing.sub': '电脑和手机打开网页就能进入星空，iOS 与安卓客户端也在筹备中。',
 
       'stat.1.num': '银河系尺度',
       'stat.1.unit': '约 10 万光年',
@@ -40,28 +93,6 @@
       'stat.3.num': '1 分钟',
       'stat.3.unit': '= 1 年',
       'stat.3.label': '星光与航程遵循真实距离，匀速推进',
-
-      /* Homepage Section 1: Galactic Simulation */
-      'cosmos.eyebrow': '01 · 宇宙文明模拟',
-      'cosmos.title': '同一座银河系，按现实物理运行',
-      'cosmos.lead': '没有固定剧本。所有文明在同一套物理法则下从母星起步。',
-
-      'cosmos.c1.tag': '真实尺度',
-      'cosmos.c1.t': '按人类历史的跨度生长',
-      'cosmos.c1.d': '从单行星摇篮起步，历经几个世纪积累迈向多行星与跨星远征，每一步都贴合现实文明的体量。',
-
-      'cosmos.c2.tag': '光速因果',
-      'cosmos.c2.t': '光速决定你能看见什么',
-      'cosmos.c2.d': '没有全图透视。无论舰队还是远方星光，都必须跨越真实的星际距离才能抵达。',
-
-      'cosmos.c3.tag': '长期留存',
-      'cosmos.c3.t': '发展与遗迹留在世界里',
-      'cosmos.c3.d': '无论文明延续还是毁灭，建成的信标、废墟与已发出的信号都会继续留在银河系中等待后人发现。',
-
-      /* Homepage Section 2: Game Features */
-      'feat.eyebrow': '02 · 游戏特色',
-      'feat.title': '真实尺度下的星际博弈',
-      'feat.lead': '围绕观测、信号与长期演化构建的慢节奏策略体验。',
 
       'feat.f1.t': '双视角星际观测',
       'feat.f1.d': '在环顾全天的「夜空视角」与俯瞰星系脉络的「三维星图」之间切换，从微弱线索一步步锁定坐标。',
@@ -320,7 +351,7 @@
       'brand.title': 'BEYOND THE LIGHT CONE',
       'brand.sub': 'EVERYTHING SEEN IS THE PAST',
 
-      'nav.features': 'Features',
+      'nav.features': 'Observatory',
       'nav.cosmos': 'Simulation',
       'nav.guide': 'Guide',
       'nav.home': 'Home',
@@ -329,21 +360,74 @@
       'nav.login': 'Sign In',
       'nav.register': 'Register',
 
-      /* Homepage Hero */
+      /* Homepage Hero (Art Direction v0.4) */
       'hero.eyebrow': 'GALACTIC SCALE · CIVILIZATION SIMULATOR',
-      'hero.title': 'Everything seen is the past.\nEvolve across a real galaxy.',
-      'hero.subtitle': 'Start from a single planet. Explore and expand across galactic distances at one year per minute, waiting for distant light to arrive.',
+      'hero.title': 'Everything seen is the past.',
+      'hero.subtitle': 'In a galaxy governed by the speed of light, guide a civilization through its lifetime.',
       'hero.cta.play': 'Enter Game',
+      'hero.cta.guide': 'Gameplay Guide →',
       'hero.cta.download': 'Download (iOS / Android)',
       'hero.cta.login': 'Sign In',
       'hero.cta.register': 'Register',
-      'hero.puresky': 'Sky Only',
-      'hero.puresky.exit': 'Show Text',
+      'hero.puresky': 'Pure Sky',
+      'hero.puresky.exit': 'Show Interface',
+      'hero.puresky.esc': 'Press Esc to show interface',
       'hero.view.label': 'Oblique view of the Milky Way. Use arrow keys to orbit.',
       'hero.view.hint': 'Drag to orbit',
       'hero.simLabel': 'SIM TIME',
       'hero.rateLabel': 'PACE',
       'hero.rateValue': '1 MIN = 1 YEAR',
+      'hero.elapsed.prefix': 'Since you opened this page, ',
+      'hero.elapsed.suffix': ' yr have passed in the galaxy',
+      'hero.solar.label': 'SOL · YOU ARE HERE',
+      'hero.gc.label': 'GALACTIC CENTER',
+      'hero.delay.caption': '26,000 ly · The core you see is light from 26,000 years ago',
+
+      /* Screen 2: Three Numbers */
+      'scale.1.num': '100,000',
+      'scale.1.unit': 'LIGHT-YEARS',
+      'scale.1.label': 'One shared Milky Way running continuously without forced wipes',
+      'scale.2.num': '1 min = 1 yr',
+      'scale.2.unit': 'TRUE LIGHT-TIME PACE',
+      'scale.2.label': 'Starlight and voyages cross real distances at constant pace',
+      'scale.3.num': '10,000',
+      'scale.3.unit': 'CIVILIZATIONS',
+      'scale.3.label': 'Human and AI seats evolve asynchronously, leaving permanent traces',
+
+      /* Screen 3: Three Physical Axioms */
+      'cosmos.eyebrow': '01 · THREE PHYSICAL AXIOMS',
+      'cosmos.title': 'One galaxy governed by real physics',
+      'cosmos.lead': 'No scripted plot and no omniscient map. Every civilization starts from a single planet under the same laws.',
+
+      'cosmos.c1.tag': 'LIGHT-SPEED CAUSALITY',
+      'cosmos.c1.t': 'Light sets what you can know',
+      'cosmos.c1.d': 'There is no instant view of the galaxy. Every starlight flash and interstellar voyage must cross the void before arriving. Everything you see carries an age.',
+
+      'cosmos.c2.tag': 'THERMAL EXPOSURE',
+      'cosmos.c2.t': 'To shine is to be seen; silence carries cost',
+      'cosmos.c2.d': 'Expansion and high-energy output radiate farther across space. Even if you go dark now, past emissions continue outward as a hollow shell.',
+
+      'cosmos.c3.tag': 'PERMANENCE IN THE DARK',
+      'cosmos.c3.t': 'Development and ruins stay in the world',
+      'cosmos.c3.d': 'No pay-to-win shields. Hazards and instability apply equally to human and AI seats. Whether you endure or fall, your beacons and ruins remain.',
+
+      /* Screen 4: Live Game Preview */
+      'feat.eyebrow': '02 · LIVE OBSERVATORY',
+      'feat.title': 'The star map is your instrument',
+      'feat.lead': 'Switch between the first-person Celestial Sphere and the 3D Network Map. Time flows steadily with offline planning and automated sentinel defense.',
+      'preview.c1.tag': 'NODE GLYPH',
+      'preview.c1.text': 'Pending dashed ring · No ownership assumed before receipt',
+      'preview.c2.tag': 'WAVE HORIZON',
+      'preview.c2.text': '1.00c attenuating wave shell & dissipation horizon ring',
+      'preview.c3.tag': 'LIGHT-LETTER',
+      'preview.c3.text': 'Every observation stamped with sample time and age',
+      'preview.c4.tag': 'CAUSALITY ARC',
+      'preview.c4.text': 'Authorization, fleet arrival, and light-speed receipt tracked linearly',
+      'preview.alt': 'Beyond the Light Cone 3D Network Map and telemetry observatory',
+
+      /* Screen 5: Closing */
+      'closing.quote': 'The lamp goes out. The light keeps traveling.',
+      'closing.sub': 'Play directly in your desktop or mobile browser. Native iOS and Android apps are in preparation.',
 
       'stat.1.num': 'Galactic Scale',
       'stat.1.unit': '~100,000 ly',
@@ -354,28 +438,6 @@
       'stat.3.num': '1 Min',
       'stat.3.unit': '= 1 Year',
       'stat.3.label': 'Steady astronomical pacing across real distances',
-
-      /* Homepage Section 1: Galactic Simulation */
-      'cosmos.eyebrow': '01 · GALACTIC SIMULATION',
-      'cosmos.title': 'One galaxy governed by consistent physics',
-      'cosmos.lead': 'No scripted stories. Every civilization begins from one home planet under shared physical laws.',
-
-      'cosmos.c1.tag': 'REAL SCALE',
-      'cosmos.c1.t': 'Grow across human timescales',
-      'cosmos.c1.d': 'Start from one cradle planet, expand across your home system, and launch expeditions toward neighboring stars over real hours and days.',
-
-      'cosmos.c2.tag': 'LIGHT SPEED',
-      'cosmos.c2.t': 'Light sets what you can know',
-      'cosmos.c2.d': 'No instant map of the galaxy. Every starlight flash, probe, and signal takes years to cross the void before reaching you.',
-
-      'cosmos.c3.tag': 'LONG-TERM STATE',
-      'cosmos.c3.t': 'Development and ruins stay in the world',
-      'cosmos.c3.d': 'Whether a civilization endures or falls, its beacons, ruins, and emitted signals remain in the galaxy for others to encounter.',
-
-      /* Homepage Section 2: Game Features */
-      'feat.eyebrow': '02 · KEY FEATURES',
-      'feat.title': 'Interstellar strategy on real scales',
-      'feat.lead': 'A slow-paced strategic simulation built around observation, visibility, and long-horizon growth.',
 
       'feat.f1.t': 'Dual Cosmic Perspectives',
       'feat.f1.d': 'Switch between a full-sky view and a 3D star map, sharpening blurry distant signals into confirmed coordinates.',
@@ -676,8 +738,13 @@
     document.querySelectorAll('[data-i18n-aria-label]').forEach((el) => {
       el.setAttribute('aria-label', t(el.getAttribute('data-i18n-aria-label')));
     });
+    document.querySelectorAll('[data-i18n-alt]').forEach((el) => {
+      el.setAttribute('alt', t(el.getAttribute('data-i18n-alt')));
+    });
     document.querySelectorAll('[data-lang-toggle]').forEach((btn) => {
-      btn.textContent = currentLocale === 'zh-CN' ? 'EN / 中文' : '中文 / EN';
+      btn.textContent = btn.classList.contains('lang-text-toggle')
+        ? (currentLocale === 'zh-CN' ? '中 / EN' : 'EN / 中')
+        : (currentLocale === 'zh-CN' ? 'EN / 中文' : '中文 / EN');
       btn.setAttribute('aria-label', currentLocale === 'zh-CN' ? 'Switch to English' : '切换至简体中文');
     });
   }

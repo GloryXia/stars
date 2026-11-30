@@ -171,6 +171,11 @@ function buildSeamlessNoiseField(): {bytes: Uint8Array; sample: (ux: number, uy:
   return {bytes, sample};
 }
 
+let cachedNoiseField: {bytes: Uint8Array; sample: (ux: number, uy: number, uz: number) => number} | undefined;
+function getNoiseField(): {bytes: Uint8Array; sample: (ux: number, uy: number, uz: number) => number} {
+  return (cachedNoiseField ??= buildSeamlessNoiseField());
+}
+
 function createNoise3DTexture(bytes: Uint8Array): THREE.Data3DTexture {
   const tex = new THREE.Data3DTexture(bytes, NOISE_SIZE, NOISE_SIZE, NOISE_SIZE);
   tex.format = THREE.RedFormat;
@@ -405,7 +410,7 @@ void main() {
     float dustKappa = localDarkRift + galacticDust;
 
     // Opaque ebony cores in dense dark nebulae, with subtle warm CCM89 reddening along translucent cloud rims
-    vec3 stepTau = dustKappa * ds * vec3(0.84, 0.93, 1.00);
+    vec3 stepTau = dustKappa * ds * vec3(0.84, 0.94, 1.04);
     vec3 stepTrans = exp(-stepTau);
     vec3 integralFactor = (vec3(1.0) - stepTrans) / max(stepTau, vec3(1e-4));
 
@@ -415,13 +420,14 @@ void main() {
     if (max(trans.r, max(trans.g, trans.b)) < 0.008) break;
   }
 
+  // Calibrated to match homepage Milky Way dust-lane contrast while keeping >=85% deep-space darkness.
   float lum = dot(accumLight, vec3(0.25, 0.62, 0.13));
-  vec3 lifted = accumLight * (1.0 + 0.22 * smoothstep(0.03, 0.30, lum));
-  float coreWarmth = smoothstep(0.48, 1.85, lum);
-  vec3 hdr = mix(lifted, vec3(lum * 1.03, lum * 0.97, lum * 0.88), coreWarmth * 0.40);
+  vec3 lifted = accumLight * (1.0 + 0.16 * smoothstep(0.04, 0.34, lum));
+  float coreWarmth = smoothstep(0.55, 2.0, lum);
+  vec3 hdr = mix(lifted, vec3(lum * 1.02, lum * 0.96, lum * 0.87), coreWarmth * 0.34);
 
-  vec3 mapped = (1.0 - exp(-hdr * 1.06)) * 0.56;
-  mapped = pow(clamp(mapped, 0.0, 1.0), vec3(0.93));
+  vec3 mapped = (1.0 - exp(-hdr * 0.88)) * 0.28;
+  mapped = pow(clamp(mapped, 0.0, 1.0), vec3(1.06));
 
   vec3 bg = vec3(5.0 / 255.0, 7.0 / 255.0, 11.0 / 255.0);
   vec3 finalRgb = clamp(bg + mapped * (1.0 - bg * 0.7), 0.0, 1.0);
@@ -490,6 +496,17 @@ function hexToRgb01(hex: string): [number, number, number] {
   return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
 }
 
+interface PendingCubemapBake {
+  cubeTarget: THREE.WebGLCubeRenderTarget;
+  noise3D: THREE.Data3DTexture;
+  bakeMat: THREE.RawShaderMaterial;
+  triGeo: THREE.BufferGeometry;
+  quadScene: THREE.Scene;
+  dummyCam: THREE.Camera;
+  nextFace: number;
+  localFromGal: THREE.Matrix3;
+}
+
 export class MilkyWaySky {
   readonly group = new THREE.Group();
   private cubeTarget: THREE.WebGLCubeRenderTarget | undefined;
@@ -497,19 +514,78 @@ export class MilkyWaySky {
   private skyboxMat: THREE.RawShaderMaterial | undefined;
   private starPoints: THREE.Points | undefined;
   private starMat: THREE.RawShaderMaterial | undefined;
+  private pendingBake: PendingCubemapBake | undefined;
   private seatKey = '';
-  private readonly spec: SkyTierSpec;
+  private spec: SkyTierSpec;
 
-  constructor(renderer: THREE.WebGLRenderer, private readonly profile: PresentationProfile) {
+  constructor(renderer: THREE.WebGLRenderer, private profile: PresentationProfile, initialSeatKey = 'default') {
     this.spec = TIER_SPECS[profile.tier];
     this.group.name = 'milky-way-sky';
-    this.rebuildForSeat('default', renderer);
+    const normalized = initialSeatKey === DEFAULT_FIXTURE_KEY ? 'default' : initialSeatKey;
+    this.rebuildForSeat(normalized, renderer);
   }
 
   setSeatContext(seatKey: string, renderer: THREE.WebGLRenderer): void {
     const normalized = seatKey === DEFAULT_FIXTURE_KEY ? 'default' : seatKey;
     if (normalized === this.seatKey) return;
-    this.rebuildForSeat(normalized, renderer);
+    this.seatKey = normalized;
+    if (this.skyboxMesh) {
+      this.startIncrementalBake(normalized);
+    } else {
+      this.rebuildForSeat(normalized, renderer);
+    }
+  }
+
+  setProfile(_renderer: THREE.WebGLRenderer, profile: PresentationProfile): void {
+    this.profile = profile;
+    const nextSpec = TIER_SPECS[profile.tier];
+    if (
+      nextSpec.faceSize === this.spec.faceSize &&
+      nextSpec.raySteps === this.spec.raySteps &&
+      nextSpec.starCount === this.spec.starCount
+    ) {
+      return;
+    }
+    this.spec = nextSpec;
+    this.startIncrementalBake(this.seatKey || 'default');
+  }
+
+  /**
+   * Advances any in-flight tier/seat skybox bake by a single cubemap face per frame so
+   * upgrading/downgrading never stalls the GPU or blanks the existing skybox.
+   */
+  stepPendingBake(renderer: THREE.WebGLRenderer): boolean {
+    const pending = this.pendingBake;
+    if (!pending) return false;
+    try {
+      const prevTarget = renderer.getRenderTarget();
+      const prevAutoClear = renderer.autoClear;
+      renderer.autoClear = true;
+      pending.bakeMat.uniforms.uFaceIndex!.value = pending.nextFace;
+      renderer.setRenderTarget(pending.cubeTarget, pending.nextFace);
+      renderer.render(pending.quadScene, pending.dummyCam);
+      renderer.setRenderTarget(prevTarget);
+      renderer.autoClear = prevAutoClear;
+
+      pending.nextFace++;
+      if (pending.nextFace >= 6) {
+        const prevCube = this.cubeTarget;
+        this.cubeTarget = pending.cubeTarget;
+        this.attachSkyboxTexture(this.cubeTarget.texture);
+        prevCube?.dispose();
+
+        this.buildResolvedStarfield(pending.localFromGal, renderer.getPixelRatio(), getNoiseField().sample);
+
+        pending.triGeo.dispose();
+        pending.bakeMat.dispose();
+        pending.noise3D.dispose();
+        this.pendingBake = undefined;
+      }
+      return true;
+    } catch {
+      this.cancelPendingBake();
+      return false;
+    }
   }
 
   syncToCamera(cameraPosition: THREE.Vector3, pixelRatio: number): void {
@@ -519,33 +595,25 @@ export class MilkyWaySky {
     }
   }
 
-  private rebuildForSeat(seatKey: string, renderer: THREE.WebGLRenderer): void {
-    this.seatKey = seatKey;
-    const galFromLocal = buildGalacticFromLocalMatrix(seatKey);
-    const localFromGal = galFromLocal.clone().transpose();
-
-    try {
-      const noiseField = buildSeamlessNoiseField();
-      this.bakeCubemap(renderer, galFromLocal, noiseField.bytes);
-      this.buildResolvedStarfield(localFromGal, renderer.getPixelRatio(), noiseField.sample);
-    } catch {
-      // Degrade gracefully if an environment lacks WebGL2 3D textures or cubemap FBO support.
-    }
+  private cancelPendingBake(): void {
+    if (!this.pendingBake) return;
+    this.pendingBake.triGeo.dispose();
+    this.pendingBake.bakeMat.dispose();
+    this.pendingBake.noise3D.dispose();
+    this.pendingBake.cubeTarget.dispose();
+    this.pendingBake = undefined;
   }
 
-  private bakeCubemap(renderer: THREE.WebGLRenderer, galFromLocal: THREE.Matrix3, noiseBytes: Uint8Array): void {
-    const faceSize = this.spec.faceSize;
-    if (!this.cubeTarget) {
-      this.cubeTarget = new THREE.WebGLCubeRenderTarget(faceSize, {
-        format: THREE.RGBAFormat,
-        type: THREE.UnsignedByteType,
-        depthBuffer: false,
-        stencilBuffer: false,
-        generateMipmaps: false,
-        minFilter: THREE.LinearFilter,
-        magFilter: THREE.LinearFilter,
-      });
-    }
+  private createBakePipeline(galFromLocal: THREE.Matrix3, noiseBytes: Uint8Array): Omit<PendingCubemapBake, 'nextFace' | 'localFromGal'> {
+    const cubeTarget = new THREE.WebGLCubeRenderTarget(this.spec.faceSize, {
+      format: THREE.RGBAFormat,
+      type: THREE.UnsignedByteType,
+      depthBuffer: false,
+      stencilBuffer: false,
+      generateMipmaps: false,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+    });
 
     const noise3D = createNoise3DTexture(noiseBytes);
     const sunPos = new THREE.Vector3(
@@ -578,23 +646,10 @@ export class MilkyWaySky {
     quadScene.add(quadMesh);
     const dummyCam = new THREE.Camera();
 
-    const prevTarget = renderer.getRenderTarget();
-    const prevAutoClear = renderer.autoClear;
-    renderer.autoClear = true;
+    return {cubeTarget, noise3D, bakeMat, triGeo, quadScene, dummyCam};
+  }
 
-    for (let face = 0; face < 6; face++) {
-      bakeMat.uniforms.uFaceIndex!.value = face;
-      renderer.setRenderTarget(this.cubeTarget, face);
-      renderer.render(quadScene, dummyCam);
-    }
-
-    renderer.setRenderTarget(prevTarget);
-    renderer.autoClear = prevAutoClear;
-
-    triGeo.dispose();
-    bakeMat.dispose();
-    noise3D.dispose();
-
+  private attachSkyboxTexture(texture: THREE.CubeTexture): void {
     if (!this.skyboxMesh) {
       const boxGeo = new THREE.BoxGeometry(500, 500, 500);
       this.skyboxMat = new THREE.RawShaderMaterial({
@@ -605,7 +660,7 @@ export class MilkyWaySky {
         depthTest: false,
         depthWrite: false,
         uniforms: {
-          uSkyCube: {value: this.cubeTarget.texture},
+          uSkyCube: {value: texture},
         },
       });
       this.skyboxMesh = new THREE.Mesh(boxGeo, this.skyboxMat);
@@ -614,8 +669,66 @@ export class MilkyWaySky {
       this.skyboxMesh.raycast = () => {};
       this.group.add(this.skyboxMesh);
     } else if (this.skyboxMat) {
-      this.skyboxMat.uniforms.uSkyCube!.value = this.cubeTarget.texture;
+      this.skyboxMat.uniforms.uSkyCube!.value = texture;
     }
+  }
+
+  private startIncrementalBake(seatKey: string): void {
+    this.cancelPendingBake();
+    const galFromLocal = buildGalacticFromLocalMatrix(seatKey);
+    const localFromGal = galFromLocal.clone().transpose();
+    try {
+      const noiseField = getNoiseField();
+      const pipeline = this.createBakePipeline(galFromLocal, noiseField.bytes);
+      this.pendingBake = {
+        ...pipeline,
+        nextFace: 0,
+        localFromGal,
+      };
+    } catch {
+      this.cancelPendingBake();
+    }
+  }
+
+  private rebuildForSeat(seatKey: string, renderer: THREE.WebGLRenderer): void {
+    this.cancelPendingBake();
+    this.seatKey = seatKey;
+    const galFromLocal = buildGalacticFromLocalMatrix(seatKey);
+    const localFromGal = galFromLocal.clone().transpose();
+
+    try {
+      const noiseField = getNoiseField();
+      this.bakeCubemap(renderer, galFromLocal, noiseField.bytes);
+      this.buildResolvedStarfield(localFromGal, renderer.getPixelRatio(), noiseField.sample);
+    } catch {
+      // Degrade gracefully if an environment lacks WebGL2 3D textures or cubemap FBO support.
+    }
+  }
+
+  private bakeCubemap(renderer: THREE.WebGLRenderer, galFromLocal: THREE.Matrix3, noiseBytes: Uint8Array): void {
+    const {cubeTarget, noise3D, bakeMat, triGeo, quadScene, dummyCam} = this.createBakePipeline(galFromLocal, noiseBytes);
+
+    const prevTarget = renderer.getRenderTarget();
+    const prevAutoClear = renderer.autoClear;
+    renderer.autoClear = true;
+
+    for (let face = 0; face < 6; face++) {
+      bakeMat.uniforms.uFaceIndex!.value = face;
+      renderer.setRenderTarget(cubeTarget, face);
+      renderer.render(quadScene, dummyCam);
+    }
+
+    renderer.setRenderTarget(prevTarget);
+    renderer.autoClear = prevAutoClear;
+
+    triGeo.dispose();
+    bakeMat.dispose();
+    noise3D.dispose();
+
+    const prevCube = this.cubeTarget;
+    this.cubeTarget = cubeTarget;
+    this.attachSkyboxTexture(this.cubeTarget.texture);
+    prevCube?.dispose();
   }
 
   private buildResolvedStarfield(
@@ -745,6 +858,7 @@ export class MilkyWaySky {
   }
 
   dispose(): void {
+    this.cancelPendingBake();
     this.skyboxMesh?.geometry.dispose();
     this.skyboxMat?.dispose();
     this.starPoints?.geometry.dispose();

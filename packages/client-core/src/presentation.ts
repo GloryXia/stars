@@ -117,7 +117,11 @@ export function nextQuality(
     return tier;
   const index = QUALITY_TIERS.indexOf(tier);
   const frameBudget = 1000 / BUDGETS[tier].maxFps;
-  if (frameMs > frameBudget * 1.5 || renderMs > frameBudget * 0.8) {
+  const cpuHeavy = renderMs > frameBudget * 0.8;
+  const severelySlow = frameMs > Math.max(40, frameBudget * 1.5);
+  const moderateDropWithLoad =
+    frameMs > frameBudget * 1.5 && renderMs >= frameBudget * 0.3;
+  if (cpuHeavy || severelySlow || moderateDropWithLoad) {
     return QUALITY_TIERS[Math.max(0, index - 1)]!;
   }
   if (

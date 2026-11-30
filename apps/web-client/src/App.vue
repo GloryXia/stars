@@ -9,16 +9,28 @@ import {
   type AchievementId, type SeatCommandEnvelope,
 } from '@stars/contracts';
 import { detectLocale, saveLocale, translate, type TranslationKey } from '@stars/i18n';
-import type { MapMode } from './presentation.js';
+import type { MapMode, ObservatoryEvent } from './presentation.js';
+import { ObservatoryAudio } from './audio.js';
 import { LOCAL_SEAT_TOKEN, gameTransport, readJson, resetLocalCivilization, uuidv7 } from './transport.js';
 import ObservatoryPanel from './ObservatoryPanel.vue';
 import SeatPanel from './SeatPanel.vue';
+import DysonPanel from './DysonPanel.vue';
 import ConstructionPanel from './ConstructionPanel.vue';
 import SurveyPanel from './SurveyPanel.vue';
 import WavefrontPanel from './WavefrontPanel.vue';
 import OperationsPanel from './OperationsPanel.vue';
 import HazardPanel from './HazardPanel.vue';
 import SentinelPanel from './SentinelPanel.vue';
+import {
+  UiField,
+  UiInput,
+  UiSegmented,
+  UiSelect,
+  hasOpenUiOverlay,
+  isInteractiveUiTarget,
+  type UiSegmentOption,
+  type UiSelectOption,
+} from './ui/index.js';
 
 // Replay is isolated in its own lazy-loaded module and never mounted on the primary game HUD.
 const ReplayModule = defineAsyncComponent(() => import('./replay/ReplayModule.vue'));
@@ -66,6 +78,19 @@ const locale = ref(detectLocale());
 const t = (key: TranslationKey) => translate(locale.value, key);
 watch(locale, value => { document.documentElement.lang = value; saveLocale(value); }, { immediate: true });
 
+const qualityOptions = computed<UiSelectOption<QualityPreference>[]>(() => [
+  { value: 'auto', label: t('qualityAuto') },
+  ...QUALITY_TIERS.map(tierOpt => ({ value: tierOpt, label: t(qualityLabels[tierOpt]) })),
+]);
+const languageOptions: readonly UiSelectOption<'zh-CN' | 'en'>[] = [
+  { value: 'zh-CN', label: '中文', meta: 'ZH' },
+  { value: 'en', label: 'English', meta: 'EN' },
+];
+const viewModeOptions = computed<UiSegmentOption<MapMode>[]>(() => [
+  { value: 'bubble', label: t('bubble'), id: 'bubble' },
+  { value: 'celestial', label: t('celestial'), id: 'celestial' },
+]);
+
 // Module routing (?module=replay opens the isolated ReplayModule; default '/' is strictly the live game)
 const inReplayModule = ref(typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('module') === 'replay');
 function enterReplayModule() {
@@ -112,12 +137,150 @@ const graphicsState = ref<{ graphics: boolean; tier: QualityTier; status: Transl
   status: 'graphicsLoading',
 });
 const stargaze = ref(false);
+const escHintVisible = ref(false);
+const drawerExpanded = ref(false);
+let escHintTimer: number | undefined;
+
+// Procedural Web Audio (default OFF, persisted in localStorage)
+const audio = new ObservatoryAudio();
+const audioEnabled = ref(audio.isEnabled);
+function toggleAudio() {
+  audioEnabled.value = !audioEnabled.value;
+  audio.setEnabled(audioEnabled.value);
+}
+
+// Reduced Motion preference (OS media query + explicit user override)
+type MotionPreference = 'auto' | 'reduce' | 'full';
+const savedMotion = (() => {
+  try {
+    const v = localStorage.getItem('stars.reducedMotion');
+    if (v === 'auto' || v === 'reduce' || v === 'full') return v;
+  } catch { /* optional */ }
+  return 'auto';
+})();
+const motionPref = ref<MotionPreference>(savedMotion);
+const systemReducedMotion = ref(typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+const reducedMotion = computed(() =>
+  motionPref.value === 'reduce' ? true : motionPref.value === 'full' ? false : systemReducedMotion.value
+);
+watch(motionPref, val => {
+  try { localStorage.setItem('stars.reducedMotion', val); } catch { /* optional */ }
+});
+watch(reducedMotion, val => {
+  document.documentElement.dataset.reducedMotion = val ? 'true' : 'false';
+}, { immediate: true });
+
+// Loading quote veil (§11.3) — shows one calm serif quote while 3D initializes
+const loadingQuotes: readonly TranslationKey[] = ['quote1', 'quote2', 'quote3', 'quote4', 'quote5', 'quote6'];
+const loadingQuoteKey = ref<TranslationKey>(loadingQuotes[Math.floor(Math.random() * loadingQuotes.length)] ?? 'quote1');
+const loadingVeilVisible = ref(true);
+const loadingMountedAt = typeof performance !== 'undefined' ? performance.now() : 0;
+let loadingVeilTimer: number | undefined;
+watch(() => graphicsState.value.graphics, ready => {
+  if (!ready || !loadingVeilVisible.value) return;
+  const elapsed = typeof performance !== 'undefined' ? performance.now() - loadingMountedAt : 600;
+  const delay = reducedMotion.value ? 0 : Math.max(0, 420 - elapsed);
+  window.clearTimeout(loadingVeilTimer);
+  loadingVeilTimer = window.setTimeout(() => { loadingVeilVisible.value = false; }, delay);
+});
+
+// Pending Light-Letters drawer (offline return summary + arrived receipts/wavefronts/completed works)
+interface LightLetterItem {
+  id: string;
+  kind: 'receipt' | 'timeout' | 'wavefront' | 'work' | 'offline';
+  title: string;
+  detail: string;
+  simYear: string;
+}
+const pendingLightLetters = ref<LightLetterItem[]>([]);
+const lightLettersOpen = ref(false);
+let offlineCheckedSeat = '';
+let prevActiveWorkDim: string | undefined;
+
+function pushLightLetter(item: Omit<LightLetterItem, 'id' | 'simYear'>) {
+  pendingLightLetters.value = [
+    {
+      ...item,
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      simYear: simYearText.value,
+    },
+    ...pendingLightLetters.value,
+  ].slice(0, 24);
+}
+
+function developAllLightLetters() {
+  audio.playClick();
+  pendingLightLetters.value = [];
+  lightLettersOpen.value = false;
+  persistLastSeen();
+}
+
+function persistLastSeen() {
+  const v = view.value;
+  if (!v) return;
+  try {
+    localStorage.setItem('stars.lastSeen', JSON.stringify({
+      seat: `${v.epoch_id}:${v.seat_id}:${v.civ_gen}`,
+      tSimS: v.t_sim_s,
+      ts: Date.now(),
+    }));
+  } catch { /* optional */ }
+}
+
+function onObservatoryEvent(ev: ObservatoryEvent) {
+  if (ev.kind === 'receipt') {
+    audio.playArrival();
+    const ageStr = ev.ageYr !== undefined
+      ? (locale.value === 'zh-CN' ? `采样于 ${ev.ageYr.toFixed(1)} 年前` : `Sampled ${ev.ageYr.toFixed(1)} yr ago`)
+      : '';
+    pushLightLetter({
+      kind: 'receipt',
+      title: `${ev.label} · ${t('lightLetterReceipt')}`,
+      detail: ageStr || t('confirmedHint'),
+    });
+  } else if (ev.kind === 'timeout') {
+    audio.playTimeout();
+    pushLightLetter({
+      kind: 'timeout',
+      title: `${ev.label} · ${t('lightLetterTimeout')}`,
+      detail: t('timeoutHint'),
+    });
+  } else if (ev.kind === 'wavefront') {
+    audio.playWavefront();
+    pushLightLetter({
+      kind: 'wavefront',
+      title: `${ev.label} · ${t('lightLetterWavefront')}`,
+      detail: t('wavefrontHeading'),
+    });
+  }
+}
+
+// Contextual command feedback toast with light-travel ETA
+const orderToast = ref('');
+let orderToastTimer: number | undefined;
+function showOrderToast(message: string) {
+  orderToast.value = message;
+  window.clearTimeout(orderToastTimer);
+  orderToastTimer = window.setTimeout(() => { orderToast.value = ''; }, 4400);
+}
+
+watch(stargaze, enabled => {
+  window.clearTimeout(escHintTimer);
+  if (enabled) {
+    lightLettersOpen.value = false;
+    escHintVisible.value = true;
+    escHintTimer = window.setTimeout(() => { escHintVisible.value = false; }, 2200);
+  } else {
+    escHintVisible.value = false;
+  }
+});
 
 // Multi-level strategy navigation state
-const activeMenu = ref<PrimaryMenu | null>(typeof window !== 'undefined' && window.innerWidth <= 760 ? null : 'works');
+const activeMenu = ref<PrimaryMenu | null>(typeof window !== 'undefined' && window.innerWidth <= 860 ? null : 'works');
+watch(activeMenu, () => { drawerExpanded.value = false; });
 const networkTab = ref<'expedition' | 'survey' | 'logistics'>('expedition');
-const observatoryTab = ref<'wavefronts' | 'progress'>('wavefronts');
-const worksTab = ref<'queue' | 'capabilities' | 'plan' | 'stability'>('queue');
+const observatoryTab = ref<'wavefronts' | 'progress' | 'photometry'>('wavefronts');
+const worksTab = ref<'queue' | 'capabilities' | 'plan' | 'stability' | 'swarm'>('queue');
 const defenseTab = ref<'stealth' | 'hazards' | 'sentinel'>('stealth');
 const systemTab = ref<'display' | 'account' | 'replay'>('display');
 const surveyNode = ref('A');
@@ -132,7 +295,7 @@ const invalidPayload = computed(() => requestedPayload.value !== undefined &&
 const catalog = computed(() => state.value.catalog);
 const view = computed(() => state.value.view);
 const nowSim = computed(() => view.value?.t_sim_s ?? 0);
-const simYearText = computed(() => (nowSim.value / SIM_SECONDS_PER_YEAR).toFixed(2));
+const simYearText = computed(() => (nowSim.value / SIM_SECONDS_PER_YEAR).toFixed(1));
 const constructionKey = computed(() => view.value ? `${sessionOrigin.value}/${view.value.epoch_id}/${view.value.seat_id}/${view.value.civ_gen}` : 'unavailable');
 
 watch([constructionKey, selected], () => { payloadInput.value = ''; });
@@ -140,6 +303,47 @@ watch(constructionKey, () => {
   selected.value = undefined;
   accepted.value = false;
   confirmLocalReset.value = false;
+  prevActiveWorkDim = undefined;
+});
+watch(view, v => {
+  if (!v) return;
+  const seatKey = `${v.epoch_id}:${v.seat_id}:${v.civ_gen}`;
+  // Check offline return elapsed sim-time once per seat load
+  if (offlineCheckedSeat !== seatKey) {
+    offlineCheckedSeat = seatKey;
+    try {
+      const raw = localStorage.getItem('stars.lastSeen');
+      if (raw) {
+        const parsed = JSON.parse(raw) as { seat?: string; tSimS?: number; ts?: number };
+        if (parsed.seat === seatKey && typeof parsed.tSimS === 'number' && typeof parsed.ts === 'number') {
+          const deltaYr = (v.t_sim_s - parsed.tSimS) / SIM_SECONDS_PER_YEAR;
+          const awayMin = (Date.now() - parsed.ts) / 60000;
+          if (deltaYr >= 2 || awayMin >= 2) {
+            pushLightLetter({
+              kind: 'offline',
+              title: t('lightLetterOfflineSummary'),
+              detail: locale.value === 'zh-CN'
+                ? `离席期间银河已平稳流逝 ${deltaYr.toFixed(1)} 模拟年`
+                : `${deltaYr.toFixed(1)} sim yr elapsed smoothly while away`,
+            });
+          }
+        }
+      }
+    } catch { /* optional */ }
+    persistLastSeen();
+  }
+  // Detect completed construction for light-letter log + soft chime
+  const actDim = v['self.telemetry']?.active_construction?.dimension;
+  if (prevActiveWorkDim && !actDim) {
+    const key: TranslationKey = prevActiveWorkDim === 'persist' ? 'persistTech' : (prevActiveWorkDim as TranslationKey);
+    audio.playArrival();
+    pushLightLetter({
+      kind: 'work',
+      title: t('lightLetterWorkDone'),
+      detail: t(key),
+    });
+  }
+  prevActiveWorkDim = actDim;
 });
 watch(selected, id => {
   if (id) surveyNode.value = id;
@@ -207,11 +411,48 @@ const b1Countdown = computed(() => {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 });
 const defenseAlert = computed(() => !!b1Warning.value || (telemetry.value?.stealth?.heat_sink_pct ?? 0) >= 90);
-const sdiAlert = computed(() => (telemetry.value?.sdi_total ?? 0) >= 65 || !!view.value?.['extinction.report'].extinct);
-const homeStockShort = computed(() => {
-  const hf = view.value?.['self.network'].home_freight;
-  if (hf) return `${hf.stock.toFixed(0)} t`;
-  return telemetry.value ? `${telemetry.value.n_worlds}/4 ${t('worlds')}` : '—';
+const sdiAlert = computed(() => (telemetry.value?.sdi_total ?? 0) >= 90 || !!view.value?.['extinction.report'].extinct);
+const sdiWarn = computed(() => (telemetry.value?.sdi_total ?? 0) >= 38 && (telemetry.value?.sdi_total ?? 0) < 90);
+const sdiPct = computed(() => Math.min(100, Math.max(0, telemetry.value?.sdi_total ?? 0)));
+const heatPct = computed(() => Math.min(100, Math.max(0, telemetry.value?.stealth?.heat_sink_pct ?? 0)));
+
+// Light-Cone Causality Arc (active expedition / pending receipt -> linear progress; fallback -> 5-slot build queue axis)
+const activeCausality = computed(() => {
+  const net = view.value?.['self.network'];
+  if (!net) return undefined;
+  const exp = net.active_expeditions.find(e => e.status === 'in_flight') ?? net.active_expeditions.at(-1);
+  const req = net.pending_frontier_requests.at(-1);
+  if (!exp && !req) return undefined;
+  if (exp) {
+    const t0 = exp.t_launch_sim_s;
+    const tArrive = exp.eta_sim_s;
+    const distLy = Math.hypot(
+      exp.target_local_pos_vec3[0] - exp.origin_local_pos_vec3[0],
+      exp.target_local_pos_vec3[1] - exp.origin_local_pos_vec3[1],
+      exp.target_local_pos_vec3[2] - exp.origin_local_pos_vec3[2],
+    );
+    const lightS = distLy * SIM_SECONDS_PER_YEAR;
+    const tAuth = t0 + lightS;
+    const tReceipt = tArrive + lightS;
+    const total = Math.max(1, tReceipt - t0);
+    const frac = Math.max(0, Math.min(1, (nowSim.value - t0) / total));
+    const yr = (s: number) => `${((s - t0) / SIM_SECONDS_PER_YEAR).toFixed(1)}${locale.value === 'zh-CN' ? '年' : 'yr'}`;
+    return {
+      target: exp.target_node_id,
+      progress: frac,
+      milestones: [
+        { key: 'arcDispatched' as TranslationKey, time: 'T+0', state: 'done' as const },
+        { key: 'arcAuthorized' as TranslationKey, time: yr(tAuth), state: nowSim.value >= tAuth ? 'done' as const : 'active' as const },
+        { key: 'arcArrival' as TranslationKey, time: yr(tArrive), state: nowSim.value >= tArrive ? 'done' as const : nowSim.value >= tAuth ? 'active' as const : 'pending' as const },
+        { key: 'arcReceipt' as TranslationKey, time: yr(tReceipt), state: nowSim.value >= tReceipt ? 'done' as const : nowSim.value >= tArrive ? 'active' as const : 'pending' as const },
+      ],
+    };
+  }
+  return undefined;
+});
+const queueAxisSlots = computed(() => {
+  const q = telemetry.value?.build_queue ?? [];
+  return Array.from({ length: 5 }, (_, i) => q[i]);
 });
 const activeWorkShort = computed(() => {
   const act = telemetry.value?.active_construction;
@@ -235,14 +476,16 @@ function jumpTo(menu: PrimaryMenu, sub?: string) {
   stargaze.value = false;
   activeMenu.value = menu;
   if (menu === 'network' && (sub === 'expedition' || sub === 'survey' || sub === 'logistics')) networkTab.value = sub;
-  if (menu === 'observatory' && (sub === 'wavefronts' || sub === 'progress')) observatoryTab.value = sub;
-  if (menu === 'works' && (sub === 'queue' || sub === 'capabilities' || sub === 'plan' || sub === 'stability')) worksTab.value = sub;
+  if (menu === 'observatory' && (sub === 'wavefronts' || sub === 'progress' || sub === 'photometry')) observatoryTab.value = sub;
+  if (menu === 'works' && (sub === 'queue' || sub === 'capabilities' || sub === 'plan' || sub === 'stability' || sub === 'swarm')) worksTab.value = sub;
   if (menu === 'defense' && (sub === 'stealth' || sub === 'hazards' || sub === 'sentinel')) defenseTab.value = sub;
   if (menu === 'system' && (sub === 'display' || sub === 'account' || sub === 'replay')) systemTab.value = sub;
   if (window.innerWidth <= 960) selected.value = undefined;
 }
 
 function selectStar(id: string | undefined) {
+  audio.unlockIfEnabled();
+  if (id && id !== selected.value) audio.playClick();
   selected.value = id;
   if (id) {
     surveyNode.value = id;
@@ -251,15 +494,16 @@ function selectStar(id: string | undefined) {
 }
 
 function onKey(event: KeyboardEvent) {
-  if (inReplayModule.value) return;
+  if (inReplayModule.value || event.defaultPrevented) return;
   if (event.key === 'Escape') {
+    if (hasOpenUiOverlay()) return;
+    if (lightLettersOpen.value) { lightLettersOpen.value = false; return; }
     if (selected.value) { selected.value = undefined; return; }
     if (activeMenu.value !== null) { activeMenu.value = null; return; }
     if (stargaze.value) { stargaze.value = false; return; }
     return;
   }
-  const el = event.target;
-  if (el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement || event.metaKey || event.ctrlKey || event.altKey) {
+  if (isInteractiveUiTarget(event.target) || event.metaKey || event.ctrlKey || event.altKey) {
     return;
   }
   const menuByDigit: Record<string, PrimaryMenu> = {
@@ -269,10 +513,47 @@ function onKey(event: KeyboardEvent) {
   if (targetMenu && !stargaze.value) toggleMenu(targetMenu);
 }
 
+function distanceToCatalogStar(nodeId: string): number | undefined {
+  const core = catalog.value.find(c => c.catalog_id === coreNodeId.value) ?? catalog.value[0];
+  const target = catalog.value.find(c => c.catalog_id === nodeId);
+  if (!core || !target || core.catalog_id === target.catalog_id) return undefined;
+  return Math.hypot(
+    target.local_pos_vec3[0] - core.local_pos_vec3[0],
+    target.local_pos_vec3[1] - core.local_pos_vec3[1],
+    target.local_pos_vec3[2] - core.local_pos_vec3[2],
+  );
+}
+
 async function send(action?: SeatCommandEnvelope['action']): Promise<boolean> {
+  audio.unlockIfEnabled();
   accepted.value = false;
+  const activeRoute = action?.type === 'dispatch_expedition' ? route.value : undefined;
   const result = await session.send(action);
   accepted.value = result;
+  if (result && action) {
+    audio.playClick();
+    const yrUnit = locale.value === 'zh-CN' ? '年' : 'yr';
+    if (action.type === 'dispatch_expedition' && activeRoute) {
+      const etaYr = activeRoute.distanceLy * 10 + activeRoute.distanceLy;
+      showOrderToast(`${t('orderSentEta')} ${etaYr.toFixed(1)} ${yrUnit}`);
+    } else if ((action.type === 'set_node_coordination' || action.type === 'request_station_access') && 'node_id' in action) {
+      const dist = distanceToCatalogStar(action.node_id);
+      if (dist !== undefined) {
+        showOrderToast(`${t('orderSentEta')} ${(dist * 2).toFixed(1)} ${yrUnit}`);
+      } else {
+        showOrderToast(t('orderSentInstant'));
+      }
+    } else if (action.type === 'emit_directed_ray' && action.options?.target_node_id) {
+      const dist = distanceToCatalogStar(action.options.target_node_id);
+      if (dist !== undefined) {
+        showOrderToast(`${t('orderSentEta')} ${dist.toFixed(1)} ${yrUnit}`);
+      } else {
+        showOrderToast(t('orderSentInstant'));
+      }
+    } else {
+      showOrderToast(t('orderSentInstant'));
+    }
+  }
   return result;
 }
 async function dispatch() {
@@ -388,19 +669,35 @@ watch([() => state.value.error, blocked], ([error, isBlocked]) => {
 });
 
 let pollTimer: number | undefined;
+let seenTimer: number | undefined;
+let motionMq: MediaQueryList | undefined;
+const onMotionChange = (e: MediaQueryListEvent) => { systemReducedMotion.value = e.matches; };
 onMounted(() => {
+  motionMq = window.matchMedia('(prefers-reduced-motion: reduce)');
+  motionMq.addEventListener('change', onMotionChange);
   pollTimer = window.setInterval(() => {
     if (!document.hidden && !authBusy.value && !inReplayModule.value) void session.refresh();
   }, 1000);
+  seenTimer = window.setInterval(persistLastSeen, 15000);
+  // Fallback dismiss for loading veil in case WebGL takes longer
+  loadingVeilTimer = window.setTimeout(() => { loadingVeilVisible.value = false; }, 1800);
   document.addEventListener('keydown', onKey);
   window.addEventListener('popstate', onPopState);
+  window.addEventListener('beforeunload', persistLastSeen);
   void bootstrapSession();
 });
 onUnmounted(() => {
   unsubscribe();
+  audio.dispose();
+  motionMq?.removeEventListener('change', onMotionChange);
   window.clearInterval(pollTimer);
+  window.clearInterval(seenTimer);
+  window.clearTimeout(escHintTimer);
+  window.clearTimeout(loadingVeilTimer);
+  window.clearTimeout(orderToastTimer);
   document.removeEventListener('keydown', onKey);
   window.removeEventListener('popstate', onPopState);
+  window.removeEventListener('beforeunload', persistLastSeen);
 });
 </script>
 
@@ -413,8 +710,8 @@ onUnmounted(() => {
     @locale-change="locale = $event"
   />
 
-  <!-- Primary Strategy Game Interface (Zero Replay Clutter) -->
-  <div v-else class="game-shell" :class="{ 'is-stargaze': stargaze }">
+  <!-- Primary Strategy Game Interface (Art Direction v0.4) -->
+  <div v-else class="game-shell" :class="{ 'is-stargaze': stargaze, 'has-pending-letters': pendingLightLetters.length > 0 }">
     <ObservatoryPanel
       v-model:mode="mapMode"
       v-model:diss-ring="dissRing"
@@ -424,84 +721,179 @@ onUnmounted(() => {
       :selected="selected"
       :now-sim="nowSim"
       :stargaze="stargaze"
+      :reduced-motion="reducedMotion"
+      :locale="locale"
       :t="t"
       @select="selectStar"
       @graphics-state="graphicsState = $event"
+      @observatory-event="onObservatoryEvent"
     />
 
-    <!-- Top Grand-Strategy Telemetry & View Control Bar -->
-    <header class="hud-topbar">
+    <!-- Loading Quote Veil (§11.3) — fades out smoothly once 3D star map is ready -->
+    <Transition name="veil-fade">
+      <div v-if="loadingVeilVisible" class="loading-veil" role="status" aria-live="polite">
+        <div class="loading-veil-inner">
+          <svg class="loading-veil-mark" viewBox="0 0 64 64" width="32" height="32" fill="none" aria-hidden="true">
+            <line x1="12" y1="12" x2="52" y2="52" stroke="#EAF2FF" stroke-width="1.3"/>
+            <line x1="52" y1="12" x2="12" y2="52" stroke="#EAF2FF" stroke-width="1.3"/>
+            <circle cx="32" cy="32" r="2" fill="#EAF2FF"/>
+            <circle cx="50" cy="27" r="2.6" fill="#6FE3FF"/>
+          </svg>
+          <p class="loading-veil-quote">{{ t(loadingQuoteKey) }}</p>
+          <span class="loading-veil-source">{{ t('quoteSource') }}</span>
+        </div>
+      </div>
+    </Transition>
+
+    <!-- Pure Sky Ghost Exit Control & Auto-Fading Hint -->
+    <template v-if="stargaze">
+      <button id="toggle-stargaze" type="button" class="pure-sky-ghost"
+        :aria-label="t('exitStargaze')" :title="t('exitStargaze')" @click="stargaze = false">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M17.94 17.94A10.94 10.94 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/>
+          <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/>
+          <line x1="1" y1="1" x2="23" y2="23"/>
+        </svg>
+      </button>
+      <div v-if="escHintVisible" class="pure-sky-esc-toast" role="status">{{ t('escExitPureSky') }}</div>
+    </template>
+
+    <!-- Top Avionics Telemetry Bar (Borderless, Gradient Fade, 3 Groups) -->
+    <header v-if="!stargaze" class="hud-topbar">
       <div class="topbar-brand">
-        <svg class="brand-emblem" viewBox="0 0 40 40" aria-hidden="true">
-          <path d="M8 4 32 36M32 4 8 36M8 4H32M8 36H32" />
-          <circle cx="33" cy="17" r="2.2" />
+        <svg class="brand-emblem" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <line x1="32" y1="6" x2="32" y2="58" stroke="#9AA9BA" stroke-opacity="0.26" stroke-width="1.2"/>
+          <line x1="6" y1="32" x2="58" y2="32" stroke="#9AA9BA" stroke-opacity="0.26" stroke-width="1.2" stroke-dasharray="2.5 4"/>
+          <path d="M32 32 L10 10 L54 10 Z" fill="#EAF2FF" fill-opacity="0.09"/>
+          <path d="M32 32 L10 54 L54 54 Z" fill="#EAF2FF" fill-opacity="0.05"/>
+          <ellipse cx="32" cy="10" rx="22" ry="3.2" stroke="#EAF2FF" stroke-opacity="0.4" stroke-width="1.2"/>
+          <ellipse cx="32" cy="54" rx="22" ry="3.2" stroke="#EAF2FF" stroke-opacity="0.2" stroke-width="1.2" stroke-dasharray="2.5 3.5"/>
+          <line x1="10" y1="10" x2="54" y2="54" stroke="#EAF2FF" stroke-width="1.6"/>
+          <line x1="54" y1="10" x2="10" y2="54" stroke="#EAF2FF" stroke-width="1.6"/>
+          <circle cx="32" cy="32" r="2.4" fill="#EAF2FF"/>
+          <circle cx="52" cy="27" r="3" fill="#6FE3FF"/>
         </svg>
         <div class="brand-copy">
           <h1>{{ t('title') }}</h1>
           <div class="clock-inline" :title="t('scale')">
-            <strong id="clock">T+ {{ simYearText }} YR</strong>
-            <span id="source-label" class="source-pill" :data-online="isRemoteOnline">
-              {{ t(isRemoteOnline ? 'onlineSeat' : 'localSandbox') }}
-            </span>
+            <span class="clock-prefix">{{ t('time') }}</span>
+            <strong id="clock">T+ {{ simYearText }}</strong>
+            <span class="clock-unit">{{ t('simYearUnit') }}</span>
+            <span id="source-label" class="source-dot" :data-online="isRemoteOnline"
+              :title="t(isRemoteOnline ? 'onlineSeat' : 'localSandbox')"
+              :aria-label="t(isRemoteOnline ? 'onlineSeat' : 'localSandbox')"></span>
           </div>
         </div>
       </div>
 
-      <!-- Interactive Strategy Telemetry Pills -->
-      <div v-if="!stargaze" class="topbar-resources" role="toolbar" :aria-label="t('nextObjective')">
-        <button type="button" class="res-pill" :aria-pressed="activeMenu === 'network' && networkTab === 'expedition'"
-          @click="jumpTo('network', 'expedition')">
-          <span class="res-label">{{ t('confirmed') }}/{{ t('reachable') }}</span>
-          <strong class="res-val">{{ telemetry?.controlled_node_count ?? 0 }} / {{ telemetry?.known_reachable_node_count ?? catalog.length }}</strong>
-          <span v-if="(telemetry?.expeditions_in_flight_count ?? 0) > 0" class="pill-tag">{{ telemetry?.expeditions_in_flight_count }}↗</span>
-        </button>
+      <!-- Center Borderless 3-Cell Avionics Telemetry Strip + SDI/HEAT Dual Bars + Hover Popovers -->
+      <div class="topbar-telemetry" role="toolbar" :aria-label="t('nextObjective')">
+        <div class="tel-cell-wrap">
+          <button type="button" class="tel-cell" :aria-pressed="activeMenu === 'network' && networkTab === 'expedition'"
+            @click="jumpTo('network', 'expedition')">
+            <span class="tel-k">{{ t('nodesShort') }}</span>
+            <span class="tel-v">
+              <strong>{{ telemetry?.controlled_node_count ?? 0 }}</strong>
+              <span class="tel-unit">/ {{ Math.max(catalog.length, telemetry?.known_reachable_node_count ?? 0) }}</span>
+              <span v-if="(telemetry?.expeditions_in_flight_count ?? 0) > 0" class="tel-tag">{{ telemetry?.expeditions_in_flight_count }}↗</span>
+            </span>
+          </button>
+          <div class="tel-popover" role="tooltip">
+            <div class="tel-pop-title">{{ t('tipNodesTitle') }}</div>
+            <p class="tel-pop-desc">{{ t('tipNodesDesc') }}</p>
+            <div v-if="telemetry" class="tel-pop-meta">
+              <span>{{ t('confirmed') }}: {{ telemetry.controlled_node_count }}</span>
+              <span>{{ t('flights') }}: {{ telemetry.expeditions_in_flight_count }}</span>
+            </div>
+          </div>
+        </div>
 
-        <button type="button" class="res-pill" :aria-pressed="activeMenu === 'works' && worksTab === 'capabilities'"
-          @click="jumpTo('works', 'capabilities')">
-          <span class="res-label">K · {{ t('points') }}</span>
-          <strong class="res-val">{{ telemetry ? telemetry.k_value.toFixed(3) : '—' }} · {{ telemetry ? telemetry.evo_points_avail.toFixed(1) : '—' }}</strong>
-          <span v-if="telemetry?.k_tier" class="pill-tag">T{{ telemetry.k_tier }}</span>
-        </button>
+        <div class="tel-cell-wrap">
+          <button type="button" class="tel-cell" :aria-pressed="activeMenu === 'works' && worksTab === 'capabilities'"
+            @click="jumpTo('works', 'capabilities')">
+            <span class="tel-k">{{ t('pointsShort') }}</span>
+            <span class="tel-v">
+              <strong>{{ telemetry ? telemetry.evo_points_avail.toFixed(2) : '—' }}</strong>
+              <span v-if="telemetry?.k_tier" class="tel-tag">T{{ telemetry.k_tier }}</span>
+            </span>
+          </button>
+          <div class="tel-popover" role="tooltip">
+            <div class="tel-pop-title">{{ t('tipPointsTitle') }}</div>
+            <p class="tel-pop-desc">{{ t('tipPointsDesc') }}</p>
+            <div v-if="telemetry" class="tel-pop-meta">
+              <span>K {{ telemetry.k_value.toFixed(4) }}</span>
+              <span>{{ telemetry.v_e_rate_per_real_h.toFixed(2) }} {{ t('pointRate') }}</span>
+            </div>
+          </div>
+        </div>
 
-        <button type="button" class="res-pill hide-narrow" :aria-pressed="activeMenu === 'works' && worksTab === 'queue'"
-          @click="jumpTo('works', 'queue')">
-          <span class="res-label">{{ t('activeWork') }}</span>
-          <strong class="res-val">{{ activeWorkShort }}</strong>
-          <span class="pill-sub">{{ homeStockShort }}</span>
-        </button>
-
-        <button type="button" class="res-pill" :class="{ 'is-alert': sdiAlert }"
-          :aria-pressed="activeMenu === 'works' && worksTab === 'stability'"
-          @click="jumpTo('works', 'stability')">
-          <span class="res-label">SDI</span>
-          <strong class="res-val">{{ telemetry ? `${telemetry.sdi_total.toFixed(1)}%` : '—' }}</strong>
-        </button>
+        <div class="tel-cell-wrap">
+          <button type="button" class="tel-cell tel-dual" :class="{ 'is-alert': sdiAlert, 'is-warn': sdiWarn }"
+            :aria-pressed="activeMenu === 'works' && worksTab === 'stability'"
+            @click="jumpTo('works', 'stability')">
+            <div class="dual-row">
+              <span class="tel-k">SDI</span>
+              <div class="mini-track" aria-hidden="true">
+                <span class="mini-fill" :class="{ 'is-warn': sdiWarn, 'is-alert': sdiAlert }" :style="{ width: `${sdiPct}%` }"></span>
+                <span class="mini-tick" style="left: 38%"></span>
+              </div>
+              <strong class="dual-num">{{ telemetry ? `${telemetry.sdi_total.toFixed(0)}%` : '—' }}</strong>
+            </div>
+            <div class="dual-row">
+              <span class="tel-k">{{ t('heatShort') }}</span>
+              <div class="mini-track" aria-hidden="true">
+                <span class="mini-fill is-heat" :style="{ width: `${heatPct}%` }"></span>
+              </div>
+              <strong class="dual-num">{{ telemetry?.stealth ? `${heatPct.toFixed(0)}%` : '0%' }}</strong>
+            </div>
+          </button>
+          <div class="tel-popover" role="tooltip">
+            <div class="tel-pop-title">{{ t('tipSdiTitle') }}</div>
+            <p class="tel-pop-desc">{{ t('tipSdiDesc') }}</p>
+            <div v-if="telemetry" class="tel-pop-meta">
+              <span>SDI {{ telemetry.sdi_total.toFixed(1) }}%</span>
+              <span>{{ t('heatShort') }} {{ heatPct.toFixed(0) }}%</span>
+            </div>
+          </div>
+        </div>
       </div>
 
-      <!-- Right View Controls: Sliding Switches + Far-Right Segmented View Switcher -->
+      <!-- Right View Controls: Compact Mobile SDI Dot + View Segmented Switch + Audio Toggle + Unified Pure-Sky Eye Icon -->
       <div class="topbar-controls">
-        <div class="map-switches">
-          <button v-if="mapMode === 'bubble'" id="toggle-diss-ring" type="button" role="switch" class="switch-control"
-            :aria-checked="dissRing" @click="dissRing = !dissRing">
-            <span class="switch-label">{{ t('toggleDissRing') }}</span>
-            <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-          </button>
-          <button id="toggle-stargaze" type="button" role="switch" class="switch-control"
-            :aria-checked="stargaze" @click="stargaze = !stargaze">
-            <span class="switch-label">{{ t('stargazeMode') }}</span>
-            <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-          </button>
-        </div>
+        <button type="button" class="mobile-sdi-dot" :class="{ 'is-alert': sdiAlert, 'is-warn': sdiWarn }"
+          :aria-label="`SDI ${telemetry ? telemetry.sdi_total.toFixed(0) : 0}%`"
+          @click="jumpTo('works', 'stability')"></button>
 
-        <div class="segment" role="group" aria-label="View mode">
-          <button id="bubble" type="button" class="segment-btn" :aria-pressed="mapMode === 'bubble'" @click="mapMode = 'bubble'">{{ t('bubble') }}</button>
-          <button id="celestial" type="button" class="segment-btn" :aria-pressed="mapMode === 'celestial'" @click="mapMode = 'celestial'">{{ t('celestial') }}</button>
-        </div>
+        <UiSegmented v-model="mapMode" :options="viewModeOptions" aria-label="View mode" size="sm" />
+
+        <button id="toggle-audio" type="button" class="icon-btn audio-trigger"
+          :aria-pressed="audioEnabled" :aria-label="t(audioEnabled ? 'audioOn' : 'audioOff')" :title="t(audioEnabled ? 'audioOn' : 'audioOff')"
+          @click="toggleAudio">
+          <svg v-if="audioEnabled" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+            <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
+            <path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
+          </svg>
+          <svg v-else width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+            <line x1="23" y1="9" x2="17" y2="15"/>
+            <line x1="17" y1="9" x2="23" y2="15"/>
+          </svg>
+        </button>
+
+        <button id="toggle-stargaze" type="button" class="icon-btn pure-sky-trigger"
+          :aria-pressed="stargaze" :aria-label="t('stargazeMode')" :title="t('stargazeMode')"
+          @click="stargaze = true; audio.playClick()">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12Z"/>
+            <circle cx="12" cy="12" r="3"/>
+          </svg>
+        </button>
       </div>
     </header>
 
     <!-- Floating Priority Alerts & Command Feedback Strip -->
-    <div v-if="!stargaze && (b1Warning || tierStage === 'ready' || state.pending || requestError)" class="hud-alerts">
+    <div v-if="!stargaze && (b1Warning || tierStage === 'ready' || state.pending || requestError || orderToast)" class="hud-alerts">
       <div v-if="b1Warning" class="alert-pill danger">
         <span>⚠ {{ t('b1Warning') }} · <strong>{{ b1Countdown }}</strong></span>
         <button type="button" class="btn-xs" @click="jumpTo('defense', 'hazards')">{{ t('tabHazards') }}</button>
@@ -514,44 +906,58 @@ onUnmounted(() => {
         <p id="command-feedback" role="status">{{ state.pending ? t('pendingOrder') : requestError }}</p>
         <button id="retry-command" type="button" class="btn-xs" :hidden="!state.pending" :disabled="state.busy" @click="send()">{{ t('retryCommand') }}</button>
       </div>
+      <Transition name="panel-pop">
+        <div v-if="orderToast && !requestError && !state.pending" class="alert-pill toast-pill" role="status">
+          <span class="toast-dot" aria-hidden="true"></span>
+          <span>{{ orderToast }}</span>
+        </div>
+      </Transition>
     </div>
 
-    <!-- Left Multi-Level Strategy Command Dock -->
+    <!-- Mobile Backdrop Scrim (dims map 40% without blur when a sheet is open) -->
+    <div v-if="!stargaze && (activeMenu !== null || selected)" class="mobile-scrim"
+      @click="activeMenu = null; selected = undefined"></div>
+
+    <!-- Left Pure-Icon Command Rail (Desktop) / Bottom 5-Icon Tab Bar (Mobile) + Single-Layer Domain Drawer -->
     <div v-if="!stargaze" class="hud-dock">
       <nav class="command-rail" aria-label="Command domains">
-        <button id="nav-network" type="button" class="rail-btn" :aria-pressed="activeMenu === 'network'" @click="toggleMenu('network')">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2"/><path d="M8 16 16 8M8.5 18h7"/></svg>
-          <span class="rail-label">{{ t('navNetwork') }}</span>
+        <button id="nav-network" type="button" class="rail-btn" :aria-pressed="activeMenu === 'network'"
+          :aria-label="t('navNetwork')" :data-tooltip="`${t('navNetwork')} · 1`" @click="toggleMenu('network')">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="18" r="2.3"/><circle cx="18" cy="6" r="2.3"/><circle cx="18" cy="18" r="1.8"/><path d="M8 16 16 8M8.5 18h7"/></svg>
           <span v-if="networkBadge" class="rail-badge">{{ networkBadge }}</span>
         </button>
 
-        <button id="nav-observatory" type="button" class="rail-btn" :aria-pressed="activeMenu === 'observatory'" @click="toggleMenu('observatory')">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2"/></svg>
-          <span class="rail-label">{{ t('navObservatory') }}</span>
+        <button id="nav-observatory" type="button" class="rail-btn" :aria-pressed="activeMenu === 'observatory'"
+          :aria-label="t('navObservatory')" :data-tooltip="`${t('navObservatory')} · 2`" @click="toggleMenu('observatory')">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2"/></svg>
           <span v-if="wavefrontCount > 0 || tierStage === 'ready'" class="rail-badge">{{ tierStage === 'ready' ? '★' : wavefrontCount }}</span>
         </button>
 
-        <button id="nav-works" type="button" class="rail-btn" :aria-pressed="activeMenu === 'works'" @click="toggleMenu('works')">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="12 3 20 7.5 20 16.5 12 21 4 16.5 4 7.5"/><path d="M12 12 20 7.5M12 12v9M12 12 4 7.5"/></svg>
-          <span class="rail-label">{{ t('navWorks') }}</span>
+        <button id="nav-works" type="button" class="rail-btn" :aria-pressed="activeMenu === 'works'"
+          :aria-label="t('navWorks')" :data-tooltip="`${t('navWorks')} · 3`" @click="toggleMenu('works')">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="12 3 19.5 7.5 19.5 16.5 12 21 4.5 16.5 4.5 7.5"/><path d="M12 12 19.5 7.5M12 12v9M12 12 4.5 7.5"/></svg>
           <span v-if="worksBadge > 0" class="rail-badge">{{ worksBadge }}</span>
         </button>
 
-        <button id="nav-defense" type="button" class="rail-btn" :class="{ 'has-alert': defenseAlert }" :aria-pressed="activeMenu === 'defense'" @click="toggleMenu('defense')">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 19 6v6c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6l7-3Z"/><path d="M12 8v5M12 16h.01"/></svg>
-          <span class="rail-label">{{ t('navDefense') }}</span>
+        <button id="nav-defense" type="button" class="rail-btn" :class="{ 'has-alert': defenseAlert }" :aria-pressed="activeMenu === 'defense'"
+          :aria-label="t('navDefense')" :data-tooltip="`${t('navDefense')} · 4`" @click="toggleMenu('defense')">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 19 6v6c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6l7-3Z"/><path d="M12 8.5v4.5M12 16h.01"/></svg>
           <span v-if="defenseAlert" class="rail-badge alert">!</span>
         </button>
 
-        <button id="nav-system" type="button" class="rail-btn rail-bottom" :aria-pressed="activeMenu === 'system'" @click="toggleMenu('system')">
+        <button id="nav-system" type="button" class="rail-btn rail-bottom" :aria-pressed="activeMenu === 'system'"
+          :aria-label="t('navSystem')" :data-tooltip="`${t('navSystem')} · 5`" @click="toggleMenu('system')">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M14 5v4M4 12h4M12 12h8M8 10v4M4 17h12M20 17h0M16 15v4"/></svg>
-          <span class="rail-label">{{ t('navSystem') }}</span>
           <span v-if="authError" class="rail-badge alert">!</span>
         </button>
       </nav>
 
-      <!-- Level-2 Multi-Tab Domain Drawer -->
-      <section v-if="activeMenu !== null" class="hud-drawer" :aria-label="t(menuTitleKeys[activeMenu])">
+      <!-- Level-2 Single-Layer Domain Drawer (280 ms smooth transition) -->
+      <Transition name="drawer-slide">
+      <section v-if="activeMenu !== null" class="hud-drawer" :class="{ 'is-expanded': drawerExpanded }" :aria-label="t(menuTitleKeys[activeMenu])">
+        <button type="button" class="sheet-handle" :aria-label="t(menuTitleKeys[activeMenu])" @click="drawerExpanded = !drawerExpanded">
+          <span></span>
+        </button>
         <div class="drawer-header">
           <div class="drawer-title-group">
             <span class="eyebrow">{{ drawerEyebrow }}</span>
@@ -630,10 +1036,12 @@ onUnmounted(() => {
         <template v-else-if="activeMenu === 'observatory'">
           <div class="drawer-subtabs" role="tablist">
             <button type="button" role="tab" :aria-selected="observatoryTab === 'wavefronts'" @click="observatoryTab = 'wavefronts'">{{ t('tabWavefronts') }}</button>
+            <button v-if="view?.['self.dyson']" type="button" role="tab" :aria-selected="observatoryTab === 'photometry'" @click="observatoryTab = 'photometry'">{{ t('swObserve') }}</button>
             <button type="button" role="tab" :aria-selected="observatoryTab === 'progress'" @click="observatoryTab = 'progress'">{{ t('tabProgress') }}</button>
           </div>
           <div class="drawer-body">
-            <template v-if="observatoryTab === 'wavefronts'">
+            <DysonPanel v-if="observatoryTab==='photometry' && view?.['self.dyson']" mode="observe" :key="constructionKey" :catalog="catalog" :view="view" :writable="writable" :send="send" :t="t"/>
+            <template v-else-if="observatoryTab === 'wavefronts'">
               <WavefrontPanel v-if="telemetry?.telescope" :view="view" :writable="writable" :t="t"
                 @orient="(theta_deg, phi_deg, omega_deg2) => send({ type: 'orient_telescope', theta_deg, phi_deg, omega_deg2 })" />
               <div v-else class="hud-section">
@@ -676,12 +1084,14 @@ onUnmounted(() => {
         <template v-else-if="activeMenu === 'works'">
           <div class="drawer-subtabs" role="tablist">
             <button type="button" role="tab" :aria-selected="worksTab === 'queue'" @click="worksTab = 'queue'">{{ t('tabQueue') }}</button>
+            <button v-if="view?.['self.dyson']" type="button" role="tab" :aria-selected="worksTab === 'swarm'" @click="worksTab = 'swarm'">{{ t('swBuild') }}</button>
             <button type="button" role="tab" :aria-selected="worksTab === 'capabilities'" @click="worksTab = 'capabilities'">{{ t('tabCapabilities') }}</button>
             <button type="button" role="tab" :aria-selected="worksTab === 'plan'" @click="worksTab = 'plan'">{{ t('tabPlan') }}</button>
             <button type="button" role="tab" :aria-selected="worksTab === 'stability'" @click="worksTab = 'stability'">{{ t('tabStability') }}</button>
           </div>
           <div class="drawer-body">
-            <ConstructionPanel
+            <DysonPanel v-if="worksTab==='swarm' && view?.['self.dyson']" mode="build" :key="constructionKey" :catalog="catalog" :view="view" :writable="writable" :send="send" :t="t"/>
+            <ConstructionPanel v-else-if="worksTab!=='swarm'"
               :key="constructionKey"
               :sub-tab="worksTab"
               :view="view"
@@ -751,24 +1161,42 @@ onUnmounted(() => {
           <div class="drawer-body">
             <div v-if="systemTab === 'display'" class="hud-section">
               <div class="subblock stack-form">
-                <label class="field-label">
-                  <span>{{ t('quality') }}</span>
-                  <select id="quality" v-model="quality">
-                    <option value="auto">{{ t('qualityAuto') }}</option>
-                    <option v-for="tierOpt in QUALITY_TIERS" :key="tierOpt" :value="tierOpt">{{ t(qualityLabels[tierOpt]) }}</option>
-                  </select>
-                </label>
-                <p class="meta-line">{{ t(graphicsState.status) }}</p>
+                <UiField :label="t('quality')" for-id="quality" :hint="t(graphicsState.status)">
+                  <UiSelect id="quality" v-model="quality" :label="t('quality')" :options="qualityOptions" />
+                </UiField>
               </div>
 
               <div class="subblock stack-form">
-                <label class="field-label">
-                  <span>{{ t('language') }}</span>
-                  <select id="language" v-model="locale">
-                    <option value="zh-CN">中文</option>
-                    <option value="en">English</option>
-                  </select>
-                </label>
+                <UiField :label="t('language')" for-id="language">
+                  <UiSelect id="language" v-model="locale" :label="t('language')" :options="languageOptions" />
+                </UiField>
+              </div>
+
+              <div class="subblock stack-form">
+                <button id="system-toggle-audio" type="button" role="switch" class="layer-switch"
+                  :aria-checked="audioEnabled" @click="toggleAudio">
+                  <span>{{ t('audioLabel') }}</span>
+                  <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                </button>
+                <p class="meta-line">{{ t(audioEnabled ? 'audioOn' : 'audioOff') }}</p>
+              </div>
+
+              <div class="subblock stack-form">
+                <span class="subblock-title">{{ t('reducedMotion') }}</span>
+                <div class="avionics-radio-list" role="radiogroup" :aria-label="t('reducedMotion')">
+                  <button id="motion-auto" type="button" role="radio" class="avionics-radio-row" :aria-checked="motionPref === 'auto'" @click="motionPref = 'auto'; audio.playClick()">
+                    <span>{{ t('reducedMotionAuto') }}</span>
+                    <span v-if="motionPref === 'auto'" class="radio-row-active">●</span>
+                  </button>
+                  <button id="motion-reduce" type="button" role="radio" class="avionics-radio-row" :aria-checked="motionPref === 'reduce'" @click="motionPref = 'reduce'; audio.playClick()">
+                    <span>{{ t('reducedMotionOn') }}</span>
+                    <span v-if="motionPref === 'reduce'" class="radio-row-active">●</span>
+                  </button>
+                  <button id="motion-full" type="button" role="radio" class="avionics-radio-row" :aria-checked="motionPref === 'full'" @click="motionPref = 'full'; audio.playClick()">
+                    <span>{{ t('reducedMotionOff') }}</span>
+                    <span v-if="motionPref === 'full'" class="radio-row-active">●</span>
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -798,10 +1226,9 @@ onUnmounted(() => {
               <div v-if="!account" class="subblock">
                 <div class="subblock-title">{{ t('connection') }}</div>
                 <form id="connection-form" class="stack-form" @submit.prevent="connect">
-                  <label class="field-label">
-                    <span>{{ t('token') }}</span>
-                    <input id="token" v-model="token" type="password" autocomplete="off" spellcheck="false" required />
-                  </label>
+                  <UiField :label="t('token')" for-id="token">
+                    <UiInput id="token" v-model="token" type="password" autocomplete="off" :spellcheck="false" required />
+                  </UiField>
                   <div class="coordination-actions">
                     <button id="connect" type="submit" class="primary" :disabled="connecting || blocked">{{ t('connect') }}</button>
                     <button id="disconnect" type="button" :hidden="!isRemoteOnline && !connecting && !state.error" :disabled="blocked" @click="disconnect">{{ t('disconnect') }}</button>
@@ -827,9 +1254,74 @@ onUnmounted(() => {
           </div>
         </template>
       </section>
+      </Transition>
     </div>
 
-    <!-- Right Context-Sensitive Star Inspector Card -->
+    <!-- Bottom-Left Pending Light-Letters Capsule & Darkroom Photo-Paper Drawer -->
+    <div v-if="!stargaze && pendingLightLetters.length > 0" class="light-letters-anchor">
+      <Transition name="panel-pop">
+        <aside v-if="lightLettersOpen" class="light-letters-drawer" role="dialog" :aria-label="t('pendingLightLetters')">
+          <div class="ll-header">
+            <div>
+              <span class="eyebrow">DARKROOM · {{ pendingLightLetters.length }}</span>
+              <h3>{{ t('pendingLightLetters') }}</h3>
+            </div>
+            <button type="button" class="icon-close" :aria-label="t('close')" @click="lightLettersOpen = false">×</button>
+          </div>
+          <ul class="ll-list">
+            <li v-for="item in pendingLightLetters" :key="item.id" class="ll-item" :data-kind="item.kind">
+              <div class="ll-item-head">
+                <strong>{{ item.title }}</strong>
+                <span class="ll-time">T+ {{ item.simYear }}</span>
+              </div>
+              <p>{{ item.detail }}</p>
+            </li>
+          </ul>
+          <div class="ll-footer">
+            <button id="develop-light-letters" type="button" class="primary" @click="developAllLightLetters">
+              {{ t('developAll') }}
+            </button>
+          </div>
+        </aside>
+      </Transition>
+
+      <button id="pending-light-letters-btn" type="button" class="ll-capsule" :aria-expanded="lightLettersOpen"
+        @click="lightLettersOpen = !lightLettersOpen; audio.playClick()">
+        <span class="ll-dot" aria-hidden="true"></span>
+        <span>{{ t('pendingLightLetters') }}（{{ pendingLightLetters.length }}）</span>
+      </button>
+    </div>
+
+    <!-- Bottom-Center Light-Cone Causality Arc / 5-Slot Build Queue Axis (§9.2) -->
+    <div v-if="!stargaze && connected" class="causality-dock">
+      <div v-if="activeCausality" class="causality-arc" role="button" tabindex="0"
+        @click="jumpTo('network', 'expedition')" @keydown.enter="jumpTo('network', 'expedition')">
+        <svg class="arc-svg" viewBox="0 0 460 18" preserveAspectRatio="none" aria-hidden="true">
+          <path d="M 16 14 Q 230 2 444 14" fill="none" stroke="var(--rule)" stroke-width="1.1"/>
+          <path d="M 16 14 Q 230 2 444 14" fill="none" stroke="var(--self)" stroke-width="1.3"
+            pathLength="100" :stroke-dasharray="`${(activeCausality.progress * 100).toFixed(1)} 100`"/>
+        </svg>
+        <div class="arc-milestones">
+          <div v-for="m in activeCausality.milestones" :key="m.key" class="arc-point" :class="`is-${m.state}`">
+            <span class="arc-dot"></span>
+            <span class="arc-time">{{ m.time }}</span>
+            <span class="arc-name">{{ t(m.key) }}</span>
+          </div>
+        </div>
+      </div>
+
+      <button v-else type="button" class="queue-axis" @click="jumpTo('works', 'queue')">
+        <span class="axis-label">{{ t('buildQueueAxisTitle') }}</span>
+        <span class="axis-active">{{ activeWorkShort }}</span>
+        <span class="axis-slots" aria-hidden="true">
+          <span v-for="(slot, idx) in queueAxisSlots" :key="idx" class="axis-slot" :class="{ 'is-filled': !!slot }"></span>
+        </span>
+        <span class="axis-count">{{ telemetry?.build_queue.length ?? 0 }} / 5</span>
+      </button>
+    </div>
+
+    <!-- Right Context-Sensitive Star Inspector Card (280 ms smooth transition) -->
+    <Transition name="inspector-slide">
     <SeatPanel
       v-if="selected && !stargaze"
       v-model:payload-input="payloadInput"
@@ -854,5 +1346,6 @@ onUnmounted(() => {
       @access="(node_id, dispatch_t, term_years, share_survey, share_observations, allow_construction) => send({ type: 'request_station_access', node_id, dispatch_t, term_years, share_survey, ...(share_observations && { share_observations: true }), ...(allow_construction && { allow_construction: true }) })"
       @analyze="(node_id, site) => send({ type: 'analyze_survey', node_id, site, survey_revision: view?.['self.exploration']?.revision })"
     />
+    </Transition>
   </div>
 </template>

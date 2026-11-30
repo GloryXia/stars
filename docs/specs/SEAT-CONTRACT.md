@@ -67,6 +67,12 @@ export interface SeatCommandEnvelope {
 }
 ```
 
+### 戴森云建设与恒星测光
+
+本地工程世代接受 `build_dyson_batch`，使用建设分配权限；`plan` 保存本批次的用料、轨道、分布与散热参数。可选的 `replace_index` 引用自己的已投产批次，改建完工时结束旧批次。服务端保留历史投产、退役时刻，按通常的工程队列、库存、供给与幂等规则结算。
+
+`observe_star` 以 `station`、`target`、`band`、`interval_years`、`count` 安排测光；`stop_photometry` 向执行站发送停止指令。采样间隔最短一个模拟小时。`first_sample_years` 可选，表示测站就绪至首次采样的延迟，省略时等于一个间隔。`band=spectrum` 要求观测 Lv.3；读数中的 `spectrum` 包含两个谱带相对各自连续谱的额外吸收和误差（ppm），连续谱不足时为 null，其他模式和历史读数省略该字段。两项使用观测指向已有的控制权限。投影 `self.dyson` 返回自己的工程记录、供能、可用测站、采样计划、最近 512 份已收读数，以及在线巡天的匿名恒星目录。测站授权截止后，已收报告仍可查阅。每份报告包括三个时间戳、通量和误差，红外数据仅在对应波段成功采样时提供。在线服务在服务器内部将源端年代与观测站坐标换算到同一参考系。[建设和测光规则](../../DESIGN.md#dyson-swarm)
+
 ### 3.1 局内 11 项核心控制指令
 
 新世代另受理 `invest_capability {capability, points}`。能力名为 `energy`、`industry`、`information`、`space`、`organization` 或 `survival`，点数须为有限正数。该命令使用建设分配权限，服务端按席位版本、余额及幂等键一次扣账。新席位通过 `self.telemetry.capability_points` 展示六项累计投入。该字段缺失的旧席位继续运行其已有规则。

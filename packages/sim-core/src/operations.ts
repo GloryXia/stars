@@ -12,13 +12,21 @@ const integer = nonnegative.int().max(Number.MAX_SAFE_INTEGER);
 const vec3 = z.tuple([finite, finite, finite]);
 
 export const LY_M = 9.4607304725808e15;
-const ND_BEAM_POWER_W = 2.0e26;
+export const ND_BEAM_PROTOTYPE_POWER_W = 2.0e26;
+export const ND_BEAM_COHERENT_APERTURE_M = 3.0e10;
+export const ND_BEAM_INCOHERENT_APERTURE_M = 1.0e4;
 const ND_BEAM_EFF = 0.50;
 const ND_BEAM_LAMBDA_M = 1.0e-6;
-const ND_BEAM_APERTURE_M = 3.0e10;
 const ND_BEAM_DWELL_S = SIM_SECONDS_PER_YEAR;
 const ND_BEAM_PHI_KILL_0_J_M2 = 2.0e16;
 const KAPPA_LASER = 5e-4;
+
+export interface NicollDysonBeamOptions {
+  beam_power_w?: number;
+  aperture_m?: number;
+  vel_sigma_mps?: number;
+  dwell_s?: number;
+}
 
 export const aiArchetypeSchema = z.enum([
   'collapse_watcher',
@@ -43,6 +51,9 @@ export const inFlightStrikeSchema = z.object({
   target_pos_vec3: vec3,
   progenitor_unstable: z.boolean(),
   sigma_perp_m: nonnegative,
+  beam_power_w: nonnegative.optional(),
+  aperture_m: nonnegative.positive().optional(),
+  vel_sigma_mps: nonnegative.optional(),
   launch_sim_ms: integer,
   arrive_sim_ms: integer,
 }).strict();
@@ -112,16 +123,31 @@ export const operationsStateSchema = z.object({
 }).strict();
 export type OperationsState = z.infer<typeof operationsStateSchema>;
 
-/** Exact Strike Lv.4A Nicoll-Dyson phased-array dose closure (GDD §7.3). */
-export function nicollDysonDose(distLy: number, sigmaImpactPerpM: number, rPersistNode = 1) {
-  const dM = Math.max(0, distLy) * LY_M;
-  const r_diff_m = (1.22 * ND_BEAM_LAMBDA_M * dM) / ND_BEAM_APERTURE_M;
-  const r_spot_m = Math.max(r_diff_m, Math.max(1, sigmaImpactPerpM));
-  const tauLaser = KAPPA_LASER * Math.max(0, distLy);
-  const i_target_w_m2 = (ND_BEAM_POWER_W * ND_BEAM_EFF * Math.exp(-tauLaser)) / (Math.PI * r_spot_m * r_spot_m);
-  const phi_recv_j_m2 = i_target_w_m2 * ND_BEAM_DWELL_S;
+/**
+ * Nicoll-Dyson beam dose closure (GDD §7.3 & docs/specs/DYSON-THERMODYNAMICS-AND-BEAM.md).
+ * Defaults match the legacy §7.3 prototype benchmark; live local-engineering seats pass
+ * actual installed Dyson capture power, coherent/incoherent aperture, and transverse velocity error.
+ */
+export function nicollDysonDose(
+  distLy: number,
+  sigmaImpactPerpM: number,
+  rPersistNode = 1,
+  options: NicollDysonBeamOptions = {},
+) {
+  const safeDist = Math.max(0, distLy);
+  const dM = safeDist * LY_M;
+  const beamPowerW = options.beam_power_w ?? ND_BEAM_PROTOTYPE_POWER_W;
+  const apertureM = options.aperture_m ?? ND_BEAM_COHERENT_APERTURE_M;
+  const dwellS = options.dwell_s ?? ND_BEAM_DWELL_S;
+  const velSigmaMps = Math.max(0, options.vel_sigma_mps ?? 0);
+  const r_diff_m = (1.22 * ND_BEAM_LAMBDA_M * dM) / apertureM;
+  const r_lead_m = velSigmaMps * safeDist * SIM_SECONDS_PER_YEAR;
+  const r_spot_m = Math.max(r_diff_m, r_lead_m, Math.max(1, sigmaImpactPerpM));
+  const tauLaser = KAPPA_LASER * safeDist;
+  const i_target_w_m2 = (beamPowerW * ND_BEAM_EFF * Math.exp(-tauLaser)) / (Math.PI * r_spot_m * r_spot_m);
+  const phi_recv_j_m2 = i_target_w_m2 * dwellS;
   const phi_kill_j_m2 = ND_BEAM_PHI_KILL_0_J_M2 * Math.max(1, rPersistNode);
-  return { r_diff_m, r_spot_m, i_target_w_m2, phi_recv_j_m2, phi_kill_j_m2, kill: phi_recv_j_m2 >= phi_kill_j_m2 };
+  return { r_diff_m, r_lead_m, r_spot_m, i_target_w_m2, phi_recv_j_m2, phi_kill_j_m2, kill: phi_recv_j_m2 >= phi_kill_j_m2 };
 }
 
 export function sampleAiArchetype(u: number): AiArchetype {

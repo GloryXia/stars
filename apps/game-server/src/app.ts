@@ -1,4 +1,5 @@
 import Fastify, { LogController } from 'fastify';
+import { prepareStellarSurvey } from './stellar-survey.js';
 import { registerGameplayAdmin } from './gameplay-config.js';
 import { SeatNotFoundError, type DatabasePool } from '@stars/database';
 import { createHash, timingSafeEqual } from 'node:crypto';
@@ -37,7 +38,7 @@ export function createApp(options:AppOptions){
   }
   const now=options.now??Date.now;
   app.decorateRequest('player', null);
-  const load=(tx:SeatTransaction, player:WebPlayer)=>{
+  const load=async(tx:SeatTransaction, player:WebPlayer)=>{
     const saved=tx.snapshot as Partial<StoredState>;
     if(saved.simulation===undefined){
       if(Object.keys(saved).length)throw new Error('Unsupported persisted snapshot');
@@ -47,7 +48,9 @@ export function createApp(options:AppOptions){
     if(!Number.isFinite(saved.anchor_real_ms))throw new Error('Invalid snapshot clock');
     const state=restoreSimulation(saved.simulation);
     if (!sameContext(state.context, tx.context)) throw new Error('Persisted snapshot context mismatch');
-    advanceSimulation(state,Math.max(state.t_real_s,(now()-saved.anchor_real_ms!)/1000));
+    const elapsed=Math.max(state.t_real_s,(now()-saved.anchor_real_ms!)/1000);
+    const light=await prepareStellarSurvey(tx,state,saved.anchor_real_ms!,elapsed);
+    advanceSimulation(state,elapsed,light);
     return {state,anchor_real_ms:saved.anchor_real_ms!};
   };
   app.setErrorHandler((error,_req,reply)=>{
@@ -95,7 +98,7 @@ export function createApp(options:AppOptions){
     state:{simulation:state,anchor_real_ms},view:projectSeat(state,surveyRelease),catalog:publicCatalog(state),
   });
   const readSeat=async(tx:SeatTransaction,player:WebPlayer)=>{
-    const runtime=load(tx,player);
+    const runtime=await load(tx,player);
     const data=describeSeat(runtime.state,runtime.anchor_real_ms,await tx.surveyRelease?.());
     await tx.save(data.state,data.view);
     return data;
@@ -130,7 +133,7 @@ export function createApp(options:AppOptions){
       if(source>tx.context.civ_gen)throw new RepositoryError('CIVILIZATION_CHANGED',409);
       // A retry against a generation already archived returns the current civilization.
       if(source<tx.context.civ_gen)return bootstrapInTransaction(tx,player);
-      const runtime=load(tx,player);
+      const runtime=await load(tx,player);
       const release=await tx.surveyRelease?.();
       const ended=describeSeat(runtime.state,runtime.anchor_real_ms,release);
       const report=ended.view['extinction.report'];
@@ -159,7 +162,7 @@ export function createApp(options:AppOptions){
       const existing=await tx.receipt(command.principal.kind,command.command_id);
       if(existing){if(existing.payload_hash!==payload_hash)throw new RepositoryError('IDEMPOTENCY_CONFLICT',409);return existing;}
       if(!tx.isCurrent)throw new RepositoryError('CIVILIZATION_CHANGED',409);
-      const runtime=load(tx, player);
+      const runtime=await load(tx, player);
       const release=await tx.surveyRelease?.();
       let result:Record<string,unknown>; let http_status=200;
       try{result={...acceptCommand(runtime.state,command,release)};}catch(error){

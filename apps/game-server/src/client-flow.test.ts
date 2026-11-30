@@ -669,6 +669,12 @@ describe('capability-based 3D presentation budget',()=>{
     expect(nextQuality('standard',16.7,4,false)).toBe('standard');
     expect(nextQuality('standard',16.7,12,true)).toBe('standard');
     expect(nextQuality('ultra',16,4,true)).toBe('ultra');
+    // Steady 30Hz display / low-power rAF throttling with low render CPU cost must not falsely downgrade.
+    expect(nextQuality('standard',33.3,2,true)).toBe('standard');
+    expect(nextQuality('enhanced',33.3,2,false)).toBe('enhanced');
+    expect(nextQuality('ultra',33.3,2,false)).toBe('ultra');
+    // Severe GPU stalls (>40ms) still downgrade even when CPU renderMs is low.
+    expect(nextQuality('ultra',45,2,false)).toBe('enhanced');
     for(const tier of QUALITY_TIERS)expect(isQualityPreference(tier)).toBe(true);
     expect(isQualityPreference('auto')).toBe(true);expect(isQualityPreference('invalid')).toBe(false);
     expect(nextQuality('standard',NaN,4,true)).toBe('standard');
