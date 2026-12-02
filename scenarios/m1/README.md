@@ -4,7 +4,7 @@
 
 `manifest.json` 记录固定场景参数。本 M1 协议夹具保持固定生产力、不消费 RNG；种子化成长使用独立的 `pnpm sim:growth` 场景。世代局部系使用单位 SO(3) 旋转。
 
-核心入口在 `@stars/sim-core`：`createSimulation`、`acceptCommand`、`advanceToRealSeconds`、`projectSeat`、`serializeSimulation`、`restoreSimulation`。推进时间是场景绝对现实秒，倍率永远为 525960；播放快进只改变播放游标。事件按整数模拟毫秒、phase、稳定序号排序，同刻回执先于超时。当前权威快照写入 v9，可恢复 v2–v8；席位时间线使用独立的契约版本 0.9.0。
+核心入口在 `@stars/sim-core`：`createSimulation`、`acceptCommand`、`advanceToRealSeconds`、`projectSeat`、`serializeSimulation`、`restoreSimulation`。推进时间是场景绝对现实秒，倍率永远为 525960；播放快进只改变播放游标。事件按整数模拟毫秒、phase、稳定序号排序，同刻回执先于超时。当前权威快照写入 v11，可恢复 v2–v10；席位时间线使用独立的契约版本 0.11.0。
 
 指挥核以 `dispatch_expedition(target_node_id="B")` 派出 0.10c 航队，240 秒授权抵达 B，2400 秒航队当地到达，2640 秒回执抵达后 B 才成为已确认节点。不可用与无回执分支在 2640 秒前投影完全相同，无回执到 2760 秒显示结果未确认。2400 秒的 `awaiting_receipt` 是己方预定轨迹完成后的本地等待态，不声称知道远端成功。合法迟到回执可以更新超时。
 

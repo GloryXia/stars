@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { expeditionRisk, SIM_SECONDS_PER_YEAR, type SeatCommandEnvelope } from '@stars/contracts';
-import { acceptCommand, advanceToRealSeconds, createCivilization, fixtureCommand, restoreSimulation, serializeSimulation } from '@stars/sim-core';
+import { acceptCommand, advanceToRealSeconds, createSimulation, createCivilization, fixtureCommand, restoreSimulation, serializeSimulation } from '@stars/sim-core';
 import { expeditionTrial, localDefense } from './capability-trial.js';
 
 const baseline = { information: 0, industry: 0, space: 0 };
@@ -91,13 +91,8 @@ describe('母系施工的实际供给',()=>{
     expect(advanceToRealSeconds(state,27.5*60)).toEqual(actual);
     const baseEarned=advanceToRealSeconds(control,27.5*60)['self.telemetry'].evo_points_earned_total;
     expect(actual['self.telemetry'].evo_points_earned_total-earnedAtSwitch).toBeCloseTo(1.5*(baseEarned-earnedAtSwitch),13);
-    const archived=createCivilization({humanReference:true,instability:false});
-    delete archived.evolution.home_facilities;
-    delete archived.evolution.swarm;
-    delete archived.photometry;
-    delete archived.evolution.home_freight!.feedstock;
-    delete archived.evolution.storage;
-    delete archived.evolution.grid_spares_t;
+    const archived=createSimulation({evolution:{growth:{seed:'pre-facilities'}}});
+    archived.evolution.construction_supply={power:1,industry:1};
     const old=restoreSimulation(serializeSimulation(archived));
     expect(()=>acceptCommand(old,{...base,action:{type:'allocate_evolution_point',dimension:'workshop'}})).toThrow('PROJECT_UNAVAILABLE');
     expect(advanceToRealSeconds(old,0)['self.telemetry'].construction_estimates?.some(item=>item.dimension==='power_plant')).toBe(false);
@@ -106,8 +101,8 @@ describe('母系施工的实际供给',()=>{
     const state=createCivilization({instability:false,evolution:{initial_points:2}});
     const base=fixtureCommand(state.context);
     const build={...base,action:{type:'allocate_evolution_point' as const,dimension:'obs' as const}};
-    const old=createCivilization({instability:false,evolution:{initial_points:2,k_tier:1}});
-    delete old.evolution.construction_economy;
+    const old=createSimulation({evolution:{initial_points:2,growth:{seed:'old-stock'}}});
+    old.evolution.home_freight={stock:60,at_ms:0};
     acceptCommand(old,build);
     expect(old.evolution.spent_points).toBe(1);
     expect(old.evolution.home_freight?.stock).toBe(60);
@@ -152,9 +147,7 @@ describe('母系施工的实际供给',()=>{
     const after=advanceToRealSeconds(resumed,27*60);
     expect(after['self.network'].home_freight?.stock).toBeCloseTo(25.6,12);
     expect(after['self.telemetry'].active_construction).toMatchObject({rem_real_s:null,progress:0.2});
-    const old=createCivilization({instability:false,evolution:{k_tier:1}});
-    delete old.evolution.construction_supply;
-    delete old.evolution.construction_economy;
+    const old=createSimulation();
     acceptCommand(old,{...base,base_view_version:old.view_version,action:{type:'allocate_evolution_point',dimension:'world_up'}});
     const archived=restoreSimulation(serializeSimulation(old));
     expect(()=>acceptCommand(archived,{...base,command_id:'019a8700-0000-7000-8000-000000000009',base_view_version:archived.view_version,
@@ -328,9 +321,6 @@ describe('单星防灾与首次自由远征 · 同一份 10 点预算', () => {
   it('首航可直达 D；离线补算与读档恢复同一枢纽的剩余运力', () => {
     const state = createCivilization({instability:false,evolution:{n_worlds:2,tech_levels_5:{persist:1}}});
     const command = {...fixtureCommand(state.context), action:{type:'dispatch_expedition' as const,target_node_id:'D'}};
-    const old = createCivilization({instability:false,evolution:{k_tier:1,n_worlds:2,tech_levels_5:{persist:1}}});
-    delete old.freight_draws;
-    expect(() => acceptCommand(restoreSimulation(serializeSimulation(old)),command)).toThrow('EXPEDITION_LOCKED');
     const receipt = acceptCommand(state,command);
     const restored = restoreSimulation(serializeSimulation(state));
     expect(acceptCommand(restored,command)).toEqual(receipt);

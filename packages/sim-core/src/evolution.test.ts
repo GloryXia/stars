@@ -18,7 +18,7 @@ function submit(state:SimulationState,dimension:EvolutionDimension,id:number,rem
 
 describe('evolution ledger and FIFO construction',()=>{
   it('integrates the calibrated baseline and starts only after crossing one point',()=>{
-    const state=createSimulation({evolution:{inputs:{k_value:0.56},k_tier:1}});
+    const state=createSimulation({evolution:{inputs:{k_value:0.56}}});
     const command=allocation(state,'persist',1);
     const result=acceptCommand(state,command);
     expect(telemetry(state)).toMatchObject({evo_points_avail:0,v_e_rate_per_sim_yr:0.0056,active_construction:null});
@@ -41,7 +41,7 @@ describe('evolution ledger and FIFO construction',()=>{
   });
 
   it('charges 1/2/4/8 only on start and chains the 15/45/90/180 year durations',()=>{
-    const state=createSimulation({evolution:{k_tier:3,initial_points:15,inputs:{sdi_fraction:1}}});
+    const state=createSimulation({evolution:{initial_points:15,inputs:{sdi_fraction:1}}});
     for (let id=1;id<=4;id++) submit(state,'obs',id);
     expect(telemetry(state)).toMatchObject({evo_points_avail:14,active_construction:{target_level:1,rem_real_s:900}});
     expect(state.evolution.build_queue).toHaveLength(3);
@@ -91,33 +91,6 @@ describe('evolution ledger and FIFO construction',()=>{
     advanceToRealSeconds(state,3600);
     expect(state.evolution.n_worlds).toBe(3);
     expect(state.evolution.active_construction).toBeNull();
-  });
-
-  it('waits for the causal receipt, then resumes a tier upgrade and its dependent technology',()=>{
-    const states=(['success','no-ack','unavailable'] as const).map(branch=>{
-      const state=createSimulation({branch,evolution:{k_tier:1,inputs:{k_value:1.10},initial_points:10,tech_levels_5:{obs:2}}});
-      acceptCommand(state,fixtureCommand());
-      submit(state,'k_tier_up',2);
-      submit(state,'obs',3);
-      return state;
-    });
-    for (const real of [240,2400,2639]) {
-      const views=states.map(state=>advanceToRealSeconds(state,real));
-      expect(views[0]).toEqual(views[1]);
-      expect(views[0]).toEqual(views[2]);
-      expect(views[0]!['self.telemetry'].build_queue[0]?.status).toBe('waiting_prerequisite');
-    }
-    const success=states[0]!;
-    advanceToRealSeconds(success,2640);
-    expect(telemetry(success).active_construction).toMatchObject({dimension:'k_tier_up',rem_real_s:3600});
-    advanceToRealSeconds(success,6240);
-    expect(telemetry(success)).toMatchObject({k_tier:2,active_construction:{dimension:'obs',target_level:3}});
-    expect(success.evolution.spent_points).toBe(4);
-    for (const state of states.slice(1)) {
-      advanceToRealSeconds(state,6240);
-      expect(state.evolution.active_construction).toBeNull();
-      expect(state.evolution.k_tier).toBe(1);
-    }
   });
 
   it('produces identical ledgers, completion times and versions for polling, offline catchup and restore',()=>{

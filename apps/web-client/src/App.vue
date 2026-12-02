@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
 import {
-  GameSession, QUALITY_TIERS, expeditionRoute, progression, tierUpgradeStage,
-  type ProgressStage, type QualityPreference, type QualityTier, type TierUpgradeStage,
+  GameSession, QUALITY_TIERS, expeditionRoute, progression,
+  type ProgressStage, type QualityPreference, type QualityTier,
 } from '@stars/client-core';
 import {
-  SIM_SECONDS_PER_YEAR, TIER_TWO_REQUIREMENTS, TIER_THREE_REQUIREMENTS,
+  SIM_SECONDS_PER_YEAR,
   type AchievementId, type SeatCommandEnvelope,
 } from '@stars/contracts';
 import { detectLocale, saveLocale, translate, type TranslationKey } from '@stars/i18n';
@@ -42,14 +42,6 @@ const stageKeys: Record<ProgressStage, TranslationKey> = {
   unavailable: 'journeyUnavailable', build_world: 'journeyWorld', research_persistence: 'journeyPersist', ready: 'journeyReady',
   scheduled: 'journeyScheduled', in_flight: 'journeyFlight', awaiting_receipt: 'journeyReceipt', unconfirmed: 'journeyUnconfirmed',
   develop_network: 'journeyNetwork', extinct: 'journeyExtinct',
-};
-const tierTwoKeys: Record<TierUpgradeStage, TranslationKey> = {
-  awaiting_network: 'tierTwoNetwork', awaiting_growth: 'tierTwoGrowth', ready: 'tierTwoReady',
-  queued: 'tierTwoQueued', building: 'tierTwoBuilding', complete: 'tierTwoComplete',
-};
-const tierThreeKeys: Record<TierUpgradeStage, TranslationKey> = {
-  awaiting_network: 'tierThreeNetwork', awaiting_growth: 'tierThreeGrowth', ready: 'tierThreeReady',
-  queued: 'tierThreeQueued', building: 'tierThreeBuilding', complete: 'tierThreeComplete',
 };
 const qualityLabels: Record<QualityTier, TranslationKey> = {
   minimal: 'qualityMinimal',
@@ -369,11 +361,7 @@ const drawerEyebrow = computed(() => {
   return t('civilizationSeat');
 });
 
-const targetTier = computed(() => (telemetry.value?.k_tier ?? 1) >= 2 && catalog.value.length > 2 ? 3 : 2);
-const tierStage = computed(() => connected.value && progress.value.stage === 'develop_network' ? tierUpgradeStage(view.value, targetTier.value) : undefined);
-const tierRequirements = computed(() => targetTier.value === 3 ? TIER_THREE_REQUIREMENTS : TIER_TWO_REQUIREMENTS);
-const journeyKey = computed(() => tierStage.value ? (targetTier.value === 3 ? tierThreeKeys : tierTwoKeys)[tierStage.value] : stageKeys[progress.value.stage]);
-const queueFull = computed(() => (telemetry.value?.build_queue.length ?? 0) >= 5);
+const journeyKey = computed(() => stageKeys[progress.value.stage]);
 const writable = computed(() => connected.value && !blocked.value && !!view.value && !view.value['extinction.report'].extinct);
 const route = computed(() => expeditionRoute(view.value, catalog.value, selected.value ?? 'B',
   invalidPayload.value ? undefined : requestedPayload.value));
@@ -385,7 +373,6 @@ const dispatchLabel = computed(() => {
   if (route.value) return `${t('dispatchTo')} → ${route.value.target.label} · ${route.value.distanceLy.toFixed(2)} LY`;
   if (['scheduled', 'in_flight', 'awaiting_receipt'].includes(progress.value.stage)) return t('committed');
   if (progress.value.stage === 'build_world' || progress.value.stage === 'research_persistence') return t('expeditionLockedAction');
-  if (!view.value?.['self.network'].freight_draws && selected.value && ['C', 'D'].includes(selected.value) && telemetry.value?.k_tier === 1) return t('expeditionTierTwo');
   return t('expeditionChooseTarget');
 });
 const status = computed(() => {
@@ -565,11 +552,6 @@ async function dispatch() {
 }
 function coordinate(nodeId: string, mode: 'detach_outer_node' | 'sync') {
   if (writable.value) void send({ type: 'set_node_coordination', node_id: nodeId, mode });
-}
-function scheduleTier() {
-  if (writable.value && tierStage.value === 'ready' && !queueFull.value) {
-    void send({ type: 'allocate_evolution_point', dimension: 'k_tier_up', queue_op: 'enqueue' });
-  }
 }
 
 async function connectLocalSeat() {
@@ -814,14 +796,13 @@ onUnmounted(() => {
             <span class="tel-k">{{ t('pointsShort') }}</span>
             <span class="tel-v">
               <strong>{{ telemetry ? telemetry.evo_points_avail.toFixed(2) : '—' }}</strong>
-              <span v-if="telemetry?.k_tier" class="tel-tag">T{{ telemetry.k_tier }}</span>
             </span>
           </button>
           <div class="tel-popover" role="tooltip">
             <div class="tel-pop-title">{{ t('tipPointsTitle') }}</div>
             <p class="tel-pop-desc">{{ t('tipPointsDesc') }}</p>
             <div v-if="telemetry" class="tel-pop-meta">
-              <span>K {{ telemetry.k_value.toFixed(4) }}</span>
+              <span>K {{ telemetry.k_value?.toFixed(4) ?? '—' }}</span>
               <span>{{ telemetry.v_e_rate_per_real_h.toFixed(2) }} {{ t('pointRate') }}</span>
             </div>
           </div>
@@ -893,14 +874,10 @@ onUnmounted(() => {
     </header>
 
     <!-- Floating Priority Alerts & Command Feedback Strip -->
-    <div v-if="!stargaze && (b1Warning || tierStage === 'ready' || state.pending || requestError || orderToast)" class="hud-alerts">
+    <div v-if="!stargaze && (b1Warning || state.pending || requestError || orderToast)" class="hud-alerts">
       <div v-if="b1Warning" class="alert-pill danger">
         <span>⚠ {{ t('b1Warning') }} · <strong>{{ b1Countdown }}</strong></span>
         <button type="button" class="btn-xs" @click="jumpTo('defense', 'hazards')">{{ t('tabHazards') }}</button>
-      </div>
-      <div v-if="tierStage === 'ready'" class="alert-pill accent">
-        <span>★ {{ t(targetTier === 3 ? 'tierThreeReady' : 'tierTwoReady') }}</span>
-        <button type="button" class="btn-xs" @click="jumpTo('observatory', 'progress')">{{ t('tabProgress') }}</button>
       </div>
       <div v-show="state.pending || requestError" class="alert-pill warn">
         <p id="command-feedback" role="status">{{ state.pending ? t('pendingOrder') : requestError }}</p>
@@ -930,7 +907,7 @@ onUnmounted(() => {
         <button id="nav-observatory" type="button" class="rail-btn" :aria-pressed="activeMenu === 'observatory'"
           :aria-label="t('navObservatory')" :data-tooltip="`${t('navObservatory')} · 2`" @click="toggleMenu('observatory')">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2"/></svg>
-          <span v-if="wavefrontCount > 0 || tierStage === 'ready'" class="rail-badge">{{ tierStage === 'ready' ? '★' : wavefrontCount }}</span>
+          <span v-if="wavefrontCount > 0" class="rail-badge">{{ wavefrontCount }}</span>
         </button>
 
         <button id="nav-works" type="button" class="rail-btn" :aria-pressed="activeMenu === 'works'"
@@ -1055,17 +1032,6 @@ onUnmounted(() => {
               <div class="subblock journey-card">
                 <span class="subblock-title">{{ t('nextObjective') }}</span>
                 <p id="journey-status" class="status-line" role="status">{{ t(journeyKey) }}</p>
-                <p v-if="tierStage && tierStage !== 'complete' && telemetry" class="meta-line">
-                  {{ t('tierTwoConfirmedStars') }} {{ telemetry.n_eff_stars }} / {{ tierRequirements.confirmedStars }}
-                  · K {{ telemetry.k_value.toFixed(4) }} / {{ tierRequirements.minimumK.toFixed(2) }}
-                </p>
-                <template v-if="tierStage === 'ready'">
-                  <button :id="targetTier === 3 ? 'schedule-tier-three' : 'schedule-tier-two'" type="button" class="primary"
-                    :disabled="!writable || queueFull" @click="scheduleTier">
-                    {{ t(targetTier === 3 ? 'scheduleTierThree' : 'scheduleTierTwo') }}
-                  </button>
-                  <p v-if="queueFull" class="warn-line">{{ t('tierTwoQueueFull') }}</p>
-                </template>
               </div>
 
               <div class="subblock">

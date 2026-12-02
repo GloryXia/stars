@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { HUMAN_REFERENCE_K, START_K_SPREAD, SIM_SECONDS_PER_YEAR } from '@stars/contracts';
 
 export const YEAR_MS=SIM_SECONDS_PER_YEAR*1000;
+const MODEL_K_LIMIT=2;
 export const GROWTH_STEP_YEARS=5;
 export const GROWTH_STEP_MS=GROWTH_STEP_YEARS*YEAR_MS;
 const time=z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
@@ -13,7 +14,7 @@ export const growthStateSchema=z.object({
   origin_sim_ms:time,segment_sim_ms:time,next_tick_sim_ms:time,
   earned_at_segment:finite.nonnegative(),k_slope_per_yr:finite.nonnegative(),
   human_fit_v1:z.object({points_at_ms:time}).strict().optional(),
-  k_max:finite.min(0.56).max(2),confirmed_stars:z.number().int().min(1),worlds:z.number().int().min(1).max(4),
+  confirmed_stars:z.number().int().min(1),worlds:z.number().int().min(1).max(4),
 }).strict();
 export type GrowthState=z.infer<typeof growthStateSchema>;
 export interface GrowthOptions {seed:string;stochastic?:boolean;l0?:number;d_self?:number;human_birth?:true}
@@ -32,9 +33,6 @@ export function uniform(state:{rng_state:number}):number {
   value^=value+Math.imul(value^(value>>>7),value|61);
   return (((value^(value>>>14))>>>0)+0.5)/4294967296;
 }
-export function confirmedKCap(worlds:number,stars:number):number {
-  return stars<=1 ? Math.min(1.05,0.86+0.14*Math.log(worlds)) : Math.min(2,1.05+0.38*Math.log(stars));
-}
 /** Difference of independent uniforms has a symmetric triangular distribution. */
 export function sampleStartingDevelopment(seed:string) {
   const rng = {rng_state:hashSeed(JSON.stringify(['starting-development-v1',seed]))};
@@ -48,7 +46,7 @@ export function createGrowth(now:number,options:GrowthOptions,worlds:number):Gro
     ...options,rng_state:rng.rng_state,phases,ou:0,jump:0,stochastic:options.stochastic??true,
     l0:options.l0??1,d_self:options.d_self??1,origin_sim_ms:now,segment_sim_ms:now,
     next_tick_sim_ms:now+GROWTH_STEP_MS,earned_at_segment:0,k_slope_per_yr:0,
-    k_max:confirmedKCap(worlds,1),confirmed_stars:1,worlds,
+    confirmed_stars:1,worlds,
   });
 }
 export function sampleXi(growth:GrowthState,now:number):number {
@@ -75,14 +73,14 @@ export function kDerivative(inputs:GrowthInputs,growth:GrowthState):number {
   const ramp=0.18+0.82*Math.max(0,Math.min(1,(k-0.56)/(0.73-0.56)));
   return 0.00182*ramp*Math.exp(1.35*(k-0.56)*0.35)*Math.exp(0.30*inputs.xi)
     *(1+0.18*Math.log(growth.worlds)+0.35*Math.log(growth.confirmed_stars))*inputs.i_sci*growth.d_self**0.35
-    *Math.max(0,1-(k/growth.k_max)**4)*(1-inputs.sdi_fraction);
+    *Math.max(0,1-(k/MODEL_K_LIMIT)**4)*(1-inputs.sdi_fraction);
 }
 export function resetSlope(inputs:GrowthInputs,growth:GrowthState):void {
   const remainingYears=(growth.next_tick_sim_ms-growth.segment_sim_ms)/YEAR_MS;
-  growth.k_slope_per_yr=Math.min(kDerivative(inputs,growth),Math.max(0,growth.k_max-inputs.k_value)/remainingYears);
+  growth.k_slope_per_yr=Math.min(kDerivative(inputs,growth),Math.max(0,MODEL_K_LIMIT-inputs.k_value)/remainingYears);
 }
 export function kAt(inputs:GrowthInputs,growth:GrowthState|null,now:number):number {
-  return growth ? Math.min(growth.k_max,inputs.k_value+growth.k_slope_per_yr*(now-growth.segment_sim_ms)/YEAR_MS) : inputs.k_value;
+  return growth ? Math.min(MODEL_K_LIMIT,inputs.k_value+growth.k_slope_per_yr*(now-growth.segment_sim_ms)/YEAR_MS) : inputs.k_value;
 }
 /** Exact integral of exp(alpha K) along this segment's linear K trajectory. */
 export function segmentPoints(rateAtStart:number,slope:number,years:number):number {

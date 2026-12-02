@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
 import { QUALITY_TIERS, type QualityPreference, type QualityTier } from '@stars/client-core';
 import {
-  KAPPA_T, SIM_SECONDS_PER_YEAR, publicCatalogSchema, timelineSchema,
+  KAPPA_T, SIM_SECONDS_PER_YEAR, publicCatalogSchema, parseRecordedTimeline,
   type PublicCatalog, type SeatTimeline,
 } from '@stars/contracts';
 import { detectLocale, saveLocale, translate, type Locale, type TranslationKey } from '@stars/i18n';
@@ -138,7 +138,7 @@ async function loadPreset(preset: 'success' | 'no-ack') {
       readJson('/fixtures/catalog.json'),
     ]);
     if (load !== replayLoad) return;
-    const timeline = timelineSchema.parse(rawTimeline);
+    const timeline = parseRecordedTimeline(rawTimeline);
     if (timeline.frames.some((frame, index) => index > 0 && frame.t_sim_s < timeline.frames[index - 1]!.t_sim_s)) {
       throw new Error('Unsorted timeline');
     }
@@ -163,7 +163,7 @@ async function onImportFile(event: Event) {
   importError.value = false;
   try {
     const text = await file.text();
-    const parsed = timelineSchema.parse(JSON.parse(text));
+    const parsed = parseRecordedTimeline(JSON.parse(text));
     if (parsed.frames.some((frame, index) => index > 0 && frame.t_sim_s < parsed.frames[index - 1]!.t_sim_s)) {
       throw new Error('Unsorted timeline');
     }
@@ -292,7 +292,7 @@ onUnmounted(() => {
         </span>
         <span class="res-pill static-pill">
           <span class="res-label">K</span>
-          <strong class="res-val">{{ telemetry ? telemetry.k_value.toFixed(3) : '—' }}</strong>
+          <strong class="res-val">{{ telemetry?.k_value?.toFixed(3) ?? '—' }}</strong>
         </span>
         <span class="res-pill static-pill">
           <span class="res-label">SDI</span>

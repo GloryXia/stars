@@ -1,8 +1,7 @@
 import { z } from 'zod';
 import { KAPPA_T, SIM_SECONDS_PER_YEAR, stealthModeSchema, type SeatCommandEnvelope, type StealthMode } from '@stars/contracts';
 import { SimError } from './errors.js';
-import { installedCapacity, islandPowerCapacity } from '@stars/contracts';
-import { swarmPower, type EvolutionState } from './evolution.js';
+import { generatingCapacity, type EvolutionState } from './evolution.js';
 
 const finite = z.number().finite();
 const nonnegative = finite.nonnegative();
@@ -167,11 +166,7 @@ export function createStealth(nowMs = 0): StealthState {
 }
 
 export function currentThermalPower(evolution: EvolutionState): number {
-  const installed = evolution.home_facilities;
-  if (!installed) return 1;
-  const indep = islandPowerCapacity(installed.island_power?.installed_t ?? 0, evolution.capability_points?.energy);
-  const main = evolution.grid_repair ? 0 : swarmPower(evolution) + installedCapacity(installed.power_plant.installed_t, evolution.capability_points?.energy);
-  return Math.max(0.05, indep + main);
+  return evolution.home_facilities ? Math.max(0.05,generatingCapacity(evolution).power_capacity) : 1;
 }
 
 export function heatSinkCapacity(state: StealthState): number {

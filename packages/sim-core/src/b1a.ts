@@ -70,9 +70,11 @@ export function settleB1a(state: B1aState | null, evolution: EvolutionState, now
       const uncovered=evolution.home_facilities?.island_power ? interruptHomeGrid(evolution,now,stars)
         : (stabilityNetwork(evolution, stars).r_persist >= 1.5 ? 0 : 1);
       const protection=capabilityMultiplier(evolution.capability_points?.survival);
+      // The metered grid already reflects the interrupted service until repair.
+      const residualLoss=evolution.power_meter && evolution.grid_repair ? 0 : 0.025*uncovered/protection;
       state.last_outcome = uncovered===0
         ? { ...result, outcome: 'absorbed' }
-        : { ...result, outcome: 'damaged', k_lost: shockEvolution(evolution, now, 0.025*uncovered/protection, { pulse: 0.1*uncovered/protection }) };
+        : { ...result, outcome: 'damaged', k_lost: shockEvolution(evolution, now, residualLoss, { pulse: 0.1*uncovered/protection }) };
     }
     state.sequence++;
     state.impact_sim_ms = drawImpact(state, now);

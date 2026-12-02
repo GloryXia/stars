@@ -59,15 +59,14 @@ describe('long term allocation plan',()=>{
     advanceToRealSeconds(state,3600);
     expect(view(state)).toMatchObject({n_worlds:2,tech_levels_5:{obs:1,persist:1},allocation_plan:{cursor_index:1}});
   });
-  it('respects min_k and tier prerequisites, and skips already attained targets',()=>{
-    const state=createSimulation({evolution:{initial_points:20,k_tier:1}});
+  it('respects min_k, and skips already attained targets',()=>{
+    const state=createSimulation({evolution:{initial_points:20}});
     acceptCommand(state,configure(state,{enabled:true,items:[{dimension:'world_up',target_level:2,min_k:1.5}]}));
     advanceToRealSeconds(state,6000);
     expect(view(state)).toMatchObject({active_construction:null,build_queue:[],allocation_plan:{cursor_index:0}});
     acceptCommand(state,configure(state,{enabled:true,items:[{dimension:'obs',target_level:3}]},11));
-    advanceToRealSeconds(state,9600);
-    expect(view(state)).toMatchObject({tech_levels_5:{obs:2},active_construction:null,allocation_plan:{cursor_index:0}});
-    expect(view(state).build_queue[0]?.status).toBe('waiting_prerequisite');
+    advanceToRealSeconds(state,15000);
+    expect(view(state)).toMatchObject({tech_levels_5:{obs:3},active_construction:null,allocation_plan:{cursor_index:1}});
     acceptCommand(state,configure(state,{enabled:true,items:[{dimension:'obs',target_level:2},{dimension:'world_up'}]},12));
     expect(view(state)).toMatchObject({allocation_plan:{cursor_index:1},active_construction:{dimension:'world_up',target_level:2}});
   });

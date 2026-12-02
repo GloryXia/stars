@@ -25,6 +25,7 @@ describe('B1a regional impacts', () => {
     const storageAt=(time:number)=>year(state,time)['self.telemetry'].home_grid!.storage!;
     expect(storageAt(20)).toMatchObject({stored_power_years:0,capacity_power_years:2,net_charge_power:0.1});
     expect(storageAt(30).stored_power_years).toBe(1);
+    expect(telemetry(state).k_value).toBe(0.56);
     expect(telemetry(state).point_production?.local).toBe(0.9);
     const order=command(state,{type:'set_storage_charge',fraction:0.25},2);
     const receipt=acceptCommand(state,order);
@@ -41,7 +42,9 @@ describe('B1a regional impacts', () => {
     const mid=restoreSimulation(serializeSimulation(state));
     expect(storageAt(102)).toMatchObject({stored_power_years:0,net_charge_power:0});
     expect(telemetry(state).active_construction).toMatchObject({progress:7/30,rem_sim_s:null});
+    expect(telemetry(state)).toMatchObject({k_value:null,local_power:{used_w:0}});
     expect(storageAt(114).net_charge_power).toBe(0);
+    expect(telemetry(state).k_value).toBe(0.56);
     expect(telemetry(state).active_construction?.rem_sim_s).toBe(23*SIM_SECONDS_PER_YEAR);
     expect(year(state,137)['self.telemetry'].n_worlds).toBe(2);
     for (const copy of [offline,mid]) {
@@ -57,9 +60,11 @@ describe('B1a regional impacts', () => {
       {dimension:'island_power',unit_mass_t:20},{dimension:'energy_storage',unit_mass_t:20},
     ]},2));
     expect(year(state,42)['self.telemetry'].home_grid?.storage).toMatchObject({stored_power_years:1,net_charge_power:0.5});
+    expect(telemetry(state).k_value).toBeCloseTo(0.56+Math.log10(1.5)/10,14);
     expect(year(state,100)['self.telemetry'].home_grid?.storage).toMatchObject({stored_power_years:2,net_charge_power:-0.5});
     expect(telemetry(state).home_facilities?.power_capacity).toBe(1);
     expect(year(state,104)['self.telemetry'].home_facilities?.power_capacity).toBe(0.5);
+    expect(telemetry(state).k_value).toBeCloseTo(0.56+Math.log10(0.5)/10,14);
     expect(year(state,114)['self.telemetry'].home_grid?.storage).toMatchObject({stored_power_years:0,net_charge_power:0.5});
     expect(year(state,118)['self.telemetry'].home_grid?.storage).toMatchObject({stored_power_years:2,net_charge_power:0});
   });
@@ -145,9 +150,9 @@ describe('B1a regional impacts', () => {
     acceptCommand(protectedState, command(protectedState, deflect, 1));
     year(state, 100);
     year(protectedState, 100);
-    const loss=Math.min(0.025,telemetry(protectedState).k_value-0.56);
-    expect(view(state).last_outcome).toMatchObject({outcome:'damaged',k_lost:loss});
-    expect(telemetry(protectedState).k_value - telemetry(state).k_value).toBeCloseTo(loss, 10);
+    expect(view(state).last_outcome).toMatchObject({outcome:'damaged',k_lost:0});
+    expect(telemetry(state)).toMatchObject({k_value:null,local_power:{available_w:0,used_w:0}});
+    expect(telemetry(protectedState).k_value).toBe(0.56);
     expect(telemetry(state).evo_points_earned_total).toBe(telemetry(protectedState).evo_points_earned_total);
     expect(telemetry(state).sdi_breakdown.pulse).toBe(10);
     expect(state.b1a?.impact_sim_ms).toBe(protectedState.b1a?.impact_sim_ms);

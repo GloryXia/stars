@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Generate dark-mode 6-panel calibration SVG from sim_results.json (GDD v0.17.0).
+Generate dark-mode 6-panel calibration SVG from sim_results.json.
 Includes survival, scale trajectory K(t), non-linear point speed v_E(t),
 cumulative evolution points E_cum(t), systemic fragility SDI(t), and multi-messenger lock rate.
 """
@@ -58,7 +58,7 @@ def main() -> None:
         '</style>',
         '</defs>',
         f'<rect width="{W}" height="{H}" fill="#0B1018"/>',
-        '<text x="75" y="34" class="title">Beyond the Light Cone (v0.18.0) — 5-Strategy Continuous Galactic Ensemble (N = 1,000 / strategy, Unattended No-L1)</text>',
+        '<text x="75" y="34" class="title">Beyond the Light Cone — Five Strategies Under Continuous Growth (Unattended, No L1)</text>',
         (
             f'<text x="75" y="54" class="subtitle">'
             f'{sector_count:,} Numbered Sectors (GHZ Birth Weight + Instability Index) | Human Curve Fit R2_log = {fit["r2_log"]:.4f} | '
@@ -93,7 +93,7 @@ def main() -> None:
 
     y_ticks_map = {
         "surv_pct": [0, 20, 40, 60, 80, 100],
-        "mean_k": [0.56, 0.73, 0.86, 1.05, 1.35, 1.65, 2.00],
+        "mean_k": [0.56, 0.8, 1.0, 1.25, 1.5, 1.75, 2.0],
         "mean_v_e": [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0],
         "mean_e_cum": [0, 25, 50, 75, 100],
         "mean_sdi": [0, 20, 40, 60, 80, 100],
@@ -117,10 +117,9 @@ def main() -> None:
 
         # Reference lines
         if field == "mean_k":
-            for ref_k, ref_lbl in [(0.73, "Crit Ref K=0.73"), (0.86, "1-Planet Cap 0.86"), (1.05, "System Cap 1.05")]:
-                ry = lerp_y(ref_k, ymin, ymax, py, ph)
-                svg.append(f'<line x1="{px}" y1="{ry:.1f}" x2="{px + pw}" y2="{ry:.1f}" stroke="#38BDF8" stroke-width="1" stroke-dasharray="3,3" opacity="0.45"/>')
-                svg.append(f'<text x="{px + pw - 6}" y="{ry - 3:.1f}" text-anchor="end" class="note" style="fill:#38BDF8;opacity:0.8">{ref_lbl}</text>')
+            ry = lerp_y(0.73, ymin, ymax, py, ph)
+            svg.append(f'<line x1="{px}" y1="{ry:.1f}" x2="{px + pw}" y2="{ry:.1f}" stroke="#38BDF8" stroke-width="1" stroke-dasharray="3,3" opacity="0.45"/>')
+            svg.append(f'<text x="{px + pw - 6}" y="{ry - 3:.1f}" text-anchor="end" class="note" style="fill:#38BDF8;opacity:0.8">Human reference K=0.73</text>')
         elif field == "mean_e_cum":
             ry = lerp_y(75.0, ymin, ymax, py, ph)
             svg.append(f'<line x1="{px}" y1="{ry:.1f}" x2="{px + pw}" y2="{ry:.1f}" stroke="#FBBF24" stroke-width="1.1" stroke-dasharray="4,3" opacity="0.75"/>')

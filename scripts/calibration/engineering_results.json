@@ -1,0 +1,93 @@
+{
+  "horizon_years": 5000,
+  "seeds_per_route": 1000,
+  "results": [
+    {
+      "route": "home",
+      "survivors": 987,
+      "first_reported_station_year": {
+        "count": 0,
+        "median": null
+      },
+      "first_confirmation_year": {
+        "count": 0,
+        "median": null
+      },
+      "first_cooperation_year": {
+        "count": 0,
+        "median": null
+      },
+      "first_observation_lock_year": {
+        "count": 509,
+        "median": 200
+      },
+      "first_warning_year": {
+        "count": 614,
+        "median": 1971.5336588623659
+      },
+      "mean_blackout_years": 0.13066666666666663,
+      "final_used_w": {
+        "count": 1000,
+        "median": 597047003031.0698
+      }
+    },
+    {
+      "route": "near_sync",
+      "survivors": 947,
+      "first_reported_station_year": {
+        "count": 944,
+        "median": 840
+      },
+      "first_confirmation_year": {
+        "count": 944,
+        "median": 844
+      },
+      "first_cooperation_year": {
+        "count": 944,
+        "median": 868
+      },
+      "first_observation_lock_year": {
+        "count": 516,
+        "median": 200
+      },
+      "first_warning_year": {
+        "count": 610,
+        "median": 1954.2267565063726
+      },
+      "mean_blackout_years": 8.914918021101272,
+      "final_used_w": {
+        "count": 1000,
+        "median": 591879525465.3489
+      }
+    },
+    {
+      "route": "far_autonomous",
+      "survivors": 996,
+      "first_reported_station_year": {
+        "count": 914,
+        "median": 850
+      },
+      "first_confirmation_year": {
+        "count": 914,
+        "median": 855
+      },
+      "first_cooperation_year": {
+        "count": 914,
+        "median": 870
+      },
+      "first_observation_lock_year": {
+        "count": 516,
+        "median": 200
+      },
+      "first_warning_year": {
+        "count": 622,
+        "median": 1980.8530161828846
+      },
+      "mean_blackout_years": 9.110918021101272,
+      "final_used_w": {
+        "count": 1000,
+        "median": 597468058239.4038
+      }
+    }
+  ]
+}

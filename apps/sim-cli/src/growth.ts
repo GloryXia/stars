@@ -31,7 +31,7 @@ for(const route of [{file:'cold-start',launchYear:800,persist:2},{file:'cold-sta
   console.log(route.file);
   console.table(frames.map(frame=>{
     const t=frame.snapshot['self.telemetry'],death=frame.snapshot['extinction.report'];
-    return {sim_year:frame.t_sim_s/31_557_600,K:t.k_value.toFixed(4),obs:t.tech_levels_5.obs,persist:t.tech_levels_5.persist,worlds:t.n_worlds,stars:t.controlled_node_count,SDI:t.sdi_total.toFixed(1)+'%',points:t.evo_points_avail.toFixed(3),crises:t.instability.crisis_count,status:death.extinct?death.cause:'alive'};
+    return {sim_year:frame.t_sim_s/31_557_600,K:t.k_value?.toFixed(4) ?? '—',obs:t.tech_levels_5.obs,persist:t.tech_levels_5.persist,worlds:t.n_worlds,stars:t.controlled_node_count,SDI:t.sdi_total.toFixed(1)+'%',points:t.evo_points_avail.toFixed(3),crises:t.instability.crisis_count,status:death.extinct?death.cause:'alive'};
   }));
   console.log(`Exported seat-only timeline to ${output}/${route.file}.json`);
 }

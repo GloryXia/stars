@@ -1,6 +1,6 @@
 import {afterEach,describe,expect,it} from 'vitest';
-import {GameSession,RequestError,presentationProfile,nextQuality,QUALITY_TIERS,isQualityPreference,progression,coordinationControls,starterPlan,tierTwoStage,tierUpgradeStage,expeditionRoute,HOME_DEFENSE_PLAN_ID,STARTER_PLAN_ID,type ClientTransport} from '@stars/client-core';
-import {createCivilization} from '@stars/sim-core';
+import {GameSession,RequestError,presentationProfile,nextQuality,QUALITY_TIERS,isQualityPreference,progression,coordinationControls,starterPlan,expeditionRoute,HOME_DEFENSE_PLAN_ID,STARTER_PLAN_ID,type ClientTransport} from '@stars/client-core';
+import {createCivilization,createSimulation,fixtureCommand} from '@stars/sim-core';
 import {DEV_CONTEXT,SIM_SECONDS_PER_YEAR,type SeatViewProjection} from '@stars/contracts';
 import {createApp} from './app.js';
 import type {Receipt,SeatRepository} from './repository.js';
@@ -16,9 +16,8 @@ class MemoryRepository implements SeatRepository {
 }
 const apps:ReturnType<typeof createApp>['app'][]=[];
 afterEach(async()=>{await Promise.all(apps.splice(0).map(app=>app.close()));});
-function setup(legacyTier=false){
+function setup(){
   const repository=new MemoryRepository();let time=0;
-  if (legacyTier) repository.snapshot={simulation:createCivilization({seed:'cold-start-reference-v1',humanReference:true,evolution:{k_tier:1}}),anchor_real_ms:0};
   const app=createApp({repository,devToken:'test-only',now:()=>time}).app;apps.push(app);
   let id=0;
   const sent:string[]=[];
@@ -36,6 +35,34 @@ const earlyPlan={type:'configure_allocation_plan',enabled:true,items:[{dimension
 const sendPlan=(session:GameSession,persist=2)=>session.send({...earlyPlan,items:[{dimension:'world_up',target_level:2},{dimension:'persist',target_level:persist}]});
 
 describe('renderer-independent playable foundation',()=>{
+  it('equips a species programme once and settles each aim across disconnects',async()=>{
+    const f = setup(), session = f.client();
+    await session.connect('test-only');
+    const programme = () => session.state.view!['self.telemetry'].species_programme!;
+    const stock = () => session.state.view!['self.network'].home_freight!.stock;
+    const initialStock = stock();
+    const start = {type:'start_species_programme',aim:'independent_living',participants:30,years:1} as const;
+    expect(programme().active).toBeNull();
+    expect(await session.send({...start,participants:601})).toBe(false);
+    expect(stock()).toBe(initialStock);
+    expect(await session.send(start)).toBe(true);
+    const accepted = f.sent.at(-1)!;
+    await f.transport.request('/api/commands',{method:'POST',token:'test-only',body:accepted});
+    await session.refresh();
+    expect(stock()).toBe(initialStock-3);
+    expect(programme().service_years.independent_living).toBe(0);
+    expect(await session.send(start)).toBe(false);
+    expect(stock()).toBe(initialStock-3);
+    session.disconnect(); f.year(0.25); await session.connect('test-only');
+    expect(programme()).toMatchObject({active:{participants:30,remaining_sim_s:0.75*SIM_SECONDS_PER_YEAR},
+      service_years:{independent_living:7.5,sensory_access:0}});
+    session.disconnect(); f.year(3); await session.connect('test-only');
+    expect(programme()).toEqual({active:null,service_years:{independent_living:30,sensory_access:0}});
+    expect(await session.send({...start,aim:'sensory_access',participants:5,years:2})).toBe(true);
+    f.year(5); await session.refresh();
+    expect(programme()).toEqual({active:null,service_years:{independent_living:30,sensory_access:10}});
+  });
+
   it('waits for mined material to become finished components before starting a queued instrument',async()=>{
     const f=setup(),session=f.client();
     f.repository.snapshot={simulation:createCivilization({humanReference:true,instability:false,evolution:{n_worlds:2,tech_levels_5:{persist:1,obs:2}}}),anchor_real_ms:0};
@@ -147,14 +174,15 @@ describe('renderer-independent playable foundation',()=>{
     const telemetry=()=>session.state.view!['self.telemetry'];
     const estimate=()=>telemetry().construction_estimates!.find(item=>item.dimension==='obs');
     expect(estimate()).toMatchObject({material_cost_t:30,working_sim_s:135*SIM_SECONDS_PER_YEAR});
-    expect(telemetry().construction_estimates!.some(item=>item.dimension==='k_tier_up')).toBe(false);
+    expect(telemetry().construction_estimates!.some(item=>String(item.dimension)==='k_tier_up')).toBe(false);
     const plan={type:'configure_allocation_plan' as const,enabled:true,items:[{dimension:'obs' as const,target_level:4}]};
     expect(await session.send(plan)).toBe(true);
     expect(telemetry().construction_supply?.work_rate).toBeCloseTo(2/3);
     const before=structuredClone(telemetry());
-    expect(await session.send({type:'allocate_evolution_point',dimension:'k_tier_up'})).toBe(false);
-    expect(session.state.error).toBe('PROJECT_UNAVAILABLE');
-    expect(await session.send({...plan,items:[...plan.items,{dimension:'k_tier_up',target_level:2}]})).toBe(false);
+    for (const action of [{type:'allocate_evolution_point',dimension:'k_tier_up'},
+      {...plan,items:[...plan.items,{dimension:'k_tier_up',target_level:2}]}]) {
+      await expect(f.transport.request('/api/commands',{method:'POST',token:'test-only',body:JSON.stringify({...fixtureCommand(),action})})).rejects.toMatchObject({httpStatus:400,message:'INVALID_COMMAND'});
+    }
     await session.refresh();
     expect(telemetry()).toEqual(before);
     session.disconnect(); f.year(134.999); await session.connect('test-only');
@@ -366,55 +394,22 @@ describe('renderer-independent playable foundation',()=>{
     expect(session.state.view?.['hazards.b1']).toMatchObject({warning:null,last_outcome:{outcome:'deflected'}});
     expect(session.state.view?.['self.network'].active_expeditions).toEqual([]);
   });
-  it('finishes an archived Tier 2 plan through an offline expedition and upgrade', async () => {
-    const f = setup(true), session = f.client();
-    await session.connect('test-only');
-    const starter = starterPlan(session.state.view);
-    expect(starter?.items).toEqual([{dimension:'world_up',target_level:2},{dimension:'persist',target_level:2}]);
-    expect(await session.send(starter)).toBe(true);
-    expect(starterPlan(session.state.view)).toBeUndefined();
-    expect(session.disconnect()).toBe(true);
-
-    f.year(200);
-    await session.connect('test-only');
-    expect(session.state.view?.['self.telemetry'].tech_levels_5.persist).toBe(2);
-    expect(session.state.view?.['self.telemetry'].point_production?.reference_per_year).toBeCloseTo(0.0283114754322,12);
-    expect(progression(session.state.view).canDispatch).toBe(true);
-    expect(session.disconnect()).toBe(true);
-    f.year(800);
-    await session.connect('test-only');
-    expect(session.state.view?.['self.telemetry']).toMatchObject({
-      n_worlds:2, tech_levels_5:{persist:2}, allocation_plan:{template_id:STARTER_PLAN_ID,cursor_index:2},
-    });
-    expect(progression(session.state.view).canDispatch).toBe(true);
-    expect(await session.send({type:'dispatch_expedition',target_node_id:'B'})).toBe(true);
-    f.year(843.999);
-    await session.refresh();
-    expect(tierTwoStage(session.state.view)).toBe('awaiting_network');
-    f.year(844);
-    await session.refresh();
-    expect(tierTwoStage(session.state.view)).toBe('awaiting_growth');
-    f.year(1000);
-    await session.refresh();
-    expect(tierTwoStage(session.state.view)).toBe('ready');
-    expect(await session.send({type:'allocate_evolution_point',dimension:'obs',queue_op:'enqueue'})).toBe(true);
-    expect(await session.send({type:'allocate_evolution_point',dimension:'k_tier_up',queue_op:'enqueue'})).toBe(true);
-    expect(tierTwoStage(session.state.view)).toBe('queued');
-    f.year(1015);
-    await session.refresh();
-    expect(tierTwoStage(session.state.view)).toBe('building');
-    f.year(1075);
-    await session.refresh();
-    expect(tierTwoStage(session.state.view)).toBe('complete');
-  });
   it('does not offer the starter plan over an existing paused custom plan', async () => {
     const f = setup(), session = f.client();
     await session.connect('test-only');
     expect(await session.send({type:'configure_allocation_plan',enabled:false,items:[{dimension:'obs',target_level:1}]})).toBe(true);
     expect(starterPlan(session.state.view)).toBeUndefined();
   });
-  it('builds a four-star network on an archived seat, then advances to Tier 3', async () => {
-    const f=setup(true), session=f.client();
+  it('restores a pre-engineering seat and coordinates four stars over their actual routes', async () => {
+    const f=setup(), session=f.client();
+    const original=createSimulation({evolution:{dynamic_sdi:true,growth:{seed:'cold-start-reference-v1'}}});
+    original.mode='frontier';
+    original.freight_draws={};
+    original.evolution.home_freight={at_ms:0,stock:60};
+    original.evolution.construction_supply={power:1,industry:1};
+    original.evolution.construction_economy='materials_v1';
+    original.evolution.growth!.human_fit_v1={points_at_ms:0};
+    f.repository.snapshot={anchor_real_ms:0,simulation:{...original,snapshot_version:9,evolution:{...original.evolution,k_tier:1}}};
     const telemetry=()=>session.state.view!['self.telemetry'];
     const route=(target:string)=>expeditionRoute(session.state.view,session.state.catalog,target);
     const dispatch=(target_node_id:string)=>session.send({type:'dispatch_expedition',target_node_id});
@@ -430,10 +425,9 @@ describe('renderer-independent playable foundation',()=>{
     expect(await dispatch('C')).toBe(false);
     expect(session.state.error).toBe('INSUFFICIENT_FREIGHT');
     await visit(1000);
-    expect(await session.send({type:'allocate_evolution_point',dimension:'k_tier_up'})).toBe(true);
     expect(await session.send({type:'allocate_evolution_point',dimension:'persist'})).toBe(true);
     await visit(1400);
-    expect(telemetry()).toMatchObject({k_tier:2,tech_levels_5:{persist:3},n_eff_stars:2,active_sync_span_ly:4});
+    expect(telemetry()).toMatchObject({tech_levels_5:{persist:3},n_eff_stars:2,active_sync_span_ly:4});
     expect(route('C')).toMatchObject({origin:{catalog_id:'A'},distanceLy:4.5,receiptMinutes:49.5});
     expect(route('D')).toMatchObject({origin:{catalog_id:'B'},distanceLy:3,receiptMinutes:39});
     expect(await dispatch('C')).toBe(true);
@@ -460,11 +454,6 @@ describe('renderer-independent playable foundation',()=>{
     await visit(1459.5);
     expect(telemetry()).toMatchObject({n_eff_stars:4,active_sync_span_ly:5});
     expect(progression(session.state.view)).toEqual({stage:'develop_network',canDispatch:false});
-    await visit(1900);
-    expect(tierUpgradeStage(session.state.view,3)).toBe('ready');
-    expect(await session.send({type:'allocate_evolution_point',dimension:'k_tier_up'})).toBe(true);
-    await visit(2050);
-    expect(tierUpgradeStage(session.state.view,3)).toBe('complete');
   });
   it('runs cold start, offline construction, expedition and receipt across two clients',async()=>{
     const f=setup(),web=f.client(),app=f.client();
@@ -478,12 +467,11 @@ describe('renderer-independent playable foundation',()=>{
     expect(progression(app.state.view)).toEqual({stage:'ready',canDispatch:true});
     expect(await app.send({type:'dispatch_expedition',target_node_id:'B'})).toBe(true);
     expect(progression(app.state.view).stage).toBe('in_flight');
-    expect(await app.send({type:'configure_allocation_plan',enabled:true,items:[{dimension:'persist',target_level:3},{dimension:'obs',target_level:3}]})).toBe(true);
+    expect(await app.send({type:'configure_allocation_plan',enabled:true,items:[{dimension:'persist',target_level:3},{dimension:'obs',target_level:1}]})).toBe(true);
     f.year(840);await app.refresh();expect(progression(app.state.view).stage).toBe('awaiting_receipt');
     f.year(843.999);await app.refresh();expect(app.state.view?.['self.telemetry'].controlled_node_count).toBe(1);
     f.year(844);await app.refresh();expect(progression(app.state.view).stage).toBe('develop_network');
     f.year(1000);await app.refresh();expect(app.state.view?.['self.telemetry'].tech_levels_5.persist).toBe(3);
-    expect(tierTwoStage(app.state.view)).toBeUndefined();
     f.year(2000);await app.refresh();await web.connect('test-only');
     expect(web.state.view).toEqual(app.state.view);
     expect(web.state.view?.['extinction.report'].extinct).toBe(false);
@@ -545,7 +533,6 @@ describe('renderer-independent playable foundation',()=>{
     f.year(444);await session.refresh();await session.send({type:'set_node_coordination',node_id:'B',mode:'sync'});
     f.year(500);await session.refresh();expect(progression(session.state.view).stage).toBe('extinct');
     expect(starterPlan(session.state.view)).toBeUndefined();
-    expect(tierTwoStage(session.state.view)).toBeUndefined();
     const report=session.state.view?.['extinction.report'];session.disconnect();f.year(2000);await session.connect('test-only');
     expect(session.state.view?.['extinction.report']).toEqual(report);
     const count=f.sent.length;expect(await sendPlan(session)).toBe(false);expect(f.sent).toHaveLength(count);

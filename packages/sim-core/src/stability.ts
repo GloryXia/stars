@@ -1,12 +1,12 @@
 import { z } from 'zod';
-import { MIN_START_K, capabilityMultiplier } from '@stars/contracts';
+import { capabilityMultiplier } from '@stars/contracts';
 import { YEAR_MS } from './growth.js';
 import type { EvolutionState } from './evolution.js';
 
 const finite=z.number().finite();
 export const stabilityStateSchema=z.object({
   sampled_sim_ms:finite.int().nonnegative().max(Number.MAX_SAFE_INTEGER),
-  sampled_k:finite.min(MIN_START_K).max(2),
+  sampled_k:finite,
   lag_u:finite.nonnegative(),lag_target:finite.nonnegative(),fixed:finite,
   pulse:finite.nonnegative().default(0),
   heat_overload_pct:finite.nonnegative().default(0),
@@ -35,7 +35,7 @@ export function stabilitySignature(state:EvolutionState,stars:number):string {
   const organization = state.capability_points?.organization;
   const risk = state.stability;
   const extra = risk && (risk.heat_overload_pct > 0 || risk.overlap_pct > 0) ? [risk.heat_overload_pct, risk.overlap_pct] : [];
-  return JSON.stringify([state.n_worlds,state.k_tier,state.tech_levels_5,stars,...(organization ? [organization] : []),...extra]);
+  return JSON.stringify([state.n_worlds,state.tech_levels_5,stars,...(organization ? [organization] : []),...extra]);
 }
 export function createStability(now:number,sOrg:number):StabilityState {
   return stabilityStateSchema.parse({sampled_sim_ms:now,sampled_k:0.56,lag_u:0,lag_target:0,fixed:0,s_org:sOrg,source_signature:'',remote_span_ly:0});
@@ -45,7 +45,7 @@ export function createStability(now:number,sOrg:number):StabilityState {
  * Raw SDI stays signed/unclamped; only the production damping is clamped. */
 export function projectStability(state:EvolutionState,stars:number) {
   const risk=state.stability;
-  const breakdown={involution:0,concentration:0,colony:0,lag:0,lag_strain_u:0,tier_tech:0,pulse:0,fixed:0,heat_overload:0,overlap_arrived:0};
+  const breakdown={involution:0,concentration:0,colony:0,lag:0,lag_strain_u:0,technology:0,pulse:0,fixed:0,heat_overload:0,overlap_arrived:0};
   if(!risk) {
     breakdown.fixed=state.inputs.sdi_fraction*100;
     return {sdi_mode:'fixed' as const,sdi_sampled_sim_s:null,sdi_total:breakdown.fixed,sdi_raw:breakdown.fixed,sdi_breakdown:breakdown};
@@ -60,13 +60,12 @@ export function projectStability(state:EvolutionState,stars:number) {
   const rE=ENGINEERING[tech.obs]!/Math.exp(2.85*(k-0.73));
   const rS=INFORMATION[tech.obs]!/(REDUNDANCY[tech.persist]!*(1+0.25*Math.log(w))*(1+0.65*Math.log(stars)));
   const observation=0.11*Math.max(0,rE-1.4)**2+0.13*Math.max(0,rS-1.4)**2;
-  const legacyTierLoad=state.k_tier===undefined ? 0 : [0,0.15,0.35][state.k_tier-1]!;
-  breakdown.tier_tech=multiplier*(legacyTierLoad+STRIKE[tech.strike]!+observation+0.08*Math.log(stars)-PERSIST[tech.persist]!);
+  breakdown.technology=multiplier*(STRIKE[tech.strike]!+observation+0.08*Math.log(stars)-PERSIST[tech.persist]!);
   breakdown.pulse=multiplier*risk.pulse;
   breakdown.fixed=100*risk.fixed;
   breakdown.heat_overload=risk.heat_overload_pct;
   breakdown.overlap_arrived=risk.overlap_pct;
-  const raw=breakdown.involution+breakdown.concentration+breakdown.colony+breakdown.lag+breakdown.tier_tech+breakdown.pulse+breakdown.fixed+breakdown.heat_overload+breakdown.overlap_arrived;
+  const raw=breakdown.involution+breakdown.concentration+breakdown.colony+breakdown.lag+breakdown.technology+breakdown.pulse+breakdown.fixed+breakdown.heat_overload+breakdown.overlap_arrived;
   return {sdi_mode:'dynamic' as const,sdi_sampled_sim_s:risk.sampled_sim_ms/1000,sdi_total:Math.max(0,Math.min(100,raw)),sdi_raw:raw,sdi_breakdown:breakdown};
 }
 

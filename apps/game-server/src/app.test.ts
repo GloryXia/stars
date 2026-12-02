@@ -64,7 +64,7 @@ describe('HTTP gateway',()=>{
     const reference=createCivilization();acceptCommand(reference,build);
     expect(view).toEqual(advanceToRealSeconds(reference,time/1000));
     expect(view['self.telemetry'].n_worlds).toBe(2);
-    expect(view['self.telemetry'].k_value).toBeGreaterThan(startK);
+    expect(view['self.telemetry'].k_value).toBe(startK);
     await restarted.app.close();
   });
   it('authenticates before reading, rejects cross-seat and forged worker principals, blocks external agents',async()=>{

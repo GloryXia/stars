@@ -40,7 +40,7 @@ describe('civilization instability lifecycle',()=>{
     advanceMs(state,due-1);
     expect(telemetry(state).instability.crisis_count).toBe(0);
     advanceMs(reference,due);advanceMs(state,due);
-    expect(telemetry(state).k_value).toBeCloseTo(telemetry(reference).k_value-0.015,12);
+    expect(telemetry(state).k_value).toBeCloseTo(telemetry(reference).k_value!-0.015,12);
     expect(telemetry(state).evo_points_avail).toBeCloseTo(telemetry(reference).evo_points_avail,12);
     expect(telemetry(state).active_construction?.dimension).toBe('world_up');
     expect(telemetry(state).instability).toMatchObject({crisis_count:1,last_event:{kind:'local_crisis',t_sim_s:due/1000}});
@@ -49,10 +49,12 @@ describe('civilization instability lifecycle',()=>{
   });
   it('freezes the ledger and projects a single fatal report; new commands fail while accepted retries remain valid',()=>{
     const state=createCivilization({seed:'terminal',evolution:{initial_points:10}});
+    acceptCommand(state,command(state,9,{type:'start_species_programme',aim:'independent_living',participants:4,years:2}));
     const build=command(state,1,{type:'allocate_evolution_point',dimension:'obs'}),result=acceptCommand(state,build);
     const due=forceClock(state,'fatal',1);
     advanceMs(state,due);
     expect(state.extinction).toEqual({extinct:true,cause:'ColdWar_SelfDestruct',t_extinct_sim_s:due/1000,posthumous_callbacks:[]});
+    expect(telemetry(state).species_programme).toEqual({active:null,service_years:{independent_living:4*(due/YEAR_MS),sensory_access:0}});
     expect(telemetry(state)).toMatchObject({active_construction:null,build_queue:[],allocation_plan:{enabled:false},v_e_rate_per_sim_yr:0,pi_productivity:{total:0},tech_levels_5:{obs:0}});
     expect(state.evolution.spent_points).toBe(0);
     expect(projectSeat(state)['self.network'].home_freight!.stock).toBeLessThan(60);
@@ -88,7 +90,7 @@ describe('civilization instability lifecycle',()=>{
     expect(()=>restoreSimulation(serializeSimulation(state))).not.toThrow();
   });
   it('uses a persist-3 shield once, returns to 50%, then collapses on the next upward crossing',()=>{
-    const state=createCivilization({seed:'shield',evolution:{k_tier:3,tech_levels_5:{persist:3,obs:4}}});
+    const state=createCivilization({seed:'shield',evolution:{tech_levels_5:{persist:3,obs:4}}});
     expect(state.extinction.extinct).toBe(false);
     expect(state.instability?.shield_used).toBe(true);
     expect(telemetry(state)).toMatchObject({sdi_total:50,instability:{shield_available:false,last_event:{kind:'shield'}}});

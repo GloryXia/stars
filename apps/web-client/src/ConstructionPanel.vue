@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import {
-  MIN_START_K, SIM_SECONDS_PER_YEAR, allocationPlanConfigSchema, constructionDimensions, evolutionDimensionSchema,
+  SIM_SECONDS_PER_YEAR, allocationPlanConfigSchema, constructionDimensions, evolutionDimensionSchema,
   isHomeFacility, FACILITY_REFERENCE_T, FREIGHT_T_PER_YEAR, installedCapacity, islandPowerCapacity, storageRating, facilityNominalMs, engineeringLoad, engineeringSupply, workingSeconds,
-  civilizationCapabilities, type CivilizationCapability,
+  civilizationCapabilities, speciesAims, programmeKitTonnes, MAX_PROGRAMME_YEARS, type SpeciesAim, type CivilizationCapability,
   type AllocationPlanConfig, type ArchivedExtinction, type EvolutionDimension, type SeatCommandEnvelope, type SeatViewProjection,
 } from '@stars/contracts';
 import { HOME_DEFENSE_PLAN_ID, STARTER_PLAN_ID, starterPlan } from '@stars/client-core';
@@ -32,7 +32,7 @@ const emit = defineEmits<{ restart: [] }>();
 const confirmRestart = ref(false);
 const telemetry = computed(() => props.view?.['self.telemetry']);
 const facilities = computed(() => telemetry.value?.home_facilities);
-const availableDimensions = computed(() => constructionDimensions(telemetry.value?.k_tier === undefined, facilities.value));
+const availableDimensions = computed(() => constructionDimensions(facilities.value));
 const dimensionRadioOptions = computed<UiRadioOption<EvolutionDimension>[]>(() =>
   availableDimensions.value.map(option => {
     let meta = '—';
@@ -79,6 +79,21 @@ function applyCharge() {
   if (canSetCharge.value) void submit({ type: 'set_storage_charge', fraction: chargeFraction.value });
 }
 const freeStock = computed(() => props.view?.['self.network'].home_freight?.stock ?? 0);
+const programme = computed(() => telemetry.value?.species_programme);
+const programmeAim = ref<SpeciesAim>('independent_living');
+const aimOptions = computed(() => speciesAims.map(value => ({value,label:props.t(value)})));
+const participants = ref<number | string>(10);
+const participantCount = computed(() => Number(participants.value));
+const programmeYears = ref<number | string>(1);
+const term = computed(() => Number(programmeYears.value));
+const validTerm = computed(() => Number.isSafeInteger(term.value) && term.value >= 1 && term.value <= MAX_PROGRAMME_YEARS);
+const kitCost = computed(() => programmeKitTonnes(participantCount.value,term.value));
+const validCount = computed(() => Number.isSafeInteger(participantCount.value) && participantCount.value > 0);
+const canStartProgramme = computed(() => props.writable && programme.value && !programme.value.active &&
+  validCount.value && validTerm.value && kitCost.value <= freeStock.value);
+function startProgramme() {
+  if (canStartProgramme.value) void submit({type:'start_species_programme',aim:programmeAim.value,participants:participantCount.value,years:term.value});
+}
 const depotCapacity = computed(() => props.view?.['self.network'].home_freight?.capacity_t);
 const partsInput = ref('');
 const partsTonnes = computed(() => Number(partsInput.value));
@@ -101,7 +116,7 @@ function applySupply() {
 const tech = ['obs', 'beacon', 'stealth', 'strike', 'persist'] as const;
 const breakdown = [
   ['involution', 'sdiDensity'], ['concentration', 'sdiConcentration'], ['colony', 'sdiColony'],
-  ['lag', 'sdiLag'], ['tier_tech', 'sdiTech'], ['pulse', 'sdiPulse'], ['fixed', 'sdiFixed'],
+  ['lag', 'sdiLag'], ['technology', 'sdiTech'], ['pulse', 'sdiPulse'], ['fixed', 'sdiFixed'],
   ['heat_overload', 'sdiHeatOverload'], ['overlap_arrived', 'sdiOverlap'],
 ] as const;
 const dimensionKey = (dim: EvolutionDimension): TranslationKey => dim === 'persist' ? 'persistTech' : dim;
@@ -325,7 +340,8 @@ function togglePlan() {
 
     <!-- Sub-Tab 2: 6 Capabilities, Supply Split, Storage & Repair Spares -->
     <template v-else-if="subTab === 'capabilities'">
-      <p id="growth-readout" class="meta-line">{{ telemetry ? `${t('kValue')} ${telemetry.k_value.toFixed(4)} / ${t('kLimit')} ${telemetry.k_max_confirmed.toFixed(4)} · ${t(telemetry.stage)}` : '—' }}</p>
+      <p id="growth-readout" class="meta-line">{{ telemetry ? `${t('kValue')} ${telemetry.k_value?.toFixed(4) ?? '—'} · ${t(telemetry.stage)}` : '—' }}</p>
+      <p v-if="telemetry?.local_power" class="meta-line">{{ t('localPowerUse') }} {{ telemetry.local_power.used_w.toExponential(3) }} W · {{ t('localPowerAvailable') }} {{ telemetry.local_power.available_w.toExponential(3) }} W</p>
       <p id="tech-levels" class="chip-row">{{ telemetry ? tech.map(key => `${t(dimensionKey(key))} Lv.${telemetry!.tech_levels_5[key]}`).join(' · ') : '—' }}</p>
 
       <div v-if="telemetry?.point_production" class="subblock">
@@ -336,6 +352,34 @@ function togglePlan() {
             <dt>{{ t(`production_${factor}`) }}</dt><dd>×{{ telemetry.point_production[factor].toFixed(3) }}</dd>
           </div>
         </dl>
+      </div>
+
+      <div v-if="programme" class="subblock">
+        <div class="subblock-title">{{ t('speciesProgramme') }}</div>
+        <dl class="readouts compact-readouts">
+          <div v-for="aim in speciesAims" :key="aim">
+            <dt>{{ t(aim) }}</dt><dd>{{ programme.service_years[aim].toLocaleString(undefined, {maximumFractionDigits: 2}) }} {{ t('personYears') }}</dd>
+          </div>
+        </dl>
+        <p v-if="programme.active" class="meta-line" role="status">
+          {{ t(programme.active.aim) }} · {{ t('participantsLabel') }} {{ programme.active.participants }}
+          · {{ t('programmeRemaining') }} {{ simYears(programme.active.remaining_sim_s) }}
+        </p>
+        <form v-else class="stack-form" @submit.prevent="startProgramme">
+          <div class="form-row-2">
+            <UiField :label="t('programmeAim')">
+              <UiSelect v-model="programmeAim" :options="aimOptions" :label="t('programmeAim')" :disabled="!writable" />
+            </UiField>
+            <label class="field-label"><span>{{ t('participantsLabel') }}</span>
+              <input v-model="participants" type="number" required min="1" step="1" :disabled="!writable" />
+            </label>
+          </div>
+          <label class="field-label"><span>{{ t('programmeDuration') }}</span>
+            <input v-model="programmeYears" type="number" required min="1" step="1" :max="MAX_PROGRAMME_YEARS" :disabled="!writable" />
+          </label>
+          <p class="meta-line">{{ t('programmeKits') }} {{ validCount && validTerm ? kitCost.toLocaleString() : '—' }} t / {{ freeStock.toLocaleString(undefined, {maximumFractionDigits: 2}) }} t</p>
+          <button type="submit" :disabled="!canStartProgramme">{{ t('startProgramme') }}</button>
+        </form>
       </div>
 
       <div v-if="telemetry?.capability_points" class="subblock">
@@ -431,7 +475,7 @@ function togglePlan() {
               <div class="form-row-2">
                 <label v-if="isHomeFacility(row.dimension)" class="field-label"><span>{{ t('facilityMass') }}</span><input type="number" min="0" step="any" :value="row.mass" @input="row.mass = numericDraft($event); dirty = true" /></label>
                 <label v-else class="field-label"><span>{{ t('targetLevel') }}</span><input type="number" min="1" max="4" step="1" :value="row.target" @input="row.target = numericDraft($event); dirty = true" /></label>
-                <label class="field-label"><span>{{ t('minimumK') }}</span><input type="number" :min="MIN_START_K" max="2" step="any" :value="row.minimum" @input="row.minimum = numericDraft($event); dirty = true" /></label>
+                <label class="field-label"><span>{{ t('minimumK') }}</span><input type="number" step="any" :value="row.minimum" @input="row.minimum = numericDraft($event); dirty = true" /></label>
               </div>
               <button type="button" class="btn-xs" @click="removeStep(index)">{{ t('removeItem') }}</button>
             </li>

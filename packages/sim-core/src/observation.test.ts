@@ -180,7 +180,7 @@ describe('multi-messenger observation, telescope dwell, and joint astrometry', (
       seed: 'multi-messenger-bench', humanReference: true,
       evolution: { n_worlds: 2, tech_levels_5: { persist: 2, obs: 4 } },
     });
-    // 1. 400 ly Tier-1 EM wave falls below F_diss even at Obs Lv.4; 2. 50 ly finite [0, 30 yr) EM hollow shell.
+    // 1. 400 ly weak reference EM wave falls below F_diss even at Obs Lv.4; 2. 50 ly finite [0, 30 yr) EM hollow shell.
     scheduleWaveSource(state, {
       source_id: 'em:400ly', band: 'radio', messenger: 'em',
       local_pos_vec3: [400, 0, 0], start_sim_s: 0, end_sim_s: null, pre_epoch: true,

@@ -16,25 +16,27 @@
 
 ## 2. 同口径席位视图投影（Read Projections）
 
-**目标契约修订（2026-11-20）**　新规则世代按据点投影六项能力的数值、单位、可用量和采样时间，并分别披露建站报告、数据共享、预算和派遣授权。席位显示当前产点流速、未分配余额和六项已投入点数，分配命令幂等记账。工程预览显示先备设备、材料缺口及预计工期。远端预算只供已获授权的当地操作使用。新规则移除升阶指令、托管中的升阶目标及 `k_tier` 字段；下列涉及 Tier 的字段与指令适用于旧规则世代。读写双方按世代和规则版本解释数据。[业务与迁移规格](CIVILIZATION-CAPABILITIES.md)
+**目标契约修订（2026-11-20）**　新规则世代按据点投影六项能力的数值、单位、可用量和采样时间，并分别披露建站报告、数据共享、预算和派遣授权。席位显示当前产点流速、未分配余额和六项已投入点数，分配命令幂等记账。工程预览显示先备设备、材料缺口及预计工期。远端预算只供已获授权的当地操作使用。读写双方按世代和规则版本解释数据。[业务与迁移规格](CIVILIZATION-CAPABILITIES.md)
 
-下表列出设计中的五类基础视图。运行时契约 0.9.0 另含区域撞击视图与星系调查视图。Web 经 HTTP 获取快照；M1 回放从各分支的时间线读取相同结构。新世代已启用多信使波前观测、望远镜聚焦与 L1 白名单规则求值；WSS 增量属于后续交付。
+下表列出设计中的五类基础视图。运行时契约 0.11.0 另含区域撞击视图与星系调查视图。Web 经 HTTP 获取快照；M1 回放从各分支的时间线读取相同结构。新世代已启用多信使波前观测、望远镜聚焦与 L1 白名单规则求值；WSS 增量属于后续交付。
 
 | 视图键 | 核心字段与物理口径 |
 | --- | --- |
-| `self.telemetry` | `k_tier`、`k_value`、`k_max_confirmed`、`stage`（`"single_planet" \| "multi_planet" \| "multi_star"`）、`n_worlds`、`n_eff_stars`（以上均为指挥核已确认口径）、`cradle_span_ly`、`active_sync_span_ly`、`expeditions_in_flight_count`、`controlled_node_count`、`detached_autonomous_node_count`、`known_reachable_node_count`、`r_persist`（最近确认网络摘要）、`sdi_total`（自毁指数，全席位统一适用连续冷战自毁率与 $s_{\mathrm{raw}}\ge 100\%$ 崩解判据）、`sdi_breakdown`（`involution` 内卷、`concentration` 单行星生物圈与凝聚威慑应力、`colony` 行星后勤、`lag_strain_u` 延迟记忆、`tier_tech` 能级科技、`pulse` 脉冲、`fixed` 衰减事件脉冲、`heat_overload` 不衰减热沉过载应力、`overlap_arrived` 已抵达设施冲突摩擦）、`sdi_pulse_rem_sim_s`（绑定 `40 sim yr` 生态衰减轴）、`strike_cd_rem_real_s`、`beacon_cd_rem_real_s`、`decoy_active_count`、`heat_sink_pct`、`heat_vent_rem_real_s`、`migrate_cd_rem_real_s`、`m_recoil_active`、`traits_13`、`tech_levels_5`、`active_construction`（`{dimension, target_level?, rem_sim_s, rem_real_s} \| null`）、`build_queue`（最多 5 项近期建造队列 `Array<{dimension, target_level?, queued_at_sim_s, status: "queued" \| "waiting_points" \| "waiting_prerequisite"}>`）、`allocation_plan`（长线加点与基建托管计划 `{enabled: boolean, template_id?: string, cursor_index: number, items: Array<{dimension, target_level?, min_k?}>}`，最多 20 步；离线期间按 $m_{\text{offline}}=1.00$ 全速自动补入队列流转）、`evo_points_avail`（连续浮点演化点）、`evo_points_earned_total`、`v_e_rate_per_real_h`、`v_e_rate_per_sim_yr`、`pi_productivity`（`{total, pi_exp, xi_stochastic_factor}` 文明生产力拟合与随机叠加因子）、`local_clutter_noise_ratio`、`telescope: {theta, phi, omega_a, dwell_real_s, slew_rem_real_s, eta_int}`。 |
+| `self.telemetry` | `k_value`、`stage`（`"single_planet" \| "multi_planet" \| "multi_star"`）、`n_worlds`、`n_eff_stars`（以上均为指挥核已确认口径）、`cradle_span_ly`、`active_sync_span_ly`、`expeditions_in_flight_count`、`controlled_node_count`、`detached_autonomous_node_count`、`known_reachable_node_count`、`r_persist`（最近确认网络摘要）、`sdi_total`（自毁指数，全席位统一适用连续冷战自毁率与 $s_{\mathrm{raw}}\ge 100\%$ 崩解判据）、`sdi_breakdown`（`involution` 内卷、`concentration` 单行星生物圈与凝聚威慑应力、`colony` 行星后勤、`lag_strain_u` 延迟记忆、`technology` 科技与治理净负荷、`pulse` 脉冲、`fixed` 衰减事件脉冲、`heat_overload` 不衰减热沉过载应力、`overlap_arrived` 已抵达设施冲突摩擦）、`sdi_pulse_rem_sim_s`（绑定 `40 sim yr` 生态衰减轴）、`strike_cd_rem_real_s`、`beacon_cd_rem_real_s`、`decoy_active_count`、`heat_sink_pct`、`heat_vent_rem_real_s`、`migrate_cd_rem_real_s`、`m_recoil_active`、`traits_13`、`tech_levels_5`、`active_construction`（`{dimension, target_level?, rem_sim_s, rem_real_s} \| null`）、`build_queue`（最多 5 项近期建造队列 `Array<{dimension, target_level?, queued_at_sim_s, status: "queued" \| "waiting_points" \| "waiting_prerequisite"}>`）、`allocation_plan`（长线加点与基建托管计划 `{enabled: boolean, template_id?: string, cursor_index: number, items: Array<{dimension, target_level?, min_k?}>}`，最多 20 步；离线期间按 $m_{\text{offline}}=1.00$ 全速自动补入队列流转）、`evo_points_avail`（连续浮点演化点）、`evo_points_earned_total`、`v_e_rate_per_real_h`、`v_e_rate_per_sim_yr`、`pi_productivity`（`{total, pi_exp, xi_stochastic_factor}` 文明生产力拟合与随机叠加因子）、`local_clutter_noise_ratio`、`telescope: {theta, phi, omega_a, dwell_real_s, slew_rem_real_s, eta_int}`。 |
 | `self.network` | 指挥核当前已知的节点状态报告 `nodes`（含 `confirmed` / `detached_autonomous` / `destroyed` / `seceded`）、已知有向链路 `links`、在途 $0.10c$ 定向远征 `active_expeditions` 与本地待回执请求 `pending_frontier_requests`；所有记录保留源采样时刻或本地排程时刻，不隐式超光速同步。 |
 | `lightcone.wavefronts` | 已抵达且超过各信使物理消散门限（$I_{\text{recv}}\ge F_{\text{diss}}$ 或 $h_{\text{recv}}\ge H_{\text{diss}}$）并满足 $\mathrm{SNR}\ge 1$ 的多信使波壳观测数组（源端开启 `EMCON`/热沉后，先前发出的 EM 波段继续以 $1.00c$ 外传成**空心波壳**，中心形成向内扩展的沉默暗腔直至外圈消散）。**弱异常检出（$1\le\mathrm{SNR}<5$、中微子或非三角 GW）**即含 `event_id`、`t_arrive_sim_s`、`band`（`ir` / `radio` / `nir_laser` / `neutrino` / `gw` / `xray_shock`）、`messenger_class`（`"em" \| "neutrino" \| "gw"`）、`snr_current`、`dissipation_margin_ratio`、**`coarse_dir_vec3`（含粗噪声误差的世代局部单位方向向量或 GW 天区环带参数）与 `dir_sigma_rad`（$\sigma_\theta\approx\theta_{\text{PSF}}/\mathrm{SNR}$）**（其中 **`neutrino` 在 `Obs Lv.3+` 无视 `heat_sink` / `blackbody_mimic` 与宿主光雾，但物理受限仅停留在宽角弱异常；`gw` 在 $N_{\text{stars,confirmed}}<3$ 时亦仅停留在宽弧弱异常**）。**二维方位／光谱锁（EM $\mathrm{SNR}\ge 5$，单站）**返回精密 `local_dir_vec3`、收窄后的 `dir_sigma_rad`、`apparent_angle_deg`、`doppler_shift_est`、`spectrum_k_est`、`is_decoy_verified`、`ping_payload`，**仍不返回三维坐标或 `target_node_id`**。**仅当满足 GDD §7.2 三维星历定位证据**（`ranging_evidence`: `"catalog_match" \| "parallax" \| "two_way_echo" \| "gw_triangulation"`，其中 `"gw_triangulation"` 要求 `Obs Lv.3+` 且 **$N_{\text{stars,confirmed}}\ge 3$ 非共线协同节点**）后，才追加 `ranging_evidence`、`t_source_sim_s`、`local_pos_vec3`、`pos_sigma_ly`、`local_velocity_vec3`、`vel_sigma_mps`、`progenitor_unstable` 及席位作用域内 `target_node_id`。符合迁徙条件的公开导航节点附 `navigation_node_id`。 |
 | `sentinel.reflex_rules` | `{max_slots: 3, trigger_mode: "offline_only" \| "always_armed", grace_period_real_s: number, armed_now: boolean, active_rules: [{slot, condition_expr, action_cmd, cooldown_rem_real_s}]}`。3 个 L1 哨兵槽位的条件与动作严格限定为白名单结构化枚举（支持 `b1_warning -> deflect_b1`、`heat_sink_pct >= 98 -> set_stealth_mode("vent_sink")`、`sdi >= 80 -> detach_outer_node / migrate_seed`），服务端确定性求值，不依赖大模型推理（无服务端免死保底，亦无独立休眠效果）。 |
 | `extinction.report` | 灭亡简报与死后告知视图：`{extinct: boolean, cause?: "ColdWar_SelfDestruct" \| "SDI_System_Collapse" \| "B1a_AsteroidSwarm" \| "B1b_Extinction_Impact" \| "B2_CoreUpheaval" \| "B4_Supernova" \| "strike", t_extinct_sim_s?, physical_remnants?: string, posthumous_callbacks: [...]}`。文明存活时 `extinct` 为 `false`；灭亡后停止可控活动，已发在途多信使波壳继续以 $1.00c$ 扩散衰减直至消散，仅向玩家呈递一份简洁的灭亡简报（满足 GDD §7.4 条件时附带作为灭亡后告知机制的死后光锥回响）以便直接重开，严禁泄露仍在玩席位坐标。 |
 
+工程席位返回 `self.telemetry.local_power`，其中 `available_w` 为可供功率，`used_w` 为已用功率。已用功率为正时，`k_value` 为对应能级；完全断电或灭绝时为 `null`。0.9.0 与 0.10.0 的历史回放保留录制时的 K，没有电表的帧省略功率字段。
+
 运行时自 0.8.0 沿用 SDI 子集 `sdi_mode: "dynamic" | "fixed"`、`sdi_raw`、`sdi_sampled_sim_s: number | null`、`r_sync_ly: number | null`；`sdi_breakdown.lag` 表示同步张力的百分点贡献，`lag_strain_u` 为无量纲记忆量。其余分项与 `sdi_raw/sdi_total` 均为百分点/百分制。动态模式每 5 模拟年及已确认输入变化时采样，固定旧存档与 M1 夹具标明 `fixed`。`self.telemetry.instability={enabled, crisis_count, shield_available, last_event}` 中，`last_event` 为 `null` 或 `{kind:"local_crisis"|"secession"|"shield", t_sim_s, k_lost?}`；局部危机提供实际 K 损失。`extinction.report` 提供冷战自毁与系统崩解的原因和时刻。`active_expeditions` 新增 `scheduled`，表示出发指令已受理、尚未抵达远端枢纽。随机数与未来失稳事件时刻保持私有。见 [实施基线](../implementation/FOUNDATION.md)。
 
 运行时 0.9.0 新增 `hazards.b1`，包含 `enabled`、已发现的 `warning` 或 `null`，以及最近的 `last_outcome` 或 `null`。未发现的撞击时刻仅保存在仿真快照。
 
-### 当前回执与协同权限（运行时 0.9.0）
+### 当前回执与协同权限（运行时 0.11.0）
 
-固定 M1 回放与旧 Tier 存档中，首次远征的成功回执 `confirmed` 同时记录目标已建站并接受本次接入授权。采用 `local_engineering_v1` 的新世代包含 `self.network.station_access`，首次建站成功回执仅登记已知聚落并将本地协同记为 `detached_autonomous`，不自动抬升 `controlled_node_count` 或移交当地资料与运力。回执抵达前，`active_expeditions` 可按预计航时进入 `awaiting_receipt`。需要纳入同步网络时须显式提交 `set_node_coordination(..., "sync")` 并等待往返握手回执；`seceded` 表示永久解列，不能用同步握手恢复。[投影与回执处理](../../packages/sim-core/src/index.ts)
+固定 M1 双星协议场景中，首次远征的成功回执 `confirmed` 同时记录目标已建站并接受本次接入授权。采用 `local_engineering_v1` 的新世代包含 `self.network.station_access`，首次建站成功回执仅登记已知聚落并将本地协同记为 `detached_autonomous`，不自动抬升 `controlled_node_count` 或移交当地资料与运力。回执抵达前，`active_expeditions` 可按预计航时进入 `awaiting_receipt`。需要纳入同步网络时须显式提交 `set_node_coordination(..., "sync")` 并等待往返握手回执；`seceded` 表示永久解列，不能用同步握手恢复。[投影与回执处理](../../packages/sim-core/src/index.ts)
 
 远征损毁回执将对应的航线及接入请求标记为 `ship_lost`。超过等待期限仅记 `timeout`，晚到的有效回执仍可更新状态。
 
@@ -45,7 +47,7 @@
 ### 关键因果与网络摘要约束
 1. **严禁超光速信息泄露与真空伪摩擦**：交叠边界告警 `kind: "boundary_contact"` 与交叠摩擦 `overlap_arrived` 均仅在共享恒星节点／中继／物理设施产生争夺且报告以光速抵达己方指挥核后方才生成与累加（`t_arrive_sim_s` 后可见；纯真空波壳交叉零摩擦）；若处于宿主 EM 波壳覆盖下，仅电磁通道杂波噪底 `N_local` 随实际抵达波前升高，中微子与引力波保持透明穿透。
 2. **灾变预警与哨兵条件偏转**：B1 预警以 `kind: "b1_warning"` 返回（含 `t_arrive_sim_s` 与 `t_impact_sim_s`），仅对已完成观测 Lv.1 的本席位开放；须由玩家上线手动提交 `deflect_b1` 或通过已配置的 3 槽 L1 哨兵规则（`b1_warning -> deflect_b1`，要求已解锁 `观测 Lv.1 + 打击 Lv.1`）在撞击前执行无损偏转。
-3. **节点报告、能力摘要与口径（`nodes`）**：每项含席位作用域内可见的 `node_id`、`last_confirmed_status`、`t_source_sim_s` 与 `t_arrive_sim_s`。节点状态按最新源采样更新，迟到的旧报告不覆盖新状态；`controlled_node_count`、`n_eff_stars`、`k_max_confirmed`、`k_value`（及 `v_e` 流速）与 `r_persist` **仅依据指挥核最新确认完好且处于活跃协同网内的节点更新**——远端节点损毁在物理报告或路径超时失效抵达前不得改变指挥核 `k_value` 或资源可用状态；通信失联或因 `detach_outer_node`（手动或 L1 规则）挂起进入断联自治待机的完好节点保留当地实体与产线运行，不按损毁处理（退出中心同步跨度 `active_sync_span_ly` 与多星加成，待重新发起 `set_node_coordination(..., "sync")` 时按 $1.00c$ 握手再并网）；远端损毁对指挥核 SDI 的影响仅在对应报告抵达后按事件 ID 去重记入 `E_fixed`。
+3. **节点报告、能力摘要与口径（`nodes`）**：每项含席位作用域内可见的 `node_id`、`last_confirmed_status`、`t_source_sim_s` 与 `t_arrive_sim_s`。节点状态按最新源采样更新，迟到的旧报告不覆盖新状态；`controlled_node_count`、`n_eff_stars` 与 `r_persist` **仅依据指挥核最新确认完好且处于活跃协同网内的节点更新**——远端节点损毁在物理报告或路径超时失效抵达前不得改变指挥核 `k_value` 或资源可用状态；通信失联或因 `detach_outer_node`（手动或 L1 规则）挂起进入断联自治待机的完好节点保留当地实体与产线运行，不按损毁处理（退出中心同步跨度 `active_sync_span_ly` 与多星加成，待重新发起 `set_node_coordination(..., "sync")` 时按 $1.00c$ 握手再并网）；远端损毁对指挥核 SDI 的影响仅在对应报告抵达后按事件 ID 去重记入 `E_fixed`。
 4. **有向链路（`links`）**：每项含 `from_node_id`、`to_node_id`、最近确认可用状态、`t_source_sim_s`、`t_arrive_sim_s` 与 `valid_until_sim_s`。`known_reachable_node_count` 统计沿仍在有效期内的已知可用有向路径可从指挥核抵达的已确认受控远端节点；出站与回传路径分别确认。
 5. **在途远征与回执请求（`active_expeditions` & `pending_frontier_requests`）**：反映指挥核已排程的 $0.10c$ 定向远征与 $1.00c$ 并网/退网请求，含 `request_id` / `exp_id`、动作意图、`t_created_sim_s`、`t_launch_sim_s?`、`eta_sim_s?` 及本地等待状态；仅当目标已合法披露时附目标节点标识，无回执前不假设远端已成功接入。
 
@@ -77,9 +79,11 @@ export interface SeatCommandEnvelope {
 
 新世代另受理 `invest_capability {capability, points}`。能力名为 `energy`、`industry`、`information`、`space`、`organization` 或 `survival`，点数须为有限正数。该命令使用建设分配权限，服务端按席位版本、余额及幂等键一次扣账。新席位通过 `self.telemetry.capability_points` 展示六项累计投入。该字段缺失的旧席位继续运行其已有规则。
 
+具备母系设施的席位受理 `start_species_programme {aim, participants, years}`，使用建设分配权限。生活目标为 `independent_living` 或 `sensory_access`，人数和模拟年数均为正整数。在无进行中试点且库存足够时，一次领用 `participants × years / 10` 吨通用构件。`self.telemetry.species_programme` 披露各目标累计服务人年、当前目标、参与人数与剩余模拟秒数。相同命令重试沿用原回执。[生活目标与统计口径](CIVILIZATION-CAPABILITIES.md#species-self-development)
+
 采用人类拟合曲线的世代另返回 `self.telemetry.point_production`。其中 `reference_per_year` 单位为点／模拟年，`local`、`stability`、`fluctuation` 分别为本地产出、稳定性和带种子波动的无量纲倍率。四项相乘得到当前 `v_e_rate_per_sim_yr`。历史余额和累计产出分别读取 `evo_points_avail`、`evo_points_earned_total`。
 
-新建世代的 `self.telemetry.progression_model` 为 `local_engineering_v1`，工程目录包括五类设备和世界扩建。具有 `self.telemetry.home_facilities` 的世代另提供 `power_plant` 和 `workshop`。投影报告各类设施投产的扩建次数、已安装构件吨数、当前供电和加工能力相对摇篮的倍率，以及本地劳动力系数。手工提交 `k_tier_up` 或试图保存含此项的托管计划时，整个命令以 `409 PROJECT_UNAVAILABLE` 结束。旧存档通过 `k_tier` 标识原规则，已排入的升阶工程继续结算。
+新建世代的 `self.telemetry.progression_model` 为 `local_engineering_v1`，工程目录包括五类设备和世界扩建。具有 `self.telemetry.home_facilities` 的世代另提供 `power_plant` 和 `workshop`。投影报告各类设施投产的扩建次数、已安装构件吨数、当前供电和加工能力相对摇篮的倍率，以及本地劳动力系数。旧快照在读取时结清已有产出，取消已废弃的工程，并按剩余计划恢复队列和游标。
 
 电站和工坊入队命令及托管步骤接受 `unit_mass_t`，取有限正数，省略时按 20 吨扩建。目录报价采用这一默认规模。每个设施托管步骤安排一次扩建，以吨数指定工程规模。同一计划可按顺序建造多座不同规模的设施。设施在建投影的 `target_level` 表示本次完工后的累计建造次数。未开放设施的世代拒绝设施命令。撤单仍按维度与队列位置定位。
 
@@ -112,8 +116,11 @@ export interface SeatCommandEnvelope {
 
 ### 3.2 文明灭亡后的停摆与重开
 
+下列字段沿用现有文明世代契约。目标设计把一个席位世代对应到一个物种，政治分裂沿用原席位和世代，单个政体的终结记为内部事件。全物种终局条件见 [GDD §8.3](../../DESIGN.md#systems-and-constitution)，多方执行同一发展计划的投影尚待实现。
+
 - 全服长期运行（不强制删档），取消全服公投、`sector_pact`、`monument_ascension` 及任何“主动封碑飞升”指令，不再设 `cast_governance_ballot`。
-- 若局部打击／天灾摧毁摇篮而尚存已授权备用接管计划的完好受控远端节点，按 [GDD §3.2](../../DESIGN.md#space-and-geometry) 就近移交摇篮、不瞬间关闭远端自治节点；仅当全席位已无幸存受控节点或核心体系因 `ColdWar_SelfDestruct`、`SDI_System_Collapse`、可致灭绝的 B 类天灾（`B1a`/`B1b`/`B2`/`B4`，B3 不直接致灭）或打击彻底灭亡后，该席位方停止接收操控指令、原地按物理规律留存废墟／死域（及生前已建成的 `信标 Lv.4`）与在途波前；仅向玩家给出一份简洁的 `extinction.report` **灭亡简报**（含死因、灭绝时刻及满足 GDD §7.4 条件时作为灭亡后告知机制的死后光锥回响），玩家即可直接在银盘未占用恒星重开（当前实现保留 `seat_id`、递增 `civ_gen`；共享星图选址待实现），**全服永不删档或中断其余席位** [GDD §8.3](../../DESIGN.md#systems-and-constitution)。
+- 摇篮受损且有已授权的完好备用节点时，按 [GDD §3.2](../../DESIGN.md#space-and-geometry) 移交指挥。只有玩家自身操作导致本代文明灭亡时，席位才停止接受该代操控指令，并给出含死因、灭绝时刻及符合条件的死后回响的 `extinction.report`。离线时长、文明年龄和单独的随机灾害均不能触发本代终局。
+- 玩家选择重生时保留 `seat_id`、递增 `civ_gen`，在同一银河当前时刻随机分配未占用的恒星作为新摇篮。其他席位、物理遗迹与在途波前继续演进。当前实现已支持世代归档和重开；灭亡的操作因果校验与共享星图选址仍待接入。[GDD §8.3](../../DESIGN.md#systems-and-constitution)
 
 ---
 

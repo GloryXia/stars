@@ -12,14 +12,15 @@ function submit(state:SimulationState,id:number,action:SeatCommandEnvelope['acti
 }
 
 describe('causal, sampled civilization stability',()=>{
-  it('starts with 16% population pressure and applies the same damping to K and points',()=>{
+  it('starts with 16% population pressure and damps production while metered power stays constant',()=>{
     const dynamic=createCivilization({evolution:{growth:{seed:'neutral',stochastic:false}}});
     const fixed=createCivilization({evolution:{growth:{seed:'neutral',stochastic:false},inputs:{sdi_fraction:0}}});
     expect(view(dynamic)).toMatchObject({sdi_mode:'dynamic',sdi_total:16,sdi_raw:16,sdi_breakdown:{involution:16,concentration:0,lag:0},r_sync_ly:1.4});
     expect(view(dynamic).pi_productivity.total).toBe(0.84);
     expect(view(dynamic).v_e_rate_per_sim_yr/view(fixed).v_e_rate_per_sim_yr).toBeCloseTo(0.84,14);
     advanceToRealSeconds(dynamic,60);advanceToRealSeconds(fixed,60);
-    expect((view(dynamic).k_value-0.56)/(view(fixed).k_value-0.56)).toBeCloseTo(0.84,10);
+    expect(view(dynamic).k_value).toBe(0.56);
+    expect(view(fixed).local_power).toEqual(view(dynamic).local_power);
     expect(view(dynamic).evo_points_avail).toBeLessThan(view(fixed).evo_points_avail);
   });
   it('relieves single-planet concentration only when the free second world finishes',()=>{
@@ -35,19 +36,19 @@ describe('causal, sampled civilization stability',()=>{
     expect(view(state).evo_points_earned_total).toBeGreaterThanOrEqual(points);
   });
   it('matches the neutral engineering-load reference and trait-scaled percentage units',()=>{
-    const state=createCivilization({evolution:{n_worlds:2,k_tier:2,inputs:{k_value:0.73},growth:{seed:'load',d_self:1.1},s_org:1.05,tech_levels_5:{obs:2,strike:1,persist:1}}});
+    const state=createCivilization({evolution:{n_worlds:2,inputs:{k_value:0.73},growth:{seed:'load',d_self:1.1},s_org:1.05,tech_levels_5:{obs:2,strike:1,persist:1}}});
     // Independent evaluation of the GDD equations: engineering ratio 3.0,
     // information ratio below 1.4, D_self=1.1; U starts at zero.
     const result=view(state);
     expect(result.sdi_breakdown.involution).toBeCloseTo(8.44983107364417,12);
     expect(result.sdi_breakdown.concentration).toBeCloseTo(5.5,12);
     expect(result.sdi_breakdown.colony).toBeCloseTo(3.8123094930796992,12);
-    expect(result.sdi_breakdown.tier_tech).toBeCloseTo(39.776,12);
-    expect(result.sdi_raw).toBeCloseTo(57.53814056672387,12);
+    expect(result.sdi_breakdown.technology).toBeCloseTo(23.276,12);
+    expect(result.sdi_raw).toBeCloseTo(41.03814056672387,12);
     expect(result.r_sync_ly).toBeCloseTo(2.205,12);
   });
   it('retains raw overload above 100%, halts production and still allows physical world construction',()=>{
-    const state=createCivilization({evolution:{k_tier:3,tech_levels_5:{obs:4,strike:4}}});
+    const state=createCivilization({evolution:{tech_levels_5:{obs:4,strike:4}}});
     expect(view(state).sdi_raw).toBeGreaterThan(100);
     expect(view(state).sdi_total).toBe(100);
     submit(state,1,{type:'allocate_evolution_point',dimension:'world_up'});
@@ -74,13 +75,13 @@ describe('causal, sampled civilization stability',()=>{
     expect(view(state).sdi_breakdown.lag_strain_u).toBeCloseTo(cradle+(before.sdi_breakdown.lag_strain_u-cradle)/Math.E,12);
   });
   it('grants the persist-3 adjustment once, keeps its negative raw contribution and decays over 40 years',()=>{
-    const state=createCivilization({evolution:{n_worlds:2,k_tier:2,tech_levels_5:{persist:2},initial_points:4,growth:{seed:'pulse',d_self:1.1}}});
+    const state=createCivilization({evolution:{n_worlds:2,tech_levels_5:{persist:2},initial_points:4,growth:{seed:'pulse',d_self:1.1}}});
     submit(state,1,{type:'allocate_evolution_point',dimension:'persist'});
-    advanceToRealSeconds(state,5400);
+    advanceToRealSeconds(state,8100);
     expect(view(state)).toMatchObject({tech_levels_5:{persist:3},sdi_breakdown:{fixed:-30},sdi_total:0});
     expect(view(state).sdi_raw).toBeLessThan(0);
     const restored=restoreSimulation(serializeSimulation(state));
-    advanceToRealSeconds(state,7800);advanceToRealSeconds(restored,7800);
+    advanceToRealSeconds(state,10500);advanceToRealSeconds(restored,10500);
     expect(view(state).sdi_breakdown.fixed).toBeCloseTo(-30/Math.E,12);
     expect(serializeSimulation(restored)).toBe(serializeSimulation(state));
   });

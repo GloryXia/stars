@@ -3,7 +3,7 @@ import { SIM_SECONDS_PER_YEAR as YEAR } from '@stars/contracts';
 import { receiveSignal,shellBounds,hasTriangulationBaseline,type EmissionSegment } from './signals.js';
 const em:EmissionSegment={messenger:'em',start_sim_s:0,end_sim_s:30*YEAR,source_strength:0.001,extinction_per_ly:0.0002,em_stealth_at_emission:1};
 const opts={now_sim_s:410*YEAR,distance_ly:400,observation_level:4,gain:1e12,noise:4e-5,dissipation_threshold:4e-7};
-it('a dissipated T1 EM shell cannot be recovered by arbitrarily large gain',()=>{expect(receiveSignal(em,opts).snr).toBe(0);});
+it('a dissipated low-power EM shell cannot be recovered by arbitrarily large gain',()=>{expect(receiveSignal(em,opts).snr).toBe(0);});
 it('stopping emission leaves a hollow shell, with no early arrival',()=>{
   expect(shellBounds(em,50*YEAR)).toEqual({inner_ly:20,outer_ly:50});
   expect(receiveSignal(em,{...opts,distance_ly:50,now_sim_s:49*YEAR}).arrived).toBe(false);

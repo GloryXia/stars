@@ -1,14 +1,15 @@
 import { dysonOrderSchema, dysonBatchSchema, orbitalThermalBounds, swarmOutput } from '@stars/contracts';
 import { z } from 'zod';
 import {
-  KAPPA_T, MIN_START_K, SIM_SECONDS_PER_YEAR, FREIGHT_CAPACITY_T, FREIGHT_T_PER_YEAR, TIER_TWO_REQUIREMENTS, TIER_THREE_REQUIREMENTS, buildQueueItemSchema, evolutionDimensionSchema,
+  KAPPA_T, MIN_START_K, SIM_SECONDS_PER_YEAR, FREIGHT_CAPACITY_T, FREIGHT_T_PER_YEAR, buildQueueItemSchema, evolutionDimensionSchema,
   techLevelsSchema, allocationPlanSchema, type AllocationPlanConfig, type EvolutionDimension, type SeatCommandEnvelope,
+  programmeKitTonnes, programmeParticipantsSchema, programmeTermSchema, speciesAimSchema, serviceYearsSchema, type SpeciesAim,
   capabilityPointsSchema, constructionSupplySchema, constructionDimensions, isHomeFacility,
   homeFacilitiesSchema, FACILITY_REFERENCE_T, installedCapacity, islandPowerCapacity, storageRating, capabilityMultiplier, facilityNominalMs, engineeringLoad, engineeringSupply, workingSeconds, type CivilizationCapability,
 } from '@stars/contracts';
 import { SimError } from './errors.js';
 import { stabilityStateSchema,createStability,sampleStability,projectStability,stabilitySignature,stabilityNetwork } from './stability.js';
-import { growthStateSchema,createGrowth,confirmedKCap,kAt,resetSlope,sampleXi,advanceNoise,segmentPoints,humanReferenceRate,humanReferencePoints,GROWTH_STEP_MS,type GrowthOptions } from './growth.js';
+import { growthStateSchema,createGrowth,kAt,resetSlope,sampleXi,advanceNoise,segmentPoints,humanReferenceRate,humanReferencePoints,GROWTH_STEP_MS,type GrowthOptions } from './growth.js';
 
 const nonnegative = z.number().finite().nonnegative();
 const integer = nonnegative.int().max(Number.MAX_SAFE_INTEGER);
@@ -22,13 +23,14 @@ const TECH_MATERIALS_T = [5,15,30,60] as const;
 
 /** Explicit SDI inputs remain available for fixed reference simulations. */
 export const evolutionInputsSchema = z.object({
-  k_value:z.number().finite().min(MIN_START_K).max(2),
+  k_value:z.number().finite(),
   xi:z.number().finite().min(-0.65).max(0.65),
   sdi_fraction:nonnegative.max(1),
   p_pop:z.number().finite().min(0.88).max(1.12),
   i_sci:z.number().finite().min(0.90).max(1.10),
 }).strict();
 export const evolutionStateSchema = z.object({
+  power_meter:z.object({reference_k:z.number().finite().refine(k=>Number.isFinite(10**(6+10*k)) && 10**(6+10*k)>0),lost_main_units:nonnegative}).strict().optional(),
   home_facilities:homeFacilitiesSchema.optional(),
   swarm:z.object({host:z.string(),power:nonnegative.default(0),batches:z.array(dysonBatchSchema.extend({loss_report_year:nonnegative.optional()}))}).strict().optional(),
   grid_repair:z.object({at_ms:integer,work_left_ms:nonnegative.positive(),rebuild_left_ms:nonnegative.optional()}).strict().optional(),
@@ -41,13 +43,17 @@ export const evolutionStateSchema = z.object({
   home_freight:z.object({at_ms:integer,stock:nonnegative,feedstock:z.object({
     stock_t:nonnegative.max(RAW_CAPACITY_T),extraction_power_fraction:nonnegative.max(1),
   }).strict().optional()}).strict().optional(),
+  species_programme:z.object({
+    service_years:serviceYearsSchema,
+    active:z.object({aim:speciesAimSchema,participants:programmeParticipantsSchema,years:programmeTermSchema,started_ms:integer}).strict().nullable(),
+  }).strict().optional(),
   capability_points:capabilityPointsSchema.optional(),
   birth_k:z.number().finite().min(MIN_START_K).max(2).optional(),
   inputs:evolutionInputsSchema,
   growth:growthStateSchema.nullable().default(null),
   stability:stabilityStateSchema.nullable().default(null),
   halted_sim_ms:integer.nullable().default(null),
-  progression_model:z.literal('local_engineering_v1').optional(),k_tier:integer.min(1).max(3).optional(),n_worlds:integer.min(1).max(4),tech_levels_5:techLevelsSchema,
+  progression_model:z.literal('local_engineering_v1').optional(),n_worlds:integer.min(1).max(4),tech_levels_5:techLevelsSchema,
   // Anchored integration avoids dependence on HTTP polling or offline step size.
   anchor_sim_ms:integer,initial_points:nonnegative,spent_points:nonnegative,
   allocation_plan:allocationPlanSchema.default({enabled:false,cursor_index:0,items:[]}),
@@ -64,7 +70,6 @@ type Construction = NonNullable<EvolutionState['active_construction']>;
 export interface EvolutionOptions {
   progression_model?:'local_engineering_v1';
   inputs?: Partial<z.infer<typeof evolutionInputsSchema>>;
-  k_tier?: number;
   n_worlds?: number;
   tech_levels_5?: Partial<z.infer<typeof techLevelsSchema>>;
   initial_points?: number;
@@ -76,25 +81,26 @@ export function createEvolution(anchorSimMs = 0, options:EvolutionOptions = {}):
   const state=evolutionStateSchema.parse({
     inputs:{k_value:options.growth ? 0.56 : 1.10,xi:0,sdi_fraction:0,p_pop:1,i_sci:1,...options.inputs},
     growth:options.growth ? createGrowth(anchorSimMs,options.growth,options.n_worlds??1) : null,
-    ...(options.progression_model ? {progression_model:options.progression_model} : {k_tier:options.k_tier ?? (options.growth ? 1 : 2)}),n_worlds:options.n_worlds ?? 1,
+    ...(options.progression_model && {progression_model:options.progression_model}),n_worlds:options.n_worlds ?? 1,
     tech_levels_5:{obs:0,beacon:0,stealth:0,strike:0,persist:0,...options.tech_levels_5},
     anchor_sim_ms:anchorSimMs,initial_points:options.initial_points ?? 0,spent_points:0,
     build_queue:[],active_construction:null,
   });
+  z.number().min(MIN_START_K).max(2).parse(state.inputs.k_value);
   if(state.growth){
-    state.inputs.k_value=Math.min(state.inputs.k_value,state.growth.k_max);
     state.inputs.xi=sampleXi(state.growth,anchorSimMs);
     if(options.dynamic_sdi){
       state.stability=createStability(anchorSimMs,options.s_org??1);
       sampleStability(state,anchorSimMs,1);
     }
-    resetSlope(state.inputs,state.growth);
+    refreshSlope(state);
   }
   return state;
 }
 export function productivity(state:EvolutionState,now=state.growth?.segment_sim_ms??state.anchor_sim_ms) {
   now=state.halted_sim_ms??now;
-  const pi_exp = Math.exp(1.35 * (kAt(state.inputs,state.growth,now) - 0.56));
+  const k=state.power_meter ? state.inputs.k_value : kAt(state.inputs,state.growth,now);
+  const pi_exp = Math.exp(1.35 * (k - 0.56));
   const xi_stochastic_factor = Math.exp(state.inputs.xi);
   return {pi_exp,xi_stochastic_factor,total:state.halted_sim_ms===null ? pi_exp * xi_stochastic_factor * (1-state.inputs.sdi_fraction) : 0};
 }
@@ -105,11 +111,27 @@ function updateSwarmPower(state:EvolutionState) {
   const swarm=state.swarm!;
   swarm.power=swarmOutput(swarm.batches.filter(b=>b.host===swarm.host && b.end_year===undefined)).power;
 }
-function generatingCapacity(state:EvolutionState) {
+// Older saves cached separate harvest groups for the longitudes 0 and 360 degrees.
+export function restoreSwarmPower(state: EvolutionState, now: number) {
+  const swarm = state.swarm;
+  if (!swarm || state.halted_sim_ms !== null) return;
+  const active = swarm.batches.filter(b => b.host === swarm.host && b.end_year === undefined);
+  if (!active.some(b => b.plan.pole_lon === 360) || !active.some(b => b.plan.pole_lon === 0)) return;
+  const { power } = swarmOutput(active);
+  if (power === swarm.power) return;
+  commitGridLoads(state, now);
+  commitStorage(state, now);
+  swarm.power = power;
+  updateCompletion(state);
+  settleEvolution(state,now,state.growth!.confirmed_stars);
+}
+export function generatingCapacity(state:EvolutionState,mainOnline=!state.grid_repair) {
   const installed=state.home_facilities;
   const independent=islandPowerCapacity(installed?.island_power?.installed_t??0,state.capability_points?.energy);
+  const main=installedCapacity(installed?.power_plant.installed_t??0,state.capability_points?.energy);
+  const survivingMain=Math.max(0,main-(state.power_meter?.lost_main_units??0));
   return {
-    power_capacity:independent+(state.grid_repair ? 0 : swarmPower(state)+installedCapacity(installed?.power_plant.installed_t??0,state.capability_points?.energy)),
+    power_capacity:independent+(mainOnline ? survivingMain+swarmPower(state) : 0),
     industry_capacity:installedCapacity(installed?.workshop.installed_t??0,state.capability_points?.industry),
   };
 }
@@ -126,6 +148,50 @@ function homeCapacity(state:EvolutionState) {
   const gen=generatingCapacity(state);
   return {...gen,power_capacity:gen.power_capacity-storageFlow(state,gen)};
 }
+// Grid units and stored power-years share a fixed watt scale for the lifetime of the seat.
+function localPower(state:EvolutionState) {
+  const gen=generatingCapacity(state);
+  const flow=storageFlow(state,gen);
+  const online=state.halted_sim_ms===null;
+  const available=online ? gen.power_capacity+Math.max(0,-flow) : 0;
+  const lineLoad=Math.min(gen.power_capacity-flow,gen.industry_capacity);
+  const used=online ? Math.min(available,lineLoad+Math.max(0,flow)) : 0;
+  return {available,used};
+}
+
+export function powerReading(state:EvolutionState) {
+  if (!state.power_meter || !state.home_facilities) return;
+  const {available,used}=localPower(state);
+  const referenceK=state.power_meter.reference_k;
+  const wattsPerUnit=10**(6+10*referenceK);
+  return {available_w:available*wattsPerUnit,used_w:used*wattsPerUnit,
+    k:used>0 ? referenceK+Math.log10(used)/10 : null};
+}
+
+function operatingK(state:EvolutionState,now:number) {
+  const reading=powerReading(state);
+  return reading ? reading.k : kAt(state.inputs,state.growth,now);
+}
+
+// At migration, one unit is calibrated at the last operating point. A dark grid
+// uses its normal connected load so the first restoration retains the saved scale.
+export function installPowerMeter(state:EvolutionState,now:number) {
+  if (state.power_meter || !state.home_facilities || !state.growth) return;
+  commitGrowthSegment(state,now);
+  const {used}=localPower(state);
+  const connected=generatingCapacity(state,true);
+  const normal=used || Math.min(connected.power_capacity,connected.industry_capacity);
+  state.power_meter={reference_k:state.inputs.k_value-Math.log10(normal)/10,lost_main_units:0};
+  state.growth.k_slope_per_yr=0;
+  state.inputs.k_value=powerReading(state)?.k ?? state.inputs.k_value;
+  sampleStability(state,now,state.growth.confirmed_stars);
+}
+
+function refreshSlope(state:EvolutionState) {
+  if (state.power_meter && state.home_facilities) state.growth!.k_slope_per_yr=0;
+  else resetSlope(state.inputs,state.growth!);
+}
+
 function storageBoundary(state:EvolutionState) {
   const flow=storageFlow(state);
   if (!flow) return Infinity;
@@ -196,7 +262,8 @@ function commitGridLoads(state:EvolutionState,now:number) {
 export function interruptHomeGrid(state:EvolutionState,now:number,stars:number) {
   const plant=state.home_facilities!;
   const independent=islandPowerCapacity(plant.island_power!.installed_t,state.capability_points?.energy);
-  const demand=Math.min(independent+swarmPower(state)+installedCapacity(plant.power_plant.installed_t,state.capability_points?.energy),homeCapacity(state).industry_capacity);
+  const normal=generatingCapacity(state,true);
+  const demand=Math.min(normal.power_capacity,normal.industry_capacity);
   commitGridLoads(state,now);
   commitStorage(state,now);
   commitGridRepair(state,now);
@@ -218,7 +285,7 @@ export function interruptHomeGrid(state:EvolutionState,now:number,stars:number) 
   settleEvolution(state,now,stars);
   const repairYears=(gridRestorationTime(state)-now)/YEAR_MS;
   const storedCover=state.storage ? Math.min(-storageFlow(state),state.storage.stored/repairYears) : 0;
-  return Math.max(0,1-(independent+storedCover)/demand);
+  return demand>0 ? Math.max(0,1-(independent+storedCover)/demand) : 0;
 }
 function homeOutputMultiplier(state:EvolutionState) {
   const capacity=homeCapacity(state);
@@ -253,7 +320,7 @@ function commitGrowthSegment(state:EvolutionState,now:number):void {
   const growth=state.growth!;
   growth.earned_at_segment=earned(state,now);
   if (growth.human_fit_v1) growth.human_fit_v1.points_at_ms=now;
-  state.inputs.k_value=kAt(state.inputs,growth,now);
+  if (!state.power_meter) state.inputs.k_value=kAt(state.inputs,growth,now);
   growth.segment_sim_ms=now;
 }
 export function tickGrowth(state:EvolutionState,now:number):boolean {
@@ -265,22 +332,23 @@ export function tickGrowth(state:EvolutionState,now:number):boolean {
   growth.next_tick_sim_ms+=GROWTH_STEP_MS;
   state.inputs.xi=sampleXi(growth,now);
   sampleStability(state,now,growth.confirmed_stars);
-  resetSlope(state.inputs,growth);
+  refreshSlope(state);
   return true;
 }
 function syncGrowthCapacity(state:EvolutionState,now:number,confirmedStars:number,fixedDelta:number,remoteSpan:number|undefined):boolean {
   const growth=state.growth;
+  const measured=powerReading(state)?.k;
+  const powerChanged=measured!=null && measured!==state.inputs.k_value;
   const riskChanged=state.stability && (state.stability.source_signature!==stabilitySignature(state,confirmedStars)
     || remoteSpan!==undefined && state.stability.remote_span_ly!==remoteSpan);
-  if(!growth || growth.worlds===state.n_worlds&&growth.confirmed_stars===confirmedStars&&!riskChanged)return false;
+  if(!growth || growth.worlds===state.n_worlds&&growth.confirmed_stars===confirmedStars&&!riskChanged&&!powerChanged)return false;
   // Commit with the OLD slope before a local completion or received report changes capacity.
   commitGrowthSegment(state,now);
+  if (measured!=null) state.inputs.k_value=measured;
   growth.worlds=state.n_worlds;growth.confirmed_stars=confirmedStars;
-  growth.k_max=confirmedKCap(state.n_worlds,confirmedStars);
-  state.inputs.k_value=Math.min(state.inputs.k_value,growth.k_max);
   if (state.stability && remoteSpan!==undefined) state.stability.remote_span_ly=remoteSpan;
   sampleStability(state,now,confirmedStars,fixedDelta);
-  resetSlope(state.inputs,growth);
+  refreshSlope(state);
   return true;
 }
 export function availablePoints(state:EvolutionState,now:number):number {
@@ -308,11 +376,11 @@ export function investCapability(state:EvolutionState,capability:CivilizationCap
 }
 function currentLevel(state:EvolutionState,dimension:EvolutionDimension):number {
   if (isHomeFacility(dimension)) return state.home_facilities?.[dimension]?.count??0;
-  return dimension==='world_up' ? state.n_worlds : dimension==='k_tier_up' ? state.k_tier??0 : state.tech_levels_5[dimension];
+  return dimension==='world_up' ? state.n_worlds : state.tech_levels_5[dimension];
 }
 function maxLevel(dimension:EvolutionDimension):number {
   if (isHomeFacility(dimension)) return Number.MAX_SAFE_INTEGER;
-  return dimension==='k_tier_up' ? 3 : 4;
+  return 4;
 }
 function nextRequestedLevel(state:EvolutionState,dimension:EvolutionDimension):number {
   return currentLevel(state,dimension)+1+state.build_queue.filter(item=>item.dimension===dimension).length+
@@ -321,23 +389,15 @@ function nextRequestedLevel(state:EvolutionState,dimension:EvolutionDimension):n
 function projectCost(state:EvolutionState,dimension:EvolutionDimension,level:number,unitMass?:number) {
   if (isHomeFacility(dimension)) return {points:0,materials:unitMass??FACILITY_REFERENCE_T};
   if (state.construction_economy==='materials_v1') {
-    const materials=dimension==='world_up' ? 20 : dimension==='k_tier_up' ? 0 : TECH_MATERIALS_T[level-1]!;
+    const materials=dimension==='world_up' ? 20 : TECH_MATERIALS_T[level-1]!;
     return {points:0,materials};
   }
-  return {points:dimension==='world_up' || dimension==='k_tier_up' ? 0 : 2 ** (level-1),materials:0};
-}
-function prerequisite(state:EvolutionState,dimension:EvolutionDimension,level:number,confirmedStars:number,now:number):boolean {
-  if (state.progression_model) return dimension!=='k_tier_up';
-  if (dimension==='world_up') return true;
-  if (dimension==='k_tier_up') return level===2
-    ? confirmedStars>=TIER_TWO_REQUIREMENTS.confirmedStars && kAt(state.inputs,state.growth,now)>=TIER_TWO_REQUIREMENTS.minimumK
-    : confirmedStars>=TIER_THREE_REQUIREMENTS.confirmedStars && kAt(state.inputs,state.growth,now)>=TIER_THREE_REQUIREMENTS.minimumK;
-  return state.k_tier! >= (level<=2 ? 1 : level===3 ? 2 : 3);
+  return {points:dimension==='world_up' ? 0 : 2 ** (level-1),materials:0};
 }
 function durationMs(state:EvolutionState,dimension:EvolutionDimension,level:number,unitMass?:number):number {
   if (isHomeFacility(dimension)) return facilityNominalMs(unitMass??FACILITY_REFERENCE_T,state.inputs.p_pop);
-  const years = dimension==='world_up' ? 30 : dimension==='k_tier_up' ? (level===2 ? 60 : 150) : TECH_YEARS[level-1]!;
-  const speed = state.inputs.p_pop * (dimension==='world_up' || dimension==='k_tier_up' ? 1 : state.inputs.i_sci);
+  const years = dimension==='world_up' ? 30 : TECH_YEARS[level-1]!;
+  const speed = state.inputs.p_pop * (dimension==='world_up' ? 1 : state.inputs.i_sci);
   return Math.ceil(years * YEAR_MS / speed);
 }
 
@@ -349,7 +409,7 @@ function constructionSupply(state:EvolutionState,project:Pick<Construction,'dime
   const computed=engineeringSupply(supply.power*capacity.power_capacity,supply.industry*capacity.industry_capacity,demand);
   return {...supply,...computed,work_rate:state.lockup_until_sim_ms!==undefined ? 0 : computed.work_rate};
 }
-function completedWork(active:Construction,now:number,rate:number) {
+function completedWork(active:Pick<Construction,'work'|'started_sim_ms'>,now:number,rate:number) {
   return active.work ? active.work.completed_ms + (now-active.work.at_ms)*rate : now-active.started_sim_ms;
 }
 function commitWork(state:EvolutionState,now:number) {
@@ -366,7 +426,7 @@ function completionTime(state:EvolutionState,active:Construction):number|null {
 }
 function constructionEstimates(state:EvolutionState,now:number) {
   const stock=homeFreight(state,now)?.stock??0;
-  const dimensions=constructionDimensions(!!state.progression_model,state.home_facilities);
+  const dimensions=constructionDimensions(state.home_facilities);
   return dimensions.flatMap(dimension=>{
     const level=nextRequestedLevel(state,dimension);
     if (level>maxLevel(dimension)) return [];
@@ -415,7 +475,7 @@ function replenishPlan(state:EvolutionState,now:number):boolean {
       }
       if (level+pending>=state.plan_target_level) return changed;
     }
-    if(!plan.enabled || kAt(state.inputs,state.growth,now)<(item.min_k ?? 0) || state.build_queue.length>=5) return changed;
+    if(!plan.enabled || (item.min_k!==undefined && (operatingK(state,now)??-Infinity)<item.min_k) || state.build_queue.length>=5) return changed;
     if(state.active_construction?.plan_index===plan.cursor_index || state.build_queue.some(entry=>entry.plan_index===plan.cursor_index)) return changed;
     state.build_queue.push({dimension:item.dimension,...(item.unit_mass_t!==undefined && {unit_mass_t:item.unit_mass_t}),queued_at_sim_s:now/1000,status:'queued',plan_index:plan.cursor_index});
     return true;
@@ -427,7 +487,7 @@ function checkProject(state:EvolutionState,dimension:EvolutionDimension,unitMass
   if (isHomeFacility(dimension)) {
     if (!state.home_facilities?.[dimension]) throw new SimError('PROJECT_UNAVAILABLE',409);
     if (!Number.isSafeInteger(now+facilityNominalMs(unitMass??FACILITY_REFERENCE_T,state.inputs.p_pop))) throw new SimError('TIME_OUT_OF_RANGE',422);
-  } else if (state.progression_model && dimension==='k_tier_up') throw new SimError('PROJECT_UNAVAILABLE',409);
+  }
 }
 export function configureAllocationPlan(state:EvolutionState,config:AllocationPlanConfig,now:number,confirmedStars:number):void {
   for (const item of config.items) checkProject(state,item.dimension,item.unit_mass_t,now);
@@ -445,11 +505,13 @@ export function configureAllocationPlan(state:EvolutionState,config:AllocationPl
 
 /** Integrate the fraction of the packing line occupied by local construction.
  * During actual work the share decreases linearly from 75% to 25%. */
-export function homeFreight(state:EvolutionState,now:number) {
+type WorkSchedule=Pick<Construction,'work'|'started_sim_ms'|'finishes_sim_ms'> & {duration:number};
+export function homeFreight(state:EvolutionState,now:number,savedWork?:WorkSchedule) {
   const depot=state.home_freight;
   if (!depot) return;
   now=state.halted_sim_ms ?? now;
-  const active=state.active_construction;
+  const project=state.active_construction;
+  const active=savedWork??project;
   const raw=depot.feedstock;
   const capacity=homeCapacity(state);
   const processingPower=raw ? capacity.power_capacity*(1-raw.extraction_power_fraction)/(1-BASE_EXTRACTION_SHARE) : capacity.power_capacity;
@@ -457,7 +519,7 @@ export function homeFreight(state:EvolutionState,now:number) {
   let startPacking=lineRate,endPacking=lineRate;
   let constructionTonnes=0, constructionRate=0;
   if (active) {
-    const duration=durationMs(state,active.dimension,active.target_level,active.unit_mass_t);
+    const duration=savedWork?.duration??durationMs(state,project!.dimension,project!.target_level,project!.unit_mass_t);
     const rate=constructionSupply(state)?.work_rate??1;
     const start=Math.max(active.work?.at_ms??active.started_sim_ms,depot.at_ms);
     const end=Math.min(active.finishes_sim_ms??Infinity,now);
@@ -497,6 +559,46 @@ export function homeFreight(state:EvolutionState,now:number) {
 function freeDepotCapacity(state:EvolutionState) {
   return FREIGHT_CAPACITY_T+(state.capability_points?.space??0)-(state.grid_spares_t??0);
 }
+// A cohort receives supplies for its entire term. Anchor the integral at
+// enrolment so repeated views and offline catch-up yield identical totals.
+function programmeEndTime(state:EvolutionState):number {
+  const cohort = state.species_programme?.active;
+  return cohort ? cohort.started_ms + cohort.years * YEAR_MS : Infinity;
+}
+
+function programmeAt(state:EvolutionState, now:number) {
+  const programme = state.species_programme;
+  const service_years = {...(programme?.service_years ?? {independent_living:0, sensory_access:0})};
+  const cohort = programme?.active;
+  if (!cohort) return {service_years, active:null};
+  const duration = cohort.years * YEAR_MS;
+  const elapsed = Math.min(duration, Math.max(0, now - cohort.started_ms));
+  service_years[cohort.aim] += cohort.participants * (elapsed / YEAR_MS);
+  const active = elapsed < duration
+    ? {aim:cohort.aim, participants:cohort.participants, remaining_sim_s:(duration-elapsed)/1000}
+    : null;
+  return {service_years, active};
+}
+
+export function closeSpeciesProgramme(state:EvolutionState, now:number) {
+  if (state.species_programme?.active) {
+    state.species_programme = {service_years:programmeAt(state, now).service_years, active:null};
+  }
+}
+
+export function startSpeciesProgramme(state:EvolutionState, aim:SpeciesAim, participants:number, years:number, now:number, stars:number) {
+  if (!state.home_facilities || !state.home_freight) throw new SimError('PROGRAMME_UNAVAILABLE',409);
+  const current = programmeAt(state,now);
+  if (current.active) throw new SimError('PROGRAMME_IN_PROGRESS',409);
+  if (!Number.isSafeInteger(now + years * YEAR_MS)) throw new SimError('TIME_OUT_OF_RANGE',422);
+  const kits = programmeKitTonnes(participants,years);
+  if (homeFreight(state,now)!.stock < kits) throw new SimError('INSUFFICIENT_PROGRAMME_KITS',409);
+  commitHomeFreight(state,now);
+  state.home_freight.stock -= kits;
+  state.species_programme = {service_years:current.service_years, active:{aim,participants,years,started_ms:now}};
+  settleEvolution(state,now,stars);
+}
+
 export function transferRepairParts(state:EvolutionState,tonnes:number,now:number,stars:number) {
   if (state.grid_spares_t===undefined) throw new SimError('REPAIR_STORES_UNAVAILABLE',409);
   commitHomeFreight(state,now);
@@ -539,6 +641,10 @@ export function setExtractionPower(state:EvolutionState,fraction:number,now:numb
 export function settleEvolution(state:EvolutionState,now:number,confirmedStars:number,remoteSpan?:number):boolean {
   if(state.halted_sim_ms!==null)return false;
   let changed = false;
+  if (programmeEndTime(state) <= now) {
+    closeSpeciesProgramme(state,now);
+    changed = true;
+  }
   const statuses=state.build_queue.map(item=>item.status);
   const restored=gridRestorationTime(state)===now;
   const storageChanged=storageBoundary(state)===now;
@@ -552,7 +658,6 @@ export function settleEvolution(state:EvolutionState,now:number,confirmedStars:n
   if (active && active.finishes_sim_ms!==null && active.finishes_sim_ms<=now) {
     commitHomeFreight(state,now);
     if (active.dimension==='world_up') state.n_worlds=active.target_level;
-    else if (active.dimension==='k_tier_up') state.k_tier=active.target_level;
     else if (isHomeFacility(active.dimension)) {
       // Close production at the previous installed capacity, including completions between growth ticks.
       commitLocalProduction(state,now);
@@ -592,8 +697,8 @@ export function settleEvolution(state:EvolutionState,now:number,confirmedStars:n
   if (state.active_construction || !head) return changed || state.build_queue.some((item,i)=>item.status!==statuses[i]);
   const level=currentLevel(state,head.dimension)+1;
   const price=projectCost(state,head.dimension,level,head.unit_mass_t);
-  const minK=head.plan_index===undefined ? 0 : state.allocation_plan.items[head.plan_index]?.min_k??0;
-  if (kAt(state.inputs,state.growth,now)<minK || !prerequisite(state,head.dimension,level,confirmedStars,now)) {
+  const minK=head.plan_index===undefined ? undefined : state.allocation_plan.items[head.plan_index]?.min_k;
+  if (minK!==undefined && (operatingK(state,now)??-Infinity)<minK) {
     head.status='waiting_prerequisite';
   } else if (constructionSupply(state)?.work_rate===0) {
     head.status='waiting_supply';
@@ -620,9 +725,9 @@ export function settleEvolution(state:EvolutionState,now:number,confirmedStars:n
 }
 
 /** Next exact point threshold or completion, independently of caller step size. */
-export function nextEvolutionTime(state:EvolutionState,now:number,confirmedStars:number):number {
+export function nextEvolutionTime(state:EvolutionState,now:number):number {
   if(state.halted_sim_ms!==null)return Infinity;
-  let next=Math.min(state.growth?.next_tick_sim_ms??Infinity,gridRestorationTime(state),storageBoundary(state),state.lockup_until_sim_ms??Infinity);
+  let next=Math.min(programmeEndTime(state),state.growth?.next_tick_sim_ms??Infinity,gridRestorationTime(state),storageBoundary(state),state.lockup_until_sim_ms??Infinity);
   const plan=state.allocation_plan;
   if(plan.enabled && !state.build_queue.some(item=>item.plan_index!==undefined) && state.active_construction?.plan_index===undefined){
     const item=plan.items[plan.cursor_index];
@@ -632,15 +737,8 @@ export function nextEvolutionTime(state:EvolutionState,now:number,confirmedStars
   const head=state.build_queue[0];
   if (!head) return next;
   const level=currentLevel(state,head.dimension)+1;
-  const minK=head.plan_index===undefined ? 0 : plan.items[head.plan_index]?.min_k??0;
-  if(kAt(state.inputs,state.growth,now)<minK)return Math.min(next,kThresholdTime(state,now,minK));
-  if (!prerequisite(state,head.dimension,level,confirmedStars,now)) {
-    if(head.dimension==='k_tier_up') {
-      const requirements=level===2?TIER_TWO_REQUIREMENTS:TIER_THREE_REQUIREMENTS;
-      if(confirmedStars>=requirements.confirmedStars)next=Math.min(next,kThresholdTime(state,now,requirements.minimumK));
-    }
-    return next;
-  }
+  const minK=head.plan_index===undefined ? undefined : plan.items[head.plan_index]?.min_k;
+  if(minK!==undefined && (operatingK(state,now)??-Infinity)<minK)return Math.min(next,kThresholdTime(state,now,minK));
   if (constructionSupply(state)?.work_rate===0) return next;
   const {points:price,materials}=projectCost(state,head.dimension,level,head.unit_mass_t);
   if (materials>0 && homeFreight(state,now)!.stock<materials) {
@@ -669,7 +767,7 @@ export function nextEvolutionTime(state:EvolutionState,now:number,confirmedStars
 }
 function kThresholdTime(state:EvolutionState,now:number,threshold:number):number {
   const growth=state.growth;
-  if(!growth || kAt(state.inputs,growth,now)>=threshold || kAt(state.inputs,growth,growth.next_tick_sim_ms)<threshold)return Infinity;
+  if(state.power_meter || !growth || kAt(state.inputs,growth,now)>=threshold || kAt(state.inputs,growth,growth.next_tick_sim_ms)<threshold)return Infinity;
   let lo=now+1,hi=growth.next_tick_sim_ms;
   while(lo<hi){const mid=lo+Math.floor((hi-lo)/2);if(kAt(state.inputs,growth,mid)>=threshold)hi=mid;else lo=mid+1;}
   return lo;
@@ -747,7 +845,8 @@ export function projectEvolution(state:EvolutionState,now:number,confirmedStars=
   const remaining=active?.finishes_sim_ms==null ? null : Math.max(0,active.finishes_sim_ms-now)/1000;
   const supply=constructionSupply(state);
   const rate=evolutionRate(state,now);
-  const k=kAt(state.inputs,state.growth,now);
+  const power=powerReading(state);
+  const k=power ? power.k : kAt(state.inputs,state.growth,now);
   return {
     ...projectStability(state,confirmedStars),
     ...(state.home_facilities?.island_power && {home_grid:{
@@ -760,15 +859,17 @@ export function projectEvolution(state:EvolutionState,now:number,confirmedStars=
     }}),
     ...(state.home_facilities && {home_facilities:{...state.home_facilities,...homeCapacity(state),labor:state.inputs.p_pop}}),
     ...(supply && {construction_supply:supply,construction_estimates:constructionEstimates(state,now)}),
+    ...(state.home_facilities && {species_programme:programmeAt(state,now)}),
     ...(state.capability_points && {capability_points:state.capability_points}),
     ...(state.growth?.human_fit_v1 && {point_production:{reference_per_year:humanReferenceRate((now-state.growth.origin_sim_ms)/YEAR_MS),...pointFactors(state)}}),
     ...(state.birth_k !== undefined ? {birth_k:state.birth_k} : {}),
     ...(state.birth_k === undefined && state.growth?.human_birth && state.stability ? {birth_traits:{
       p_pop:state.inputs.p_pop, i_sci:state.inputs.i_sci, s_org:state.stability.s_org,
     }} : {}),
-    k_value:k,k_max_confirmed:state.growth?.k_max??Math.max(k,confirmedKCap(state.n_worlds,confirmedStars)),
+    k_value:k,
+    ...(power && {local_power:{available_w:power.available_w,used_w:power.used_w}}),
     n_eff_stars:confirmedStars,stage:confirmedStars>1?'multi_star' as const:state.n_worlds>1?'multi_planet' as const:'single_planet' as const,
-    ...(state.progression_model ? {progression_model:state.progression_model} : {k_tier:state.k_tier}),n_worlds:state.n_worlds,tech_levels_5:state.tech_levels_5,
+    ...(state.progression_model && {progression_model:state.progression_model}),n_worlds:state.n_worlds,tech_levels_5:state.tech_levels_5,
     active_construction:active ? {dimension:active.dimension,...(active.dyson && {dyson:active.dyson}),target_level:active.target_level,...(active.unit_mass_t!==undefined && {unit_mass_t:active.unit_mass_t}),rem_sim_s:remaining,rem_real_s:remaining===null?null:remaining/KAPPA_T,
       ...(supply && {progress:Math.min(1,completedWork(active,now,supply.work_rate)/durationMs(state,active.dimension,active.target_level,active.unit_mass_t))})} : null,
     build_queue:state.build_queue.map(({plan_index:_,...item})=>item.status==='waiting_materials'
@@ -780,10 +881,31 @@ export function projectEvolution(state:EvolutionState,now:number,confirmedStars=
   };
 }
 
+// Close the previous integration segment at the save clock before changing its rates.
+export function migrateGrowthLedger(state:EvolutionState,now:number,canceled:unknown) {
+  if (canceled && state.home_freight) {
+    const job=evolutionStateSchema.shape.active_construction.unwrap().omit({dimension:true})
+      .extend({dimension:z.literal('k_tier_up'),target_level:z.union([z.literal(2),z.literal(3)])}).parse(canceled);
+    const duration=Math.ceil((job.target_level===2 ? 60 : 150)*YEAR_MS/state.inputs.p_pop);
+    const freight=homeFreight(state,now,{...job,duration})!;
+    state.home_freight.stock=freight.stock;
+    state.home_freight.at_ms=now;
+  }
+  if (!state.growth) return;
+  commitGrowthSegment(state,now);
+  sampleStability(state,now,state.growth.confirmed_stars);
+  refreshSlope(state);
+}
+
 export function validateEvolution(state:EvolutionState,now:number):void {
-  if (state.progression_model ? state.k_tier!==undefined || state.active_construction?.dimension==='k_tier_up' ||
-    [...state.build_queue,...state.allocation_plan.items].some(item=>item.dimension==='k_tier_up') : state.k_tier===undefined) {
-    throw new SimError('INVALID_PROGRESSION_SNAPSHOT',422);
+  const reading=powerReading(state);
+  if (state.power_meter && (!reading || !Number.isFinite(reading.used_w) || !Number.isFinite(reading.available_w) ||
+    (reading.k!==null && reading.k!==state.inputs.k_value))) throw new SimError('INVALID_POWER_METER_SNAPSHOT',422);
+  if (!state.power_meter && (state.inputs.k_value<MIN_START_K || state.inputs.k_value>2)) throw new SimError('INVALID_GROWTH_SNAPSHOT',422);
+  const cohort = state.species_programme?.active;
+  if (state.species_programme && (!state.home_facilities || (cohort &&
+    (cohort.started_ms < state.anchor_sim_ms || cohort.started_ms > now || !Number.isSafeInteger(programmeEndTime(state)) || programmeEndTime(state) <= now || state.halted_sim_ms !== null)))) {
+    throw new SimError('INVALID_PROGRAMME_SNAPSHOT',422);
   }
   if (state.construction_economy && (!state.home_freight || !state.growth)) throw new SimError('INVALID_MATERIALS_SNAPSHOT',422);
   if (!!state.home_freight?.feedstock!==!!state.home_facilities?.extractor) throw new SimError('INVALID_FEEDSTOCK_SNAPSHOT',422);
@@ -826,10 +948,12 @@ export function validateEvolution(state:EvolutionState,now:number):void {
   }
   if(growth && (growth.origin_sim_ms!==state.anchor_sim_ms || growth.segment_sim_ms<growth.origin_sim_ms || growth.segment_sim_ms>now || growth.next_tick_sim_ms<=now
     || (growth.next_tick_sim_ms-growth.origin_sim_ms)%GROWTH_STEP_MS!==0 || growth.next_tick_sim_ms-growth.segment_sim_ms>GROWTH_STEP_MS
-    || growth.k_max!==confirmedKCap(growth.worlds,growth.confirmed_stars) || growth.worlds!==state.n_worlds || state.inputs.k_value>growth.k_max
+    || growth.worlds!==state.n_worlds
     || state.inputs.xi!==sampleXi(growth,growth.next_tick_sim_ms-GROWTH_STEP_MS)))throw new SimError('INVALID_GROWTH_SNAPSHOT',422);
   if(growth){
-    const expected={...growth};resetSlope(state.inputs,expected);
+    const expected={...growth};
+    if (state.power_meter && state.home_facilities) expected.k_slope_per_yr=0;
+    else resetSlope(state.inputs,expected);
     if(growth.k_slope_per_yr!==expected.k_slope_per_yr || !Number.isFinite(earned(state,now)))throw new SimError('INVALID_GROWTH_SNAPSHOT',422);
   }
   const risk=state.stability;
@@ -864,21 +988,33 @@ export function shockEvolution(state:EvolutionState,now:number,kLoss=0,adjustmen
   if(!state.growth || !state.stability || state.halted_sim_ms!==null)return 0;
   commitGrowthSegment(state,now);
   const prior=state.inputs.k_value;
-  // The expanded birth range changes initial conditions, not the loss limit of existing saves.
-  const floor = Math.min(prior, state.birth_k === undefined ? 0.56 : Math.min(0.556, state.birth_k));
-  state.inputs.k_value=Math.max(floor,prior-kLoss);
+  const meter=state.power_meter;
+  if (meter && state.home_facilities) {
+    if (kLoss>0) {
+      commitGridLoads(state,now);
+      commitStorage(state,now);
+      const main=Math.max(0,installedCapacity(state.home_facilities.power_plant.installed_t,state.capability_points?.energy)-meter.lost_main_units);
+      meter.lost_main_units+=main*(-Math.expm1(-10*Math.LN10*kLoss));
+      updateCompletion(state);
+    }
+    state.inputs.k_value=powerReading(state)!.k ?? prior;
+  } else {
+    const floor=Math.min(prior,state.birth_k===undefined ? 0.56 : Math.min(0.556,state.birth_k));
+    state.inputs.k_value=Math.max(floor,prior-kLoss);
+  }
   sampleStability(state,now,state.growth.confirmed_stars,0,adjustment.pulse);
   if(adjustment.sdiTarget!==undefined){
     const raw=projectStability(state,state.growth.confirmed_stars).sdi_raw/100;
     sampleStability(state,now,state.growth.confirmed_stars,adjustment.sdiTarget-raw);
   }
-  resetSlope(state.inputs,state.growth);
-  return prior-state.inputs.k_value;
+  refreshSlope(state);
+  return Math.max(0,prior-state.inputs.k_value);
 }
 export function haltEvolution(state:EvolutionState,now:number):void {
   shockEvolution(state,now);
   commitHomeFreight(state,now);
   delete state.lockup_until_sim_ms;
+  closeSpeciesProgramme(state,now);
   state.halted_sim_ms=now;
   state.active_construction=null;state.build_queue=[];
   state.allocation_plan.enabled=false;state.plan_target_level=null;
@@ -900,7 +1036,7 @@ export function syncExternalStability(state:EvolutionState,now:number,confirmedS
   risk.overlap_pct=overlapPct;
   if(remoteSpan!==undefined)risk.remote_span_ly=remoteSpan;
   sampleStability(state,now,confirmedStars);
-  resetSlope(state.inputs,state.growth);
+  refreshSlope(state);
   return true;
 }
 export function setCradleWorlds(state:EvolutionState,nextWorlds:number,now:number,confirmedStars:number,remoteSpan?:number):void {

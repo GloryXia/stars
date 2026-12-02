@@ -1,9 +1,9 @@
 """Calibrated Monte Carlo Simulator & Acceptance Verifier (Continuous Galactic & Stellar Physical Hazard Field).
 
 Implements the unified GDD physics, causal isolation, progression & survival rules:
-1. R1: Valid Tier 1 -> First Directed Interstellar Expedition (N_worlds >= 2, persist >= 1, no hard 8/20 ly
-   radius glass walls; limited naturally by 0.10c transit & R_sync lag strain) -> receipt confirmation
-   -> K_max unlock -> Tier 2 (N_stars >= 2, K >= 1.10) -> Tier 3 (N_stars >= 4, K >= 1.50).
+1. R1: Cradle -> First Directed Interstellar Expedition (N_worlds >= 2, persist >= 1, no hard 8/20 ly
+   radius glass walls; limited naturally by 0.10c transit & R_sync lag strain)
+   -> receipt at the coordinating node.
    Uses continuous 3D thin-disk galactic density rho_*(r_gal, z, arm) anchored at Gaia 0.00233 ly^-3.
 2. Star Bubble = Multi-Messenger 1.00c Attenuating Signal Shells (decoupled from colonization):
    - Interstellar expansion is performed by discrete directed 0.10c expeditions to chosen star nodes,
@@ -14,7 +14,7 @@ Implements the unified GDD physics, causal isolation, progression & survival rul
    - Neutrinos (nu): S_nu / (d/d0)^2 with kappa_nu = 0 and ZERO heat-sink/blackbody_mimic shielding;
      yields coarse wide-cone weak detections at Obs Lv.3+ even through cloaked dust shells/clutter.
    - Gravitational Waves (GW): linear strain h ~ h0 * (d0 / d) (1/r scaling, kappa_gw = 0, unshieldable)
-     from massive quadrupole sources (Beacon Lv.4 GW monuments, Tier 3 megastructures, B4); requires
+     from massive quadrupole sources (Beacon Lv.4 GW monuments, stellar-scale structures, B4); requires
      Obs Lv.3+ AND multi-star triangulation (N_stars_confirmed >= 3) for precision lock.
    - Detaching outer synced nodes (L1/A1) suspends central sync (autonomous standby) without destroying
      physical colonies; re-joining uses 1.00c round-trip handshake; SDI >= 100% while over-extended
@@ -53,10 +53,7 @@ OUT_DIR = Path(__file__).resolve().parent
 K0 = 0.56
 K_CRIT = 0.65
 K_REF = 0.73
-K_PLANET_MAX = 0.86
-K_STAR_1 = 1.05
-DELTA_K_WORLD = 0.14
-DELTA_K_STAR = 0.38
+K_CONCENTRATION_SATURATION = 0.86
 
 R_K = 0.00182
 ALPHA_K = 1.35
@@ -102,7 +99,6 @@ TAU_LAG_SIM_YR = 15.0
 TECH_COST = {1: 1.0, 2: 2.0, 3: 4.0, 4: 8.0}
 TECH_BUILD_DUR = {1: 15.0, 2: 45.0, 3: 90.0, 4: 180.0}
 STRIKE_BUILD_DUR = {1: 20.0, 2: 60.0, 3: 120.0, 4: 240.0}
-TIER_BUILD_DUR = {2: 60.0, 3: 150.0}
 WORLD_BUILD_DUR = 30.0
 
 RHO_STAR_LOCAL = 0.00233  # Gaia 10-pc stellar/BD system density (ly^-3)
@@ -111,7 +107,7 @@ R_DISK_SCALE_LY = 9500.0
 Z_DISK_SCALE_LY = 750.0
 R_LOCAL_CATALOG = 25.0
 MAX_LOCAL_CATALOG_STARS = 48
-R_HORIZON_MAX = 100.0  # Sanity horizon bound (no arbitrary 8/20 ly Tier walls after interstellar unlock)
+R_HORIZON_MAX = 100.0  # Sanity horizon bound (no arbitrary 8/20 ly range walls after interstellar unlock)
 R_B4_CATALOG = 60.0
 
 GALACTIC_SEAT_COUNT = 15000
@@ -453,15 +449,13 @@ N_BG_NU = 4.0e-5
 H_BG_GW = 4.0e-5
 # Wave dissipation thresholds (below cosmic confusion floor at instrument ceiling -> physically dissipated):
 G_CEILING_EM = 100.0
-F_DISS_EM = N_BG / G_CEILING_EM  # 4.0e-7 -> T1/T2/T3 IR ~207/1607/6777 ly, T3+S4 ~132 ly
+F_DISS_EM = N_BG / G_CEILING_EM  # 4.0e-7 -> EM strengths 0.001/0.080/4.0 reach ~207/1607/6777 ly; strongest with blackbody mimic ~132 ly
 G_CEILING_NU = 6.0
 F_DISS_NU = N_BG_NU / G_CEILING_NU
 G_CEILING_GW = 3.5
 H_DISS_GW = H_BG_GW / G_CEILING_GW
-S_BASE_BY_TIER = {1: 0.001, 2: 0.080, 3: 4.0}
-S_NU_BY_TIER = {1: 0.0, 2: 0.008, 3: 0.20}
 V_EXPEDITION_C = 0.10
-R_GW_COSMOS = 12000.0  # Galactic disk annulus for rare Tier 3 / Beacon Lv.4 GW & laser monuments
+R_GW_COSMOS = 12000.0  # Galactic disk annulus for rare Beacon Lv.4 GW & laser monuments
 
 
 def verify_human_productivity_fit() -> Dict[str, object]:
@@ -528,14 +522,6 @@ def poisson_count(rng: random.Random, expected: float) -> int:
         k_cnt += 1
         p *= rng.random()
     return max(0, k_cnt - 1)
-
-
-def k_max(n_eff_stars: float, n_worlds: int) -> float:
-    if n_eff_stars <= 1.0 + 1e-9:
-        if n_worlds <= 1:
-            return K_PLANET_MAX
-        return min(K_STAR_1, K_PLANET_MAX + DELTA_K_WORLD * math.log(n_worlds))
-    return min(2.00, K_STAR_1 + DELTA_K_STAR * math.log(n_eff_stars))
 
 
 def cap_k(k: float) -> float:
@@ -657,7 +643,7 @@ class NeighborEmission:
     dist_ly: float
     t_emit: float
     t_end: float
-    tier: int
+    em_strength: float
     stealth_mult: float
     beacon_flux: float
     s_nu: float = 0.0
@@ -706,7 +692,7 @@ def observe_emission_step(
 
     # 1) Electromagnetic messenger: 1/r^2 * exp(-kappa * d), EMCON/stealth damped, R_diss cutoff
     flux_em = (
-        S_BASE_BY_TIER[ev.tier] * ev.stealth_mult * math.exp(-KAPPA_TH * ev.dist_ly)
+        ev.em_strength * ev.stealth_mult * math.exp(-KAPPA_TH * ev.dist_ly)
         + ev.beacon_flux * math.exp(-KAPPA_LASER * ev.dist_ly)
     )
     irrad_em = flux_em / inv_sq
@@ -821,7 +807,7 @@ class ReceiptEvent:
 
 @dataclass
 class PlanStep:
-    dimension: str  # "obs" | "persist" | "stealth" | "strike" | "world_up" | "k_tier_up"
+    dimension: str  # "obs" | "persist" | "stealth" | "strike" | "world_up"
     target_level: int
     min_k: float = 0.0
 
@@ -849,71 +835,71 @@ def generate_cosmos_unbiased(rng: random.Random) -> List[NeighborEmission]:
         t_birth = rng.uniform(-1200.0, 4300.0)
         roll = rng.random()
         if roll < 0.62:
-            tier = 1
+            em_strength = 0.001
             t_loud = t_birth
             t_die = t_birth + rng.uniform(300.0, 2400.0)
             stealth_m = 0.50 if rng.random() < 0.85 else 1.0
             events.append(NeighborEmission(
                 dist_ly=dist, t_emit=t_loud, t_end=t_die,
-                tier=tier, stealth_mult=stealth_m, beacon_flux=0.0, s_nu=0.0, h0_gw=0.0,
+                em_strength=em_strength, stealth_mult=stealth_m, beacon_flux=0.0, s_nu=0.0, h0_gw=0.0,
             ))
         elif roll < 0.92:
-            tier = 2
+            em_strength = 0.080
             t_loud = t_birth + rng.uniform(450.0, 1000.0)
             t_die = t_loud + rng.uniform(600.0, 2600.0)
             stealth_cloaked = 0.006 if rng.random() < 0.45 else (0.04 if rng.random() < 0.85 else 0.50)
-            s_nu = S_NU_BY_TIER[2]
+            s_nu = 0.008
             if rng.random() < 0.35 and stealth_cloaked < 0.50:
                 # Initially loud EM phase leaves an expanding hollow wave shell once EMCON starts
                 t_emcon = t_loud + rng.uniform(0.15, 0.50) * (t_die - t_loud)
                 events.append(NeighborEmission(
                     dist_ly=dist, t_emit=t_loud, t_end=t_emcon,
-                    tier=tier, stealth_mult=0.50, beacon_flux=0.0, s_nu=s_nu, h0_gw=0.0,
+                    em_strength=em_strength, stealth_mult=0.50, beacon_flux=0.0, s_nu=s_nu, h0_gw=0.0,
                 ))
                 events.append(NeighborEmission(
                     dist_ly=dist, t_emit=t_emcon, t_end=t_die,
-                    tier=tier, stealth_mult=stealth_cloaked, beacon_flux=0.0, s_nu=s_nu, h0_gw=0.0,
+                    em_strength=em_strength, stealth_mult=stealth_cloaked, beacon_flux=0.0, s_nu=s_nu, h0_gw=0.0,
                 ))
             else:
                 events.append(NeighborEmission(
                     dist_ly=dist, t_emit=t_loud, t_end=t_die,
-                    tier=tier, stealth_mult=stealth_cloaked, beacon_flux=0.0, s_nu=s_nu, h0_gw=0.0,
+                    em_strength=em_strength, stealth_mult=stealth_cloaked, beacon_flux=0.0, s_nu=s_nu, h0_gw=0.0,
                 ))
         else:
-            tier = 3
+            em_strength = 4.0
             t_loud = t_birth + rng.uniform(1100.0, 2000.0)
             t_die = t_loud + rng.uniform(500.0, 2200.0)
             stealth_cloaked = 1e-4 if rng.random() < 0.50 else (0.006 if rng.random() < 0.78 else (0.04 if rng.random() < 0.80 else 1.0))
-            s_nu = S_NU_BY_TIER[3]
+            s_nu = 0.20
             h0_gw = 0.080 if rng.random() < 0.15 else (0.015 if rng.random() < 0.45 else 0.0)
             if rng.random() < 0.45 and stealth_cloaked < 1.0:
                 t_emcon = t_loud + rng.uniform(0.15, 0.50) * (t_die - t_loud)
                 events.append(NeighborEmission(
                     dist_ly=dist, t_emit=t_loud, t_end=t_emcon,
-                    tier=tier, stealth_mult=1.0, beacon_flux=0.0, s_nu=s_nu, h0_gw=h0_gw,
+                    em_strength=em_strength, stealth_mult=1.0, beacon_flux=0.0, s_nu=s_nu, h0_gw=h0_gw,
                 ))
                 events.append(NeighborEmission(
                     dist_ly=dist, t_emit=t_emcon, t_end=t_die,
-                    tier=tier, stealth_mult=stealth_cloaked, beacon_flux=0.0, s_nu=s_nu, h0_gw=h0_gw,
+                    em_strength=em_strength, stealth_mult=stealth_cloaked, beacon_flux=0.0, s_nu=s_nu, h0_gw=h0_gw,
                 ))
             else:
                 events.append(NeighborEmission(
                     dist_ly=dist, t_emit=t_loud, t_end=t_die,
-                    tier=tier, stealth_mult=stealth_cloaked, beacon_flux=0.0, s_nu=s_nu, h0_gw=h0_gw,
+                    em_strength=em_strength, stealth_mult=stealth_cloaked, beacon_flux=0.0, s_nu=s_nu, h0_gw=h0_gw,
                 ))
 
         if rng.random() < 0.04 and t_die > t_loud + 20.0:
             t_flash = rng.uniform(t_loud, t_die - 20.0)
             events.append(NeighborEmission(
                 dist_ly=dist, t_emit=t_flash, t_end=t_flash + 20.0,
-                tier=tier, stealth_mult=1.0,
+                em_strength=em_strength, stealth_mult=1.0,
                 beacon_flux=1.5 if rng.random() < 0.5 else 0.05,
-                s_nu=0.05 if tier >= 2 else 0.008,
-                h0_gw=0.025 if tier == 3 else 0.0,
+                s_nu=0.008 if roll < 0.62 else 0.05,
+                h0_gw=0.025 if roll >= 0.92 else 0.0,
                 is_pulse=True,
             ))
 
-    # Thin-disk outer annulus (500..12,000 ly): rare Tier 3 / Beacon Lv.4 GW Star Monuments
+    # Thin-disk outer annulus (500..12,000 ly): rare Beacon Lv.4 GW Star Monuments
     n_gw_far = poisson_count(rng, 10.0)
     for _ in range(n_gw_far):
         dist = math.sqrt(500.0 ** 2 + (R_GW_COSMOS ** 2 - 500.0 ** 2) * rng.random())
@@ -921,9 +907,9 @@ def generate_cosmos_unbiased(rng: random.Random) -> List[NeighborEmission]:
         t_end = t_emit + rng.uniform(600.0, 2500.0)
         events.append(NeighborEmission(
             dist_ly=dist, t_emit=t_emit, t_end=t_end,
-            tier=3, stealth_mult=1e-4,
+            em_strength=4.0, stealth_mult=1e-4,
             beacon_flux=1.2 if rng.random() < 0.25 else 0.0,
-            s_nu=S_NU_BY_TIER[3],
+            s_nu=0.20,
             h0_gw=0.080,
             is_pulse=False,
         ))
@@ -1124,7 +1110,7 @@ def generate_cataclysms(
 
 
 def strategy_plan(strategy: str) -> List[PlanStep]:
-    """Return explicit allocation_plan steps per strategy archetype (honoring Tier prerequisites)."""
+    """Return explicit allocation_plan steps per strategy archetype."""
     if strategy == "balanced":
         return [
             PlanStep("persist", 1, 0.62),
@@ -1135,11 +1121,9 @@ def strategy_plan(strategy: str) -> List[PlanStep]:
             PlanStep("persist", 2, 0.84),
             PlanStep("world_up", 4, 0.90),
             PlanStep("obs", 2, 0.94),
-            PlanStep("k_tier_up", 2, 1.10),
             PlanStep("persist", 3, 1.15),
             PlanStep("obs", 3, 1.22),
             PlanStep("persist", 4, 1.38),
-            PlanStep("k_tier_up", 3, 1.50),
             PlanStep("obs", 4, 1.56),
         ]
     if strategy == "obs_rusher":
@@ -1152,11 +1136,9 @@ def strategy_plan(strategy: str) -> List[PlanStep]:
             PlanStep("strike", 1, 0.92),
             PlanStep("world_up", 4, 0.96),
             PlanStep("persist", 2, 1.00),
-            PlanStep("k_tier_up", 2, 1.10),
             PlanStep("obs", 3, 1.14),
             PlanStep("persist", 3, 1.26),
             PlanStep("persist", 4, 1.42),
-            PlanStep("k_tier_up", 3, 1.50),
             PlanStep("obs", 4, 1.58),
         ]
     if strategy == "system_hermit":
@@ -1180,9 +1162,7 @@ def strategy_plan(strategy: str) -> List[PlanStep]:
             PlanStep("obs", 1, 0.98),
             PlanStep("persist", 2, 1.02),
             PlanStep("strike", 1, 1.04),
-            PlanStep("k_tier_up", 2, 1.10),
             PlanStep("persist", 3, 1.24),
-            PlanStep("k_tier_up", 3, 1.50),
             PlanStep("persist", 4, 1.52),
         ]
     # planet_hermit
@@ -1263,21 +1243,6 @@ def clone_cataclysms(src: CataclysmSchedule) -> CataclysmSchedule:
     )
 
 
-def can_dispatch_expedition(
-    tier: int,
-    n_worlds: int,
-    lv_persist: int,
-    n_stars_local: int,
-    n_in_flight: int,
-) -> bool:
-    """Unlock check for 0.10c directed interstellar expeditions (no arbitrary 8/20 ly glass walls)."""
-    if tier >= 2:
-        return True
-    if n_worlds >= 2 and lv_persist >= 1:
-        return (n_stars_local + n_in_flight) < 2
-    return False
-
-
 def habitation_density_factor(n_worlds: int, n_stars_synced: int) -> float:
     """Population/waste-heat crowding relief from multi-planet habitats & synced star hubs (no r_civ)."""
     w = max(1, n_worlds)
@@ -1304,7 +1269,6 @@ def run_single_world(
     max_queue_slots: int = 5,
     dt: float = DT,
     horizon: float = SIM_YEARS,
-    initial_tier: int = 1,
     initial_n_worlds: int = 1,
     initial_lv_persist: int = 0,
 ) -> Dict:
@@ -1317,7 +1281,6 @@ def run_single_world(
 
     k = K0
     n_worlds = initial_n_worlds
-    tier = initial_tier
     alive = True
     cause_of_death = "Survived_5000yr"
     t_extinct: Optional[float] = None
@@ -1411,29 +1374,16 @@ def run_single_world(
             return lv_strike
         if dim == "world_up":
             return n_worlds
-        return tier
+        raise ValueError(f"Unknown project: {dim}")
 
-    def prereq_met(step_item: PlanStep, n_stars_conf: int) -> bool:
+    def prereq_met(step_item: PlanStep) -> bool:
         if k < step_item.min_k:
             return False
         dim, lv = step_item.dimension, step_item.target_level
         if dim in ("obs", "persist", "stealth", "strike"):
-            if current_level(dim) >= lv:
-                return False
-            if current_level(dim) != lv - 1:
-                return False
-            if lv == 3 and tier < 2:
-                return False
-            if lv == 4 and tier < 3:
-                return False
-            return True
+            return current_level(dim) == lv - 1
         if dim == "world_up":
             return n_worlds == lv - 1 and lv <= 4
-        if dim == "k_tier_up":
-            if lv == 2:
-                return tier == 1 and n_stars_conf >= 2 and k >= 1.10
-            if lv == 3:
-                return tier == 2 and n_stars_conf >= 4 and k >= 1.50
         return False
 
     def step_cost(step_item: PlanStep) -> float:
@@ -1448,9 +1398,9 @@ def run_single_world(
             return TECH_BUILD_DUR[step_item.target_level]
         if step_item.dimension == "world_up":
             return WORLD_BUILD_DUR
-        return TIER_BUILD_DUR[step_item.target_level]
+        raise ValueError(f"Unknown project: {step_item.dimension}")
 
-    def try_advance_queue(n_stars_conf: int, allow_refill: bool) -> None:
+    def try_advance_queue(allow_refill: bool) -> None:
         nonlocal active_build, evo_points, plan_idx
         while allow_refill and plan_idx < len(plan) and len(build_queue) < max_queue_slots:
             cand = plan[plan_idx]
@@ -1464,7 +1414,7 @@ def run_single_world(
             if current_level(head.dimension) >= head.target_level:
                 build_queue.pop(0)
                 continue
-            if not prereq_met(head, n_stars_conf):
+            if not prereq_met(head):
                 break  # waiting_prerequisite
             cost = step_cost(head)
             if evo_points + 1e-12 < cost:
@@ -1516,12 +1466,10 @@ def run_single_world(
                     remaining_receipts.append(rc)
             pending_receipts = remaining_receipts
 
-            # Confirmed core star counts (R2: only confirmed nodes update core K_max / SDI)
+            # Confirmed core star counts (R2: only confirmed nodes update core growth rate / SDI)
             confirmed_stars = [s for s in stars if s.confirmed_at_core]
             n_stars_conf = max(1, len(confirmed_stars))
             n_eff_conf = max(1.0, sum(s.weight for s in confirmed_stars))
-            cap_conf = k_max(n_eff_conf, n_worlds)
-            k = min(k, cap_conf)
 
             # Local intact star counts (physically colonized vs centrally synced)
             local_stars = [s for s in stars if s.captured_local and not s.destroyed and not s.seceded]
@@ -1544,18 +1492,17 @@ def run_single_world(
                 if ex.t_arrive <= t + 1e-9:
                     tgt = stars[ex.target_node_id]
                     if not tgt.destroyed and not tgt.seceded and not tgt.captured_local:
-                        if tier >= 2 or n_stars_local < 2:
-                            tgt.captured_local = True
-                            tgt.synced_with_core = True
-                            n_stars_local += 1
-                            n_stars_synced += 1
-                            local_stars.append(tgt)
-                            local_synced_stars.append(tgt)
-                            pending_receipts.append(ReceiptEvent(
-                                event_id=f"cap_{tgt.node_id}_{int(round(ex.t_arrive))}",
-                                node_id=tgt.node_id, kind="capture",
-                                t_source=ex.t_arrive, t_arrive=ex.t_arrive + tgt.d_core,
-                            ))
+                        tgt.captured_local = True
+                        tgt.synced_with_core = True
+                        n_stars_local += 1
+                        n_stars_synced += 1
+                        local_stars.append(tgt)
+                        local_synced_stars.append(tgt)
+                        pending_receipts.append(ReceiptEvent(
+                            event_id=f"cap_{tgt.node_id}_{int(round(ex.t_arrive))}",
+                            node_id=tgt.node_id, kind="capture",
+                            t_source=ex.t_arrive, t_arrive=ex.t_arrive + tgt.d_core,
+                        ))
                 else:
                     remaining_exps.append(ex)
             active_expeditions = remaining_exps
@@ -1586,8 +1533,6 @@ def run_single_world(
                         lv_stealth = b_lv
                     elif b_kind == "strike":
                         lv_strike = b_lv
-                    elif b_kind == "k_tier_up":
-                        tier = max(tier, b_lv)
                     elif b_kind == "world_up":
                         n_worlds = max(n_worlds, b_lv)
                     if t_deflect_unlocked is None and lv_obs >= 1 and lv_strike >= 1:
@@ -1615,30 +1560,30 @@ def run_single_world(
                     if n_worlds >= 4 and lv_persist >= 2 and k >= 1.01:
                         desired_stars = 2
                         desired_span = d_first + 0.05
-                    if tier >= 2 and lv_persist >= 3:
+                    if lv_persist >= 3:
                         desired_stars = 4
                         desired_span = max(desired_span, min(d_fourth + 0.05, r_sync * 1.25))
-                    if tier >= 3 and lv_persist >= 4:
+                    if lv_persist >= 4:
                         desired_stars = 8
                         desired_span = max(desired_span, min(13.5, r_sync * 0.96))
                 elif strategy == "obs_rusher":
                     if n_worlds >= 3 and lv_persist >= 2 and k >= 0.98:
                         desired_stars = 2
                         desired_span = d_first + 0.05
-                    if tier >= 2 and lv_persist >= 3:
+                    if lv_persist >= 3:
                         desired_stars = 4
                         desired_span = max(desired_span, d_fourth + 0.05)
-                    if tier >= 3:
+                    if lv_persist >= 4:
                         desired_stars = 8
                         desired_span = max(desired_span, 10.2)
                 elif strategy == "expander":
                     if n_worlds >= 2 and lv_persist >= 1:
                         desired_stars = 2
                         desired_span = d_first + 0.05
-                    if tier >= 2:
+                    if lv_persist >= 2:
                         desired_stars = 8
                         desired_span = max(desired_span, 6.0)
-                    if tier >= 3:
+                    if lv_persist >= 4:
                         desired_stars = 12
                         desired_span = max(desired_span, 12.0)
 
@@ -1665,7 +1610,7 @@ def run_single_world(
                             not s.captured_local
                             and s.node_id not in in_flight_targets
                             and (n_stars_local + len(active_expeditions)) < desired_stars
-                            and can_dispatch_expedition(tier, n_worlds, lv_persist, n_stars_local, len(active_expeditions))
+                            and n_worlds >= 2 and lv_persist >= 1
                         ):
                             hub = min(local_synced_stars, key=lambda h: vec_dist(h.xyz, s.xyz))
                             hop_dist = max(0.35, vec_dist(hub.xyz, s.xyz))
@@ -1688,15 +1633,15 @@ def run_single_world(
                         plan_idx += 1
                     if plan_idx < len(plan):
                         cand = plan[plan_idx]
-                        if prereq_met(cand, n_stars_conf) and evo_points + 1e-12 >= step_cost(cand):
+                        if prereq_met(cand) and evo_points + 1e-12 >= step_cost(cand):
                             evo_points = max(0.0, evo_points - step_cost(cand))
                             plan_idx += 1
                             active_build = (cand.dimension, cand.target_level, step_duration(cand))
             else:
-                try_advance_queue(n_stars_conf, allow_refill=(use_hosted_plan or is_online_session(t)))
+                try_advance_queue(allow_refill=(use_hosted_plan or is_online_session(t)))
             if active_build is None and not build_queue and plan_idx < len(plan):
                 next_step = plan[plan_idx]
-                if prereq_met(next_step, n_stars_conf) and evo_points >= step_cost(next_step):
+                if prereq_met(next_step) and evo_points >= step_cost(next_step):
                     queue_downtime_yr += dt
 
             # 6) Compute core-visible SDI (strictly causally isolated via core-confirmed stars, R2)
@@ -1707,7 +1652,7 @@ def run_single_world(
             elif n_worlds >= 2:
                 delta_conc = 0.05
             else:
-                u_single = min(1.0, max(0.0, (k - K_CRIT) / (K_PLANET_MAX - K_CRIT)))
+                u_single = min(1.0, max(0.0, (k - K_CRIT) / (K_CONCENTRATION_SATURATION - K_CRIT)))
                 delta_conc = 0.12 + 0.50 * (u_single ** 1.3)
             delta_colony = 0.05 * math.log(max(1, n_worlds))
             r_active = cradle_orbital_span(n_worlds)
@@ -1717,14 +1662,13 @@ def run_single_world(
             inst_lag = (r_active / r_sync) ** 2
             lag_strain_u = (1.0 - lag_alpha) * lag_strain_u + lag_alpha * inst_lag
             delta_lag = 0.25 * lag_strain_u
-            delta_tier = {1: 0.0, 2: 0.15, 3: 0.35}[tier]
             delta_gov = 0.08 * math.log(max(1, n_stars_conf))
             delta_persist = DELTA_PERSIST_MAP[lv_persist]
             delta_over = obs_imbalance_sdi(lv_obs, lv_persist, n_worlds, n_stars_conf, k)
 
             s_raw = traits["D_self"] * (
                 delta_density + delta_conc + delta_colony + delta_lag
-                + delta_tier + DELTA_STRIKE[lv_strike] + delta_over + delta_gov - delta_persist
+                + DELTA_STRIKE[lv_strike] + delta_over + delta_gov - delta_persist
             ) + e_fixed + e_heat_overload
             sdi = min(1.0, max(0.0, s_raw))
             cur_sdi_val = sdi
@@ -2074,13 +2018,13 @@ def run_single_world(
                 if do_jump:
                     j_jump += XI_JUMP_NEG if jump_neg else XI_JUMP_POS
 
-                # Integrate points & advance K using core-confirmed cap_conf (R2 + R7)
+                # Integrate points & advance K using the core-confirmed growth inputs
                 d_evo = v_e * dt
                 evo_points += d_evo
                 evo_points_earned += d_evo
 
                 tech_ramp = 0.18 + 0.82 * min(1.0, max(0.0, (k - K0) / (K_REF - K0)))
-                wall = max(0.0, 1.0 - (k / cap_conf) ** 4)
+                wall = max(0.0, 1.0 - (k / 2.0) ** 4)
                 accel = (
                     tech_ramp
                     * (pi_exp ** 0.35)
@@ -2090,7 +2034,7 @@ def run_single_world(
                     * (traits["D_self"] ** 0.35)
                 )
                 dk = R_K * accel * wall * chaos_damp * dt
-                k = min(cap_conf, k + dk)
+                k = min(2.0, k + dk)
 
     return {
         "alive": alive,
@@ -2135,7 +2079,7 @@ def run_single_world(
 
 def verify_acceptance_cases() -> None:
     """Deterministic unit/acceptance checks for R1-R10, directed expeditions & multi-messenger bubbles."""
-    # R1: Tier 1 cold start -> world_up -> persist -> 4.22 / 5.5 / 8.5 ly directed 0.10c expedition -> Tier 2
+    # R1: Cradle start -> world_up -> persist -> 4.22 / 5.5 / 8.5 ly directed 0.10c expedition
     for d_second in (4.22, 5.5, 8.5):
         world = build_world_seed(101, int(SIM_YEARS / DT))
         world.cataclysms = CataclysmSchedule([], [], [], [])
@@ -2167,7 +2111,7 @@ def verify_acceptance_cases() -> None:
             ]
         r = run_single_world(
             "balanced", w, defense_regime="no_deflect", dt=1.0, horizon=horizon_yr,
-            initial_tier=2, initial_n_worlds=4, initial_lv_persist=2,
+            initial_n_worlds=4, initial_lv_persist=2,
         )
         return round(r["k_end"], 12), round(r["e_earned"], 12), r["alive"], r["final_stars_confirmed"]
 
@@ -2193,7 +2137,7 @@ def verify_acceptance_cases() -> None:
     ]
     r_b1b = run_single_world(
         "system_hermit", w_b1b, defense_regime="no_deflect", dt=5.0, horizon=80.0,
-        initial_tier=2, initial_n_worlds=4,
+        initial_n_worlds=4,
     )
     assert r_b1b["alive"] and r_b1b["final_stars_captured"] == 1, (
         "Realistic B1b failed: should destroy 1 outer node and leave cradle intact"
@@ -2208,14 +2152,14 @@ def verify_acceptance_cases() -> None:
     ]
     r_det = run_single_world(
         "system_hermit", w_det, defense_regime="l1_armed", dt=2.0, horizon=80.0,
-        initial_tier=2, initial_n_worlds=4, initial_lv_persist=2,
+        initial_n_worlds=4, initial_lv_persist=2,
     )
     assert r_det["alive"] and r_det["final_stars_captured"] == 2 and r_det["final_stars_synced"] == 1 and r_det["final_stars_seceded"] == 0, (
         f"Detachment failed: captured={r_det['final_stars_captured']}, synced={r_det['final_stars_synced']}, seceded={r_det['final_stars_seceded']}"
     )
     r_sec = run_single_world(
         "system_hermit", w_det, defense_regime="no_deflect", dt=2.0, horizon=40.0,
-        initial_tier=2, initial_n_worlds=4, initial_lv_persist=0,
+        initial_n_worlds=4, initial_lv_persist=0,
     )
     assert r_sec["final_stars_seceded"] == 1 and r_sec["final_stars_captured"] == 1, (
         f"Secession failed: captured={r_sec['final_stars_captured']}, seceded={r_sec['final_stars_seceded']}"
@@ -2224,19 +2168,19 @@ def verify_acceptance_cases() -> None:
     # (d) EM dissipation cutoff R_diss & EMCON hollow wave shell propagation
     g4_surv, g4_foc, p4 = survey_and_focus_gain(4, 10.0, 3, 1.6)
     n4 = local_noise_factor(4, 1.6)
-    ev_em_near = NeighborEmission(dist_ly=20.0, t_emit=0.0, t_end=100.0, tier=1, stealth_mult=1.0, beacon_flux=0.0)
-    ev_em_diss = NeighborEmission(dist_ly=400.0, t_emit=0.0, t_end=100.0, tier=1, stealth_mult=1.0, beacon_flux=0.0)
+    ev_em_near = NeighborEmission(dist_ly=20.0, t_emit=0.0, t_end=100.0, em_strength=0.001, stealth_mult=1.0, beacon_flux=0.0)
+    ev_em_diss = NeighborEmission(dist_ly=400.0, t_emit=0.0, t_end=100.0, em_strength=0.001, stealth_mult=1.0, beacon_flux=0.0)
     assert observe_emission_step(ev_em_near, g4_surv, g4_foc, p4, n4, 0.0, 0.0, 1.0, 3, 1.0, 0.0)[:2] == (True, True), (
         "EM near-field check failed"
     )
     assert observe_emission_step(ev_em_diss, g4_surv, g4_foc, p4, n4, 0.0, 0.0, 1.0, 3, 1.0, 0.0)[:2] == (False, False), (
-        "EM dissipation cutoff failed: 400 ly Tier-1 wave must dissipate below F_DISS_EM"
+        "EM dissipation cutoff failed: 400 ly faint reference wave must dissipate below F_DISS_EM"
     )
     # Hollow EMCON shell arrives in [50, 150] even after source turns silent at t=100; dark cavity follows in (150, 350]
     w_hol = build_world_seed(808, 60)
     w_hol.cataclysms = CataclysmSchedule([], [], [], [])
-    ev_hol_shell = NeighborEmission(dist_ly=50.0, t_emit=0.0, t_end=100.0, tier=2, stealth_mult=1.0, beacon_flux=0.0, s_nu=0.0)
-    ev_hol_cavity = NeighborEmission(dist_ly=50.0, t_emit=100.0, t_end=300.0, tier=2, stealth_mult=1e-4, beacon_flux=0.0, s_nu=0.0)
+    ev_hol_shell = NeighborEmission(dist_ly=50.0, t_emit=0.0, t_end=100.0, em_strength=0.080, stealth_mult=1.0, beacon_flux=0.0, s_nu=0.0)
+    ev_hol_cavity = NeighborEmission(dist_ly=50.0, t_emit=100.0, t_end=300.0, em_strength=0.080, stealth_mult=1e-4, beacon_flux=0.0, s_nu=0.0)
     w_hol.cosmos = [ev_hol_shell, ev_hol_cavity]
     r_hol_pre = run_single_world("obs_rusher", w_hol, defense_regime="l1_armed", dt=5.0, horizon=45.0)
     assert r_hol_pre["t_weak"] is None and r_hol_pre["t_lock"] is None, "EM shell cannot arrive before d/c = 50 yr"
@@ -2251,12 +2195,12 @@ def verify_acceptance_cases() -> None:
 
     # (e) Neutrino zero-extinction / stealth-piercing (blackbody_mimic EM hidden past ~19 ly, Obs Lv.3+ weak only)
     ev_nu_cloaked_50 = NeighborEmission(
-        dist_ly=50.0, t_emit=0.0, t_end=1000.0, tier=2,
-        stealth_mult=1e-4, beacon_flux=0.0, s_nu=S_NU_BY_TIER[2], h0_gw=0.0,
+        dist_ly=50.0, t_emit=0.0, t_end=1000.0, em_strength=0.080,
+        stealth_mult=1e-4, beacon_flux=0.0, s_nu=0.008, h0_gw=0.0,
     )
     ev_nu_cloaked_80 = NeighborEmission(
-        dist_ly=80.0, t_emit=0.0, t_end=1000.0, tier=2,
-        stealth_mult=1e-4, beacon_flux=0.0, s_nu=S_NU_BY_TIER[2], h0_gw=0.0,
+        dist_ly=80.0, t_emit=0.0, t_end=1000.0, em_strength=0.080,
+        stealth_mult=1e-4, beacon_flux=0.0, s_nu=0.008, h0_gw=0.0,
     )
     g2_surv, g2_foc, p2 = survey_and_focus_gain(2, 5.0, 2, 1.2)
     n2 = local_noise_factor(2, 1.2)
@@ -2264,7 +2208,7 @@ def verify_acceptance_cases() -> None:
     g_nu3, g_gw3, tri3_2stars = neutrino_and_gw_gains(3, 5.0, 2)
     g_nu4, g_gw4, tri4_2stars = neutrino_and_gw_gains(4, 5.0, 2)
     assert observe_emission_step(ev_nu_cloaked_50, g2_surv, g2_foc, p2, n2, g_nu2, g_gw2, tri2, 2, 1.0, 0.0)[:2] == (False, False), (
-        "Obs Lv.2 should not detect blackbody_mimic cloaked Tier 2 at 50 ly"
+        "Obs Lv.2 should not detect blackbody_mimic cloaked reference source at 50 ly"
     )
     assert observe_emission_step(ev_nu_cloaked_50, g2_surv, g2_foc, p2, n2, g_nu3, g_gw3, tri3_2stars, 2, 1.0, 0.0) == (True, False, "nu", None), (
         "Obs Lv.3 neutrino channel must pierce stealth=1e-4 at 50 ly as weak coarse cone only"
@@ -2275,8 +2219,8 @@ def verify_acceptance_cases() -> None:
 
     # (f) Gravitational waves: linear 1/r strain law & N_stars >= 3 multi-star triangulation lock
     ev_gw_3k = NeighborEmission(
-        dist_ly=3000.0, t_emit=0.0, t_end=5000.0, tier=3,
-        stealth_mult=1e-4, beacon_flux=0.0, s_nu=S_NU_BY_TIER[3], h0_gw=0.080,
+        dist_ly=3000.0, t_emit=0.0, t_end=5000.0, em_strength=4.0,
+        stealth_mult=1e-4, beacon_flux=0.0, s_nu=0.20, h0_gw=0.080,
     )
     g3_surv, g3_foc, p3 = survey_and_focus_gain(3, 8.0, 3, 1.5)
     n3 = local_noise_factor(3, 1.5)
@@ -2798,7 +2742,7 @@ def main() -> None:
     out_path.write_text(
         json.dumps(
             {
-                "model_version": "v0.18.0-numbered-sectors-continuous-field",
+                "model_version": "continuous-growth-v1",
                 "human_curve_fit": human_fit,
                 "sector_registry_summary": sector_registry_summary,
                 "summary": summary,
@@ -2815,7 +2759,7 @@ def main() -> None:
         encoding="utf-8",
     )
     print(json.dumps({
-        "model_version": "v0.18.0-numbered-sectors-continuous-field",
+        "model_version": "continuous-growth-v1",
         "human_curve_fit": human_fit,
         "sector_registry_summary": sector_registry_summary,
         "summary": summary,

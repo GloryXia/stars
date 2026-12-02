@@ -1,4 +1,4 @@
-import { KAPPA_T, SIM_SECONDS_PER_YEAR, TIER_TWO_REQUIREMENTS, TIER_THREE_REQUIREMENTS, nearestExpeditionOrigin, expeditionTiming, freightRoute, expeditionSupport, expeditionRisk, permitsFollowup, knownStationProgress, type ExpeditionFailure, type PublicCatalog, type SeatCommandEnvelope, type SeatViewProjection } from '@stars/contracts';
+import { KAPPA_T, SIM_SECONDS_PER_YEAR, nearestExpeditionOrigin, expeditionTiming, freightRoute, expeditionSupport, expeditionRisk, permitsFollowup, knownStationProgress, type ExpeditionFailure, type PublicCatalog, type SeatCommandEnvelope, type SeatViewProjection } from '@stars/contracts';
 
 export type ProgressStage=ExpeditionFailure|'incomplete'|'relay_only'|'unavailable'|'build_world'|'research_persistence'|'ready'|'scheduled'|'in_flight'|'awaiting_receipt'|'unconfirmed'|'develop_network'|'extinct';
 /** Derived only from received seat evidence. No local clock, graphics or hidden simulation state. */
@@ -10,7 +10,7 @@ export function progression(view:SeatViewProjection|undefined):{stage:ProgressSt
     ...network.nodes.filter(node=>node.node_id!=='A').map(node=>node.node_id),
     ...network.active_expeditions.filter(route=>!permitsFollowup(route.status)).map(route=>route.target_node_id),
   ]).size;
-  const maxRemoteTargets=network.freight_draws ? 3 : 1;
+  const maxRemoteTargets=view['self.exploration'] ? 3 : 1;
   const hasRemainingTargets=occupiedTargets<maxRemoteTargets;
   const last=network.active_expeditions.filter(expedition=>expedition.status==='scheduled'||expedition.status==='in_flight'||expedition.status==='awaiting_receipt').at(-1)
     ?? network.active_expeditions.at(-1);
@@ -20,8 +20,7 @@ export function progression(view:SeatViewProjection|undefined):{stage:ProgressSt
     if(permitsFollowup(last.status))return {stage:last.status,canDispatch:true};
     return {stage:last.status,canDispatch:false};
   }
-  // Tier 2 legacy protocol fixtures are already unlocked by the server.
-  if(network.freight_draws || telemetry.k_tier===1){
+  if(view['self.exploration']){
     if(telemetry.n_worlds<2)return {stage:'build_world',canDispatch:false};
     if(telemetry.tech_levels_5.persist<1)return {stage:'research_persistence',canDispatch:false};
   }
@@ -32,8 +31,7 @@ export function progression(view:SeatViewProjection|undefined):{stage:ProgressSt
 export function expeditionRoute(view: SeatViewProjection | undefined, catalog: PublicCatalog, targetId: string, requestedPayload?: number) {
   if (!view || view['extinction.report'].extinct || targetId==='A') return;
   const telemetry=view['self.telemetry'], network=view['self.network'];
-  if ((network.freight_draws || telemetry.k_tier===1) && (telemetry.n_worlds<2 || telemetry.tech_levels_5.persist<1)) return;
-  if (!network.freight_draws && telemetry.k_tier===1 && targetId!=='B') return;
+  if (view['self.exploration'] && (telemetry.n_worlds<2 || telemetry.tech_levels_5.persist<1)) return;
   const attempts = network.active_expeditions.filter(route=>route.target_node_id===targetId);
   if (attempts.some(route=>!permitsFollowup(route.status))) return;
   const progress = knownStationProgress(attempts);
@@ -69,9 +67,9 @@ export const HOME_DEFENSE_PLAN_ID = 'home-impact-preparation';
 
 /** Offer a common starting plan without replacing a player's saved work. */
 export function starterPlan(view: SeatViewProjection | undefined, template:typeof STARTER_PLAN_ID|typeof HOME_DEFENSE_PLAN_ID=STARTER_PLAN_ID): Extract<SeatCommandEnvelope['action'], {type:'configure_allocation_plan'}> | undefined {
-  if (!view || view['extinction.report'].extinct) return;
+  if (!view?.['self.exploration'] || view['extinction.report'].extinct) return;
   const telemetry = view['self.telemetry'];
-  if ((telemetry.k_tier !== undefined && telemetry.k_tier !== 1) || telemetry.allocation_plan.items.length) return;
+  if (telemetry.allocation_plan.items.length) return;
   if (template===HOME_DEFENSE_PLAN_ID) {
     if (!telemetry.progression_model || !view['hazards.b1']?.enabled || (telemetry.tech_levels_5.obs>=1 && telemetry.tech_levels_5.strike>=1)) return;
     return {type:'configure_allocation_plan',enabled:true,template_id:template,
@@ -83,20 +81,3 @@ export function starterPlan(view: SeatViewProjection | undefined, template:typeo
     items: [{ dimension: 'world_up', target_level: 2 }, { dimension: 'persist', target_level: 2 }],
   };
 }
-
-export type TierUpgradeStage = 'awaiting_network' | 'awaiting_growth' | 'ready' | 'queued' | 'building' | 'complete';
-
-export function tierUpgradeStage(view: SeatViewProjection | undefined, target: 2 | 3): TierUpgradeStage | undefined {
-  if (!view || view['extinction.report'].extinct) return;
-  const telemetry = view['self.telemetry'];
-  if (telemetry.k_tier === undefined) return;
-  if (telemetry.k_tier >= target) return 'complete';
-  if (telemetry.k_tier !== target-1) return;
-  if (telemetry.active_construction?.dimension === 'k_tier_up') return 'building';
-  if (telemetry.build_queue.some(item => item.dimension === 'k_tier_up')) return 'queued';
-  const requirements=target===2?TIER_TWO_REQUIREMENTS:TIER_THREE_REQUIREMENTS;
-  if (telemetry.n_eff_stars < requirements.confirmedStars) return 'awaiting_network';
-  return telemetry.k_value >= requirements.minimumK ? 'ready' : 'awaiting_growth';
-}
-
-export function tierTwoStage(view: SeatViewProjection | undefined) { return tierUpgradeStage(view,2); }

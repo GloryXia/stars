@@ -58,6 +58,7 @@ export const inFlightStrikeSchema = z.object({
   vel_sigma_mps: nonnegative.optional(),
   fire_sim_ms: integer.optional(),
   beam_fired: z.boolean().optional(),
+  charge: z.object({ since_ms: integer, input_w: nonnegative, stored_j: nonnegative }).strict().optional(),
   launch_sim_ms: integer,
   arrive_sim_ms: integer,
 }).strict();
@@ -341,6 +342,12 @@ export function evaluatePosthumousCallback(
 }
 
 export function validateOperations(state: OperationsState, nowMs: number): void {
+  for (const s of state.strikes) {
+    if (s.charge && (s.ray_type !== 'dyson_beam' || !s.origin_host || s.beam_fired ||
+        s.fire_sim_ms === undefined || s.fire_sim_ms <= s.launch_sim_ms ||
+        s.charge.since_ms < s.launch_sim_ms || s.charge.since_ms > nowMs ||
+        s.charge.since_ms >= s.fire_sim_ms)) throw new SimError('INVALID_OPERATIONS_SNAPSHOT', 422);
+  }
   if (state.first_lock_sim_ms !== null && state.first_lock_sim_ms > nowMs) {
     throw new SimError('INVALID_OPERATIONS_SNAPSHOT', 422);
   }

@@ -19,7 +19,7 @@ describe('seeded civilization growth',()=>{
     for(let generation=1;generation<=256;generation++){
       const context={...base.context,civ_gen:generation};
       const state=createCivilization({context});
-      const t=telemetry(state), k=t.k_value;
+      const t=telemetry(state), k=t.k_value!;
       expect(t.birth_k).toBe(k);
       expect(t.birth_traits).toBeUndefined();
       expect(state.evolution.inputs).toMatchObject({p_pop:1,i_sci:1,xi:0});
@@ -41,34 +41,28 @@ describe('seeded civilization growth',()=>{
   });
   it('starts the human reference at K=.56 and rejects early expeditions without mutation',()=>{
     const state=createCivilization({seed:'cold',humanReference:true});
-    expect(telemetry(state)).toMatchObject({k_value:0.56,k_max_confirmed:0.86,progression_model:'local_engineering_v1',n_worlds:1,n_eff_stars:1,stage:'single_planet',evo_points_avail:0});
+    expect(telemetry(state)).toMatchObject({k_value:0.56,progression_model:'local_engineering_v1',n_worlds:1,n_eff_stars:1,stage:'single_planet',evo_points_avail:0});
     expect(telemetry(state)).not.toHaveProperty('k_tier');
     const before=serializeSimulation(state);
     expect(()=>acceptCommand(state,fixtureCommand())).toThrow('EXPEDITION_LOCKED');
     expect(serializeSimulation(state)).toBe(before);
     advanceToRealSeconds(state,1);
-    expect(telemetry(state).k_value).toBeGreaterThan(0.56);
+    expect(telemetry(state).k_value).toBe(0.56);
     expect(telemetry(state).evo_points_avail).toBeGreaterThan(0);
   });
-  it('restores the pre-fit growth law within its original RK4 error budget',()=>{
-    // Independently integrated GDD equations with Python RK4, dt=.01 sim yr,
-    // neutral traits, Xi=0, fixed SDI=.27, one world/star. No production helper.
-    const reference=[
-      [100,0.5853539563808067,0.41530174666834185],
-      [220,0.6356214145662218,0.9390877858224269],
-      [340,0.7102777663014304,1.5093917552813745],
-      [500,0.7994436587627499,2.366336089121179],
-      [1000,0.8580298739524445,5.359423874626792],
-    ];
-    const archived=createCivilization({humanReference:true,evolution:{k_tier:1,growth:{seed:'reference',stochastic:false},inputs:{sdi_fraction:0.27}}});
-    delete archived.evolution.growth!.human_fit_v1;
-    const state=restoreSimulation(serializeSimulation(archived));
-    expect(telemetry(state).point_production).toBeUndefined();
-    for(const [years,k,points] of reference){
-      advanceToRealSeconds(state,years!*60);
-      expect(Math.abs(telemetry(state).k_value-k!)).toBeLessThan(0.0025);
-      expect(Math.abs(telemetry(state).evo_points_earned_total-points!)).toBeLessThan(0.004);
+  it('integrates the pre-fit point economy beyond the single-planet reference scale',()=>{
+    const state=createSimulation({evolution:{growth:{seed:'reference',stochastic:false},inputs:{sdi_fraction:0.27}}});
+    let k=0.56, points=0;
+    for(let i=0;i<200;i++){
+      const ramp=0.18+0.82*Math.max(0,Math.min(1,(k-0.56)/0.17));
+      const dk=5*0.00182*ramp*Math.exp(1.35*(k-0.56)*0.35)*(1-(k/2)**4)*0.73;
+      points+=5*0.0056*0.73*Math.exp(1.35*(k-0.56))*Math.expm1(1.35*dk)/(1.35*dk);
+      k+=dk;
     }
+    const view=advanceToRealSeconds(state,1000*60)['self.telemetry'];
+    expect(view.k_value).toBeCloseTo(k,12);
+    expect(view.k_value).toBeGreaterThan(1.1);
+    expect(view.evo_points_earned_total).toBeCloseTo(points,12);
   });
   it('matches the normalized fit and its integral through the historical endpoint and 1,000 years',()=>{
     const state=createCivilization({humanReference:true,evolution:{growth:{seed:'reference',stochastic:false},inputs:{sdi_fraction:0}}});
@@ -98,11 +92,12 @@ describe('seeded civilization growth',()=>{
     expect(actual.point_production).toMatchObject({local:1.25,stability:0.8,fluctuation:1});
     expect(actual.evo_points_earned_total-before.evo_points_earned_total).toBeCloseTo(1.25*(base.evo_points_earned_total-before.evo_points_earned_total),13);
     expect(actual.evo_points_avail).toBeCloseTo(5+actual.evo_points_earned_total,13);
-    expect(actual.k_value).toBe(base.k_value);
+    expect(actual.k_value).toBeCloseTo(base.k_value!+Math.log10(1.25)/10,14);
+    expect(actual.local_power!.used_w/base.local_power!.used_w).toBeCloseTo(1.25,14);
   });
   it('preserves queued one-point projects in generations created before material costs',()=>{
-    const state=createCivilization({humanReference:true,evolution:{k_tier:1,inputs:{sdi_fraction:0},growth:{seed:'first-point',stochastic:false}}});
-    delete state.evolution.construction_economy;
+    const state=createSimulation({evolution:{inputs:{sdi_fraction:0},growth:{seed:'first-point',stochastic:false}}});
+    state.evolution.growth!.human_fit_v1={points_at_ms:0};
     acceptCommand(state,command(state,1,{type:'allocate_evolution_point',dimension:'obs'}));
     // Independent root of the normalized reference integral = 1.
     const crossingYear=130.91311845244;
@@ -138,7 +133,7 @@ describe('seeded civilization growth',()=>{
       advanceToRealSeconds(b,real);
       expect(view.pi_productivity.xi_stochastic_factor).toBeGreaterThanOrEqual(Math.exp(-0.65));
       expect(view.pi_productivity.xi_stochastic_factor).toBeLessThanOrEqual(Math.exp(0.65));
-      expect(view.k_value).toBeLessThanOrEqual(0.86);
+      expect(view.k_value).toBeLessThanOrEqual(2);
     }
     expect(telemetry(a).evo_points_earned_total).not.toBe(telemetry(b).evo_points_earned_total);
     expect(a.evolution.growth!.jump).not.toBe(0);
@@ -150,7 +145,7 @@ describe('seeded civilization growth',()=>{
     expect(telemetry(state)).toMatchObject({k_value:0.56,evo_points_avail:0,n_worlds:2,active_construction:null});
   });
   it('crosses minimum-K gates within a grid cell and never starts before the threshold',()=>{
-    const state=createCivilization({humanReference:true,evolution:{growth:{seed:'gate',stochastic:false}}});
+    const state=createSimulation({evolution:{growth:{seed:'gate',stochastic:false}}});
     acceptCommand(state,command(state,1,{type:'configure_allocation_plan',enabled:true,items:[{dimension:'world_up',min_k:0.5601}]}));
     const crossing=0.0001/state.evolution.growth!.k_slope_per_yr*60;
     expect(crossing).toBeLessThan(300);
@@ -160,6 +155,29 @@ describe('seeded civilization growth',()=>{
     expect(telemetry(state).active_construction?.dimension).toBe('world_up');
     expect(telemetry(state).k_value).toBeGreaterThanOrEqual(0.5601);
     expect(state.evolution.growth!.next_tick_sim_ms).toBe(GROWTH_STEP_MS);
+  });
+  it('opens a metered plan only when installed loads actually take the extra power',()=>{
+    const state=createCivilization({humanReference:true,evolution:{initial_points:30}});
+    const baseline=telemetry(state).local_power!.used_w;
+    expect(baseline).toBeCloseTo(10**(6+10*0.56),3);
+    acceptCommand(state,command(state,1,{type:'configure_allocation_plan',enabled:true,items:[{dimension:'world_up',min_k:0.58}]}));
+    acceptCommand(state,command(state,2,{type:'invest_capability',capability:'energy',points:10}));
+    const spare=advanceToRealSeconds(state,300*60)['self.telemetry'];
+    expect(spare).toMatchObject({k_value:0.56,local_power:{available_w:2*baseline,used_w:baseline},active_construction:null});
+    acceptCommand(state,command(state,3,{type:'invest_capability',capability:'industry',points:10}));
+    expect(telemetry(state)).toMatchObject({local_power:{used_w:2*baseline},active_construction:{dimension:'world_up'}});
+    expect(telemetry(state).k_value).toBeCloseTo((Math.log10(2*baseline)-6)/10,14);
+  });
+  it('preserves a measured K above the reference curve limit across ticks and restart',()=>{
+    const state=createCivilization({humanReference:true,evolution:{inputs:{k_value:2,sdi_fraction:0},initial_points:20}});
+    acceptCommand(state,command(state,1,{type:'configure_allocation_plan',enabled:true,items:[{dimension:'world_up',min_k:2.02}]}));
+    for (const [i,capability] of (['energy','industry'] as const).entries()) {
+      acceptCommand(state,command(state,i+2,{type:'invest_capability',capability,points:10}));
+    }
+    const view=advanceToRealSeconds(state,5*60)['self.telemetry'];
+    expect(view.k_value).toBeCloseTo(2+Math.log10(2)/10,14);
+    expect(view.active_construction?.dimension).toBe('world_up');
+    expect(telemetry(restoreSimulation(serializeSimulation(state)))).toEqual(view);
   });
   it('keeps all hidden frontier outcomes identical until a causal receipt unlocks capacity',()=>{
     const states=(['success','no-ack','unavailable'] as const).map(branch=>{
@@ -172,43 +190,28 @@ describe('seeded civilization growth',()=>{
     }
     advanceToRealSeconds(states[0]!,2640);
     advanceToRealSeconds(states[1]!,2640);
-    expect(telemetry(states[0]!).k_max_confirmed).toBe(telemetry(states[1]!).k_max_confirmed);
+    expect(telemetry(states[0]!).n_eff_stars).toBe(telemetry(states[1]!).n_eff_stars);
     acceptCommand(states[0]!,command(states[0]!,12,{type:'set_node_coordination',node_id:'B',mode:'sync'}));
     advanceToRealSeconds(states[0]!,3120);
     advanceToRealSeconds(states[1]!,3120);
-    expect(telemetry(states[0]!).k_max_confirmed).toBeCloseTo(1.05+0.38*Math.log(2),12);
-    expect(telemetry(states[1]!).k_max_confirmed).toBeCloseTo(0.86+0.14*Math.log(2),12);
-    // Receipt changes future growth, never retroactively awards points or raises K.
+    expect(telemetry(states[0]!).n_eff_stars).toBe(2);
+    expect(telemetry(states[1]!).n_eff_stars).toBe(1);
+    // Network membership changes at receipt. Local demand and earned points stay continuous.
     expect(telemetry(states[0]!).k_value).toBe(telemetry(states[1]!).k_value);
     expect(telemetry(states[0]!).evo_points_earned_total).toBe(telemetry(states[1]!).evo_points_earned_total);
   });
-  it('runs legal construction, first expedition and delayed Tier 2 advancement end to end',()=>{
-    const state=createCivilization({seed:'full-cold-loop',evolution:{k_tier:1}});plan(state);
-    advanceToRealSeconds(state,24000);
-    expect(telemetry(state)).toMatchObject({n_worlds:2,tech_levels_5:{persist:1},k_tier:1});
-    acceptCommand(state,command(state,11,{type:'dispatch_expedition',target_node_id:'B'}));
-    acceptCommand(state,command(state,12,{type:'configure_allocation_plan',enabled:true,items:[{dimension:'k_tier_up',target_level:2}]}));
-    expect(telemetry(state).build_queue[0]?.status).toBe('waiting_prerequisite');
-    advanceToRealSeconds(state,26639);
-    expect(telemetry(state).n_eff_stars).toBe(1);
-    advanceToRealSeconds(state,26640);
-    expect(telemetry(state).n_eff_stars).toBe(2);
-    advanceToRealSeconds(state,120000);
-    expect(telemetry(state)).toMatchObject({k_tier:2,stage:'multi_star',allocation_plan:{cursor_index:1}});
-    expect(telemetry(state).k_value).toBeGreaterThan(1.10);
-  });
-  it('clamps only after a received damage report, preserving already earned points',()=>{
+  it('keeps achieved K and earned points after a received damage report',()=>{
     const state=createCivilization({seed:'damage',evolution:{n_worlds:2,tech_levels_5:{persist:2}}});
     acceptCommand(state,fixtureCommand());advanceToRealSeconds(state,2640);
     acceptCommand(state,command(state,12,{type:'set_node_coordination',node_id:'B',mode:'sync'}));
     advanceToRealSeconds(state,120000);
-    expect(telemetry(state).k_value).toBeGreaterThan(1.10);
     const before=telemetry(state).evo_points_earned_total;
-    scheduleNodeReport(state,{event_id:'destroy-B',t_source_sim_s:state.t_sim_ms/1000,t_arrive_sim_s:(state.t_sim_ms+4*YEAR_MS)/1000,status:'destroyed'});
+    const previousK=telemetry(state).k_value;
+    scheduleNodeReport(state,{event_id:'destroy-B',t_source_sim_s:state.t_sim_ms/1000,t_arrive_sim_s:(state.t_sim_ms+4*YEAR_MS)/1000,status:'destroyed',k_drop:0.03,sdi_pulse:0.12});
     advanceToRealSeconds(state,120239);
-    expect(telemetry(state).k_value).toBeGreaterThan(1.10);
+    expect(telemetry(state).k_value).toBe(previousK);
     advanceToRealSeconds(state,120240);
-    expect(telemetry(state).k_value).toBeCloseTo(0.86+0.14*Math.log(2),12);
+    expect(telemetry(state).k_value).toBe(previousK);
     expect(telemetry(state).evo_points_earned_total).toBeGreaterThan(before);
     expect(()=>restoreSimulation(serializeSimulation(state))).not.toThrow();
   });
@@ -222,7 +225,7 @@ describe('seeded civilization growth',()=>{
   it('rejects impossible random-clock, slope and capacity snapshots',()=>{
     const state=createCivilization();advanceToRealSeconds(state,317);
     const raw=JSON.parse(serializeSimulation(state));
-    for(const patch of [{next_tick_sim_ms:1},{k_slope_per_yr:100},{confirmed_stars:4},{k_max:2}]){
+    for(const patch of [{next_tick_sim_ms:1},{k_slope_per_yr:100},{confirmed_stars:4}]){
       expect(()=>restoreSimulation({...raw,evolution:{...raw.evolution,growth:{...raw.evolution.growth,...patch}}})).toThrow('INVALID_GROWTH_SNAPSHOT');
     }
   });

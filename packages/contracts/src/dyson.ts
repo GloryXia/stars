@@ -111,7 +111,8 @@ export const dysonViewSchema = z
 type Vec = readonly [number, number, number];
 const rad = Math.PI / 180;
 function axis(lon: number, lat: number): Vec {
-  return [Math.cos(lat * rad) * Math.cos(lon * rad), Math.cos(lat * rad) * Math.sin(lon * rad), Math.sin(lat * rad)];
+  const longitude = (lon % 360) * rad;
+  return [Math.cos(lat * rad) * Math.cos(longitude), Math.cos(lat * rad) * Math.sin(longitude), Math.sin(lat * rad)];
 }
 const dot = (a: Vec, b: Vec) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 // Representative main-sequence mass and luminosity, in solar units.
@@ -124,6 +125,7 @@ const stars = {
   K: [0.8, 0.4],
   M: [0.4, 0.04],
 } as const;
+export const GRID_UNITS_PER_SOLAR_LUMINOSITY = 100;
 export const SOLAR_LUMINOSITY_W = 3.828e26;
 export const AU_M = 149_597_870_700;
 export const STEFAN_BOLTZMANN = 5.670374419e-8;
@@ -187,7 +189,7 @@ function harvest(batches: readonly DysonBatch[]) {
   // so phase-locked overlapping clumps properly self-shadow instead of multiplying independently.
   const groups = new Map<string, DysonBatch[]>();
   for (const b of batches) {
-    const key = `${b.plan.radius_au}:${b.plan.pole_lon}:${b.plan.pole_lat}`;
+    const key = `${b.plan.radius_au}:${b.plan.pole_lon % 360}:${b.plan.pole_lat}`;
     const list = groups.get(key);
     if (list) list.push(b);
     else groups.set(key, [b]);
@@ -258,7 +260,7 @@ function harvest(batches: readonly DysonBatch[]) {
 }
 export function swarmOutput(batches: readonly DysonBatch[]) {
   const capture = [...harvest(batches).values()].reduce((sum, v) => sum + v, 0);
-  return { capture, power: capture * 100 * (batches[0] ? stellarLuminosity(batches[0].spectral_type) : 0) };
+  return { capture, power: capture * GRID_UNITS_PER_SOLAR_LUMINOSITY * (batches[0] ? stellarLuminosity(batches[0].spectral_type) : 0) };
 }
 function triangularArc(turns: number) {
   return Math.max(0, 1 - Math.abs(turns - Math.round(turns)) / arcWidth);

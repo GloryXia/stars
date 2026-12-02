@@ -92,6 +92,21 @@ describe('directional orbital collectors and stellar photometry', () => {
     expect(staggeredOut.capture).toBeCloseTo(swarmOutput([doublePair]).capture, 4);
     expect(reversedOut.capture).toBeCloseTo(staggeredOut.capture, 10);
   });
+  it('groups 0 and 360 degree pole longitudes together, including cached power from an old save', () => {
+    const clump = { ...batch, plan: { ...plan, layout: 'clump' as const, pole_lat: 60, pole_lon: 0 } };
+    const wrapped = { ...clump, plan: { ...clump.plan, pole_lon: 360 } };
+    const expected = swarmOutput([clump, { ...clump }]);
+    expect(swarmOutput([clump, wrapped])).toEqual(expected);
+    expect(swarmOutput([wrapped, clump]).capture).toBeCloseTo(expected.capture, 14);
+
+    const state = create();
+    state.evolution.swarm!.batches = [clump, wrapped];
+    state.evolution.swarm!.power = expected.power * 1.4;
+    const restored = restoreSimulation(serializeSimulation(state));
+    expect(view(restored).power).toBe(expected.power);
+    expect(serializeSimulation(restoreSimulation(serializeSimulation(restored)))).toBe(serializeSimulation(restored));
+  });
+
   it('charges construction once, competes for the active slot, and only changes power upon completion', () => {
     const s = create();
     const initial = projectSeat(s);

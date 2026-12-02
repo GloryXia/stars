@@ -1,3 +1,5 @@
+import { readLegacyTimeline } from './legacy-progression.js';
+export { readLegacyProjects } from './legacy-progression.js';
 import { z } from 'zod';
 import { dysonOrderSchema, dysonPlanSchema, dysonViewSchema, campaignPlanSchema } from './dyson.js';
 export * from './dyson.js';
@@ -8,7 +10,7 @@ import launchCatalog from './survey-launch.json' with {type:'json'};
 export * from './survey.js';
 // Revision zero also supplies labels for journals written before content publishing.
 export const LAUNCH_SURVEY: SurveyRelease = {revision:0, catalog:surveyCatalogSchema.parse(launchCatalog)};
-export const SCHEMA_VERSION = '0.9.0' as const;
+export const SCHEMA_VERSION = '0.11.0' as const;
 export const KAPPA_T = 525_960;
 export const SIM_SECONDS_PER_YEAR = 31_557_600;
 export const EXPEDITION_SPEED_C = 0.1;
@@ -17,11 +19,29 @@ export const MIN_TELESCOPE_OMEGA_DEG2 = [FULL_SKY_DEG2, 4_125.3, 41.25, 0.4125, 
 export const HUMAN_REFERENCE_K = 0.56;
 export const START_K_SPREAD = 0.012;
 export const MIN_START_K = HUMAN_REFERENCE_K - START_K_SPREAD;
-export const TIER_TWO_REQUIREMENTS = { confirmedStars: 2, minimumK: 1.10 } as const;
-export const TIER_THREE_REQUIREMENTS = { confirmedStars: 4, minimumK: 1.50 } as const;
 const finite = z.number().finite();
 const nonnegative = finite.nonnegative();
 const version = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+export const speciesAims = ['independent_living', 'sensory_access'] as const;
+export const speciesAimSchema = z.enum(speciesAims);
+export type SpeciesAim = z.infer<typeof speciesAimSchema>;
+// Each tonne outfits ten participants for one simulation year.
+export const MAX_PROGRAMME_YEARS = Math.floor(Number.MAX_SAFE_INTEGER / (SIM_SECONDS_PER_YEAR * 1000));
+export const programmeTermSchema = version.min(1).max(MAX_PROGRAMME_YEARS);
+export function programmeKitTonnes(participants:number, years:number):number {
+  return participants * years / 10;
+}
+export const programmeParticipantsSchema = version.positive();
+export const serviceYearsSchema = z.object({
+  independent_living: nonnegative,
+  sensory_access: nonnegative,
+}).strict();
+const speciesProgrammeViewSchema = z.object({
+  service_years: serviceYearsSchema,
+  active: z.object({
+    aim: speciesAimSchema, participants: programmeParticipantsSchema, remaining_sim_s: nonnegative,
+  }).strict().nullable(),
+}).strict();
 const civilizationGeneration=version.min(1).max(2_147_483_647);
 export const seatContextSchema = z.object({ epoch_id: z.string().uuid(), seat_id: z.string().uuid(), civ_gen: civilizationGeneration }).strict();
 export type SeatContext = z.infer<typeof seatContextSchema>;
@@ -29,7 +49,7 @@ export const capabilityScopeSchema = z.enum(['READ_SEAT_VIEW','CONTROL_SPHERE_ST
 export const HUMAN_SCOPES = capabilityScopeSchema.options;
 export const actorPrincipalSchema = z.object({kind:z.enum(['human','l1_reflex','internal_ai','external_agent']),subject_id:z.string().min(1).max(200),granted_scopes:z.array(capabilityScopeSchema).max(5)}).strict();
 export type ActorPrincipal = z.infer<typeof actorPrincipalSchema>;
-export const evolutionDimensionSchema = z.enum(['obs','beacon','stealth','strike','persist','world_up','k_tier_up','power_plant','workshop','island_power','energy_storage','extractor','dyson_array']);
+export const evolutionDimensionSchema = z.enum(['obs','beacon','stealth','strike','persist','world_up','power_plant','workshop','island_power','energy_storage','extractor','dyson_array']);
 export type EvolutionDimension = z.infer<typeof evolutionDimensionSchema>;
 export function isHomeFacility(dimension:EvolutionDimension):dimension is keyof z.infer<typeof homeFacilitiesSchema> {
   return Object.hasOwn(homeFacilitiesSchema.shape,dimension);
@@ -54,14 +74,10 @@ export const homeFacilitiesSchema=z.object({
   extractor:facilityInventorySchema.optional(),
   dyson_array:facilityInventorySchema.optional(),
 }).strict();
-export function constructionDimensions(localEngineering:boolean,homeFacilities:boolean|z.infer<typeof homeFacilitiesSchema>|undefined,islandPower=false,storage=false) {
-  const facilities=typeof homeFacilities==='boolean'
-    ? {power_plant:homeFacilities,workshop:homeFacilities,island_power:islandPower,energy_storage:storage,extractor:false,dyson_array:false}
-    : homeFacilities;
-  return evolutionDimensionSchema.options.filter(dimension=>isHomeFacility(dimension)
-    ? dimension!=='dyson_array' && !!facilities?.[dimension] : dimension!=='k_tier_up' || !localEngineering);
+export function constructionDimensions(facilities:z.infer<typeof homeFacilitiesSchema>|undefined) {
+  return evolutionDimensionSchema.options.filter(dimension=>!isHomeFacility(dimension) ||
+    (dimension!=='dyson_array' && !!facilities?.[dimension]));
 }
-export const engineeringDimensions=constructionDimensions(true,false);
 /** A tonne of installed plant or workshop takes one standard year of local labour. */
 export function facilityNominalMs(tonnes:number,labor:number) {
   return Math.max(1,Math.ceil(tonnes*SIM_SECONDS_PER_YEAR*1000/labor));
@@ -86,10 +102,10 @@ function validProjectSpecification(item:{dimension:EvolutionDimension;target_lev
 }
 export const activeConstructionSchema = z.object({dimension:evolutionDimensionSchema,target_level:version.positive(),unit_mass_t:finite.positive().optional(),
   dyson:dysonOrderSchema.optional(),rem_sim_s:nonnegative.nullable(),rem_real_s:nonnegative.nullable(),progress:fraction.optional()}).strict().refine(validProjectSpecification);
-export const allocationPlanItemSchema = z.object({dimension:evolutionDimensionSchema,target_level:version.positive().optional(),unit_mass_t:finite.positive().optional(),min_k:finite.min(MIN_START_K).max(2).optional()}).strict().superRefine((item,ctx)=>{
+export const allocationPlanItemSchema = z.object({dimension:evolutionDimensionSchema,target_level:version.positive().optional(),unit_mass_t:finite.positive().optional(),min_k:finite.optional()}).strict().superRefine((item,ctx)=>{
   if (item.dimension==='dyson_array') ctx.addIssue({code:'custom',message:'An orbital layout is required'});
   if (!validProjectSpecification(item) || (isHomeFacility(item.dimension) && item.target_level!==undefined)) ctx.addIssue({code:'custom',message:'Facilities take a construction mass and equipment takes a target level'});
-  if(item.target_level!==undefined && ((item.dimension==='world_up' && item.target_level<2) || (item.dimension==='k_tier_up' && (item.target_level<2 || item.target_level>3))))ctx.addIssue({code:'custom',message:'Invalid construction target level'});
+  if(item.target_level!==undefined && item.dimension==='world_up' && item.target_level<2)ctx.addIssue({code:'custom',message:'Invalid construction target level'});
 });
 export const allocationPlanConfigSchema = z.object({enabled:z.boolean(),template_id:z.string().min(1).max(100).optional(),items:z.array(allocationPlanItemSchema).max(20)}).strict();
 export const allocationPlanSchema = allocationPlanConfigSchema.extend({cursor_index:version.max(20)}).superRefine((plan,ctx)=>{
@@ -195,6 +211,7 @@ export const evolutionTelemetryShape = {
     power_ratio:nonnegative.optional(),industry_ratio:nonnegative.optional(),
     nominal_sim_s:nonnegative,working_sim_s:nonnegative.nullable()}).strict().refine(validProjectSpecification)).optional(),
   construction_supply:constructionSupplySchema.extend({power_ratio:nonnegative,industry_ratio:nonnegative,work_rate:fraction}).optional(),
+  species_programme:speciesProgrammeViewSchema.optional(),
   capability_points:capabilityPointsSchema.optional(),
   point_production:z.object({reference_per_year:nonnegative,local:nonnegative,stability:nonnegative.max(1),fluctuation:nonnegative}).strict().optional(),
   birth_k:finite.min(MIN_START_K).max(2).optional(),
@@ -202,9 +219,10 @@ export const evolutionTelemetryShape = {
   instability:z.object({enabled:z.boolean(),crisis_count:version,shield_available:z.boolean(),last_event:instabilityEventSchema.nullable()}).strict(),
   sdi_mode:z.enum(['fixed','dynamic']),sdi_sampled_sim_s:nonnegative.nullable(),
   sdi_total:nonnegative.max(100),sdi_raw:finite,r_sync_ly:nonnegative.nullable(),
-  sdi_breakdown:z.object({involution:nonnegative,concentration:nonnegative,colony:nonnegative,lag:nonnegative,lag_strain_u:nonnegative,tier_tech:finite,pulse:finite,fixed:finite,heat_overload:nonnegative,overlap_arrived:nonnegative}).strict(),
-  k_value:finite.min(MIN_START_K).max(2),k_max_confirmed:finite.min(0.56).max(2),n_eff_stars:finite.min(1),stage:z.enum(['single_planet','multi_planet','multi_star']),
-  progression_model:z.literal('local_engineering_v1').optional(),k_tier:version.min(1).max(3).optional(),n_worlds:version.min(1).max(4),tech_levels_5:techLevelsSchema,
+  sdi_breakdown:z.object({involution:nonnegative,concentration:nonnegative,colony:nonnegative,lag:nonnegative,lag_strain_u:nonnegative,technology:finite,pulse:finite,fixed:finite,heat_overload:nonnegative,overlap_arrived:nonnegative}).strict(),
+  local_power:z.object({available_w:nonnegative,used_w:nonnegative}).strict().optional(),
+  k_value:finite.nullable(),n_eff_stars:finite.min(1),stage:z.enum(['single_planet','multi_planet','multi_star']),
+  progression_model:z.literal('local_engineering_v1').optional(),n_worlds:version.min(1).max(4),tech_levels_5:techLevelsSchema,
   active_construction:activeConstructionSchema.nullable(),build_queue:z.array(buildQueueItemSchema).max(5),
   allocation_plan:allocationPlanSchema,
   evo_points_avail:nonnegative,evo_points_earned_total:nonnegative,
@@ -223,6 +241,7 @@ export const seatActionSchema = z.discriminatedUnion('type',[
   z.object({type:z.literal('set_storage_charge'),fraction}).strict(),
   z.object({type:z.literal('set_extraction_power'),fraction}).strict(),
   z.object({type:z.literal('transfer_repair_parts'),tonnes:finite.refine(n=>n!==0)}).strict(),
+  z.object({type:z.literal('start_species_programme'),aim:speciesAimSchema,participants:programmeParticipantsSchema,years:programmeTermSchema}).strict(),
   z.object({type:z.literal('invest_capability'),capability:capabilityNameSchema,points:finite.positive()}).strict(),
   z.object({type:z.literal('analyze_survey'),node_id:z.string().min(1).max(128),site:surveyIdSchema, survey_revision:surveyRevisionSchema.optional()}).strict(),
   z.object({type:z.literal('dispatch_expedition'),target_node_id:z.string().min(1).max(128),drive_mode:z.literal('standard_010c').optional(),cargo:expeditionCargoSchema.optional(),payload_t:finite.positive().optional()}).strict(),
@@ -296,8 +315,7 @@ export const observationSchema = z.discriminatedUnion('kind',[
 // A versioned M1 subset, not a claim that the complete M3 telemetry is implemented.
 export const seatViewSchema = seatContextSchema.extend({
   schema_version:z.literal(SCHEMA_VERSION),view_version:version,t_sim_s:nonnegative,
-  'self.telemetry':z.object({...evolutionTelemetryShape,cradle_span_ly:nonnegative,active_sync_span_ly:nonnegative,expeditions_in_flight_count:version,controlled_node_count:version,detached_autonomous_node_count:version,known_reachable_node_count:version,r_persist:nonnegative}).strict()
-    .refine(t=>(t.progression_model===undefined)!==(t.k_tier===undefined),'Expected a local engineering model or a legacy tier'),
+  'self.telemetry':z.object({...evolutionTelemetryShape,cradle_span_ly:nonnegative,active_sync_span_ly:nonnegative,expeditions_in_flight_count:version,controlled_node_count:version,detached_autonomous_node_count:version,known_reachable_node_count:version,r_persist:nonnegative}).strict(),
   'self.network':z.object({nodes:z.array(nodeReportSchema),links:z.array(linkReportSchema),active_expeditions:z.array(expeditionSchema),pending_frontier_requests:z.array(frontierRequestSchema),freight_draws:z.record(nonnegative).optional(),
     station_access:z.record(stationAccessSchema).optional(),freight_remainders:z.record(nonnegative).optional(),home_freight:z.object({stock:nonnegative,capacity_t:nonnegative.optional(),construction_rate:nonnegative,packing_rate:nonnegative,
       feedstock:z.object({stock_t:nonnegative,capacity_t:nonnegative,extraction_power_fraction:fraction,mining_t_per_year:nonnegative,components_t_per_year:nonnegative}).strict().optional()}).strict().optional()}).strict(),
@@ -399,5 +417,9 @@ export function freightRoute(catalog: PublicCatalog, target: CatalogStar, nodes:
     || a.timing.receiptYears-b.timing.receiptYears)[0];
 }
 export const timelineSchema = z.object({schema_version:z.literal(SCHEMA_VERSION),epoch_id:z.string().uuid(),seat_id:z.string().uuid(),civ_gen:z.number().int().positive(),kappa_t:z.literal(KAPPA_T),initial_snapshot:seatViewSchema,frames:z.array(z.object({t_sim_s:nonnegative,view_version:version,snapshot:seatViewSchema}).strict())}).strict();
+export function parseRecordedTimeline(raw:unknown) {
+  const old=typeof raw==='object' && raw!==null && 'schema_version' in raw && (raw.schema_version==='0.9.0' || raw.schema_version==='0.10.0');
+  return timelineSchema.parse(old ? readLegacyTimeline(raw,SCHEMA_VERSION) : raw);
+}
 export type SeatTimeline = z.infer<typeof timelineSchema>;
 export const DEV_CONTEXT: SeatContext = {epoch_id:'00000000-0000-4000-8000-000000000001',seat_id:'00000000-0000-4000-8000-000000000002',civ_gen:1};

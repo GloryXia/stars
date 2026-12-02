@@ -58,6 +58,46 @@ describe('abandon, seed migration, remote build, beacons/strikes, clutter/overla
     expect(arrived.achievements?.some(a => a.id === 'steady_survivor')).toBe(true);
   });
 
+  it('meters only powered intervals during windup across interruption, restart and offline catch-up', () => {
+    const state = createCivilization({
+      seed: 'dyson-beam-live', humanReference: true, instability: false,
+      evolution: { inputs: { k_value: 1.5 }, n_worlds: 2, tech_levels_5: { persist: 4, obs: 3, strike: 4 } },
+    });
+    const plan = {
+      mass_t: 0.1, radius_au: 1, pole_lon: 0, pole_lat: 60, phase_deg: 0, layout: 'ring' as const,
+      radiator_share: 0.25, temperature_k: 300, vent_lon: 0, vent_lat: 0,
+    };
+    acceptCommand(state, command(state, 1, { type: 'build_dyson_batch', plan }));
+    advanceToRealSeconds(state, 25 * 60);
+    acceptCommand(state, command(state, 2, {
+      type: 'emit_directed_ray', ray_type: 'dyson_beam', local_dir_vec3: [1, 0, 0], options: { target_node_id: 'B' },
+    }));
+    const continuous = restoreSimulation(serializeSimulation(state));
+    advanceToRealSeconds(continuous, 35 * 60);
+    const fullPower = continuous.operations!.strikes[0]!.beam_power_w!;
+    expect(fullPower).toBeGreaterThan(0);
+
+    advanceToRealSeconds(state, 26 * 60);
+    const preMeterSave = JSON.parse(serializeSimulation(state));
+    delete preMeterSave.operations.strikes[0].charge;
+    const preMeter = restoreSimulation(preMeterSave);
+    advanceToRealSeconds(preMeter, 35 * 60);
+    expect(preMeter.operations!.strikes[0]!.beam_power_w).toBe(fullPower);
+
+    acceptCommand(state, command(state, 3, { type: 'decommission_dyson_batch', batch_index: 0 }));
+    advanceToRealSeconds(state, 33 * 60);
+    acceptCommand(state, command(state, 4, { type: 'build_dyson_batch', plan }));
+    advanceToRealSeconds(state, 34 * 60);
+    const online = state.evolution.swarm!.batches[1]!.online_year;
+    expect(online).toBeCloseTo(33.1, 6);
+    const resumed = restoreSimulation(serializeSimulation(state));
+    advanceToRealSeconds(state, 35 * 60);
+    for (const year of [34.1, 34.2, 34.9, 35]) advanceToRealSeconds(resumed, year * 60);
+    const output = state.operations!.strikes[0]!.beam_power_w!;
+    expect(output / fullPower).toBeCloseTo((1 + 35 - online) / 10, 10);
+    expect(resumed.operations!.strikes[0]!.beam_power_w).toBe(output);
+  });
+
   it('verifies Nicoll-Dyson dose closure, PING two-way echo, decoy unmasking, and induced GRB strike', () => {
     // GDD §7.3 exact Nicoll-Dyson dose benchmarks at 3,000 ly: 1e8 m spot (~2.24e16 J/m^2) vs 1e7 m spot (~2.24e18 J/m^2).
     const coarseDose = nicollDysonDose(3_000, 1e8, 5);
@@ -147,8 +187,18 @@ describe('abandon, seed migration, remote build, beacons/strikes, clutter/overla
     advanceToRealSeconds(beamSeat, 54 * 60);
     expect(projectSeat(beamSeat)['self.telemetry'].core_node_id).toBe('C');
     expect(beamSeat.diagnostics.some(d => d.kind === 'strike_target_destroyed')).toBe(false);
+    // Legacy in-flight records had no origin. The original trip duration survives migration and restore.
+    const oldSave = JSON.parse(serializeSimulation(beamSeat));
+    const oldStrike = oldSave.operations.strikes[0];
+    delete oldStrike.origin_host;
+    delete oldStrike.origin_pos_vec3;
+    delete oldStrike.fire_sim_ms;
+    delete oldStrike.beam_fired;
+    const legacyInFlight = restoreSimulation(oldSave);
+    advanceToRealSeconds(legacyInFlight, 57 * 60);
     advanceToRealSeconds(beamSeat, 57 * 60);
     expect(beamSeat.diagnostics.some(d => d.kind === 'strike_target_destroyed')).toBe(true);
+    expect(legacyInFlight.diagnostics).toEqual(beamSeat.diagnostics);
     expect(beamSeat.operations!.strikes[0]!.origin_pos_vec3).toEqual([0, 0, 0]);
     expect(restoreSimulation(serializeSimulation(beamSeat))).toEqual(beamSeat);
 
