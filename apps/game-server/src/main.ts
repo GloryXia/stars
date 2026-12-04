@@ -67,9 +67,11 @@ if (WEB_ORIGIN) {
     google = await googleIdentityProvider(WEB_ORIGIN, GOOGLE_OIDC_CLIENT_ID!, GOOGLE_OIDC_CLIENT_SECRET!);
   }
   const mailer = createMailerFromEnv(process.env);
-  const requireEmailVerification = production || process.env.EMAIL_VERIFICATION_REQUIRED !== 'false';
-  if (production && !mailer) {
+  const requireEmailVerification = process.env.EMAIL_VERIFICATION_REQUIRED !== 'false';
+  if (production && requireEmailVerification && !mailer) {
     console.warn('No email provider configured (CLOUDFLARE_EMAIL_API_TOKEN, RESEND_API_KEY, or SMTP_HOST). Email registration verification codes will return 503 until configured.');
+  } else if (production && !requireEmailVerification) {
+    console.warn('EMAIL_VERIFICATION_REQUIRED=false (trial mode): email registrations will skip verification codes until re-enabled.');
   }
   const localAliases = !production && localHttp
     ? [

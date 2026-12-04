@@ -216,13 +216,23 @@ const warpHudHidden = ref(warpEntry.value);
 let warpHudTimer: number | undefined;
 
 // Loading quote veil (§11.3) — shows one calm serif quote while 3D initializes (skipped seamlessly on warp entry)
+const LOGIN_REDIRECT_PATH = import.meta.env.VITE_LOGIN_PATH || (import.meta.env.BASE_URL !== '/' ? '/login/' : '');
+const authGateReady = ref(!LOGIN_REDIRECT_PATH);
 const loadingQuotes: readonly TranslationKey[] = ['quote1', 'quote2', 'quote3', 'quote4', 'quote5', 'quote6'];
 const loadingQuoteKey = ref<TranslationKey>(loadingQuotes[Math.floor(Math.random() * loadingQuotes.length)] ?? 'quote1');
 const loadingVeilVisible = ref(!warpEntry.value);
 const loadingMountedAt = typeof performance !== 'undefined' ? performance.now() : 0;
 let loadingVeilTimer: number | undefined;
+function redirectToLogin(reason?: 'required' | 'expired' | 'failed' | 'signed_out') {
+  if (!LOGIN_REDIRECT_PATH) return false;
+  const target = new URL(LOGIN_REDIRECT_PATH, window.location.origin);
+  target.searchParams.set('next', import.meta.env.BASE_URL);
+  if (reason) target.searchParams.set('reason', reason);
+  window.location.replace(target.toString());
+  return true;
+}
 watch(() => graphicsState.value.graphics, ready => {
-  if (!ready) return;
+  if (!ready || !authGateReady.value) return;
   if (warpHudHidden.value) {
     window.clearTimeout(warpHudTimer);
     warpHudTimer = window.setTimeout(() => { warpHudHidden.value = false; }, 540);
@@ -232,6 +242,11 @@ watch(() => graphicsState.value.graphics, ready => {
   const delay = reducedMotion.value ? 0 : Math.max(0, 420 - elapsed);
   window.clearTimeout(loadingVeilTimer);
   loadingVeilTimer = window.setTimeout(() => { loadingVeilVisible.value = false; }, delay);
+});
+watch(authGateReady, ready => {
+  if (!ready) return;
+  window.clearTimeout(loadingVeilTimer);
+  loadingVeilTimer = window.setTimeout(() => { loadingVeilVisible.value = false; }, 1800);
 });
 
 // Pending Light-Letters drawer (offline return summary + arrived receipts/wavefronts/completed works)
@@ -695,12 +710,20 @@ async function onSeatImported() {
 }
 
 async function onAccountDeleted() {
+  if (redirectToLogin('signed_out')) {
+    session.disconnect();
+    return;
+  }
   await disconnect();
   authNotice.value = 'accountDeleteSuccess';
   jumpTo('system', 'account');
 }
 
 async function onAllSessionsRevoked() {
+  if (redirectToLogin('signed_out')) {
+    session.disconnect();
+    return;
+  }
   await disconnect();
   authNotice.value = 'accountLogoutAllSuccess';
   jumpTo('system', 'account');
@@ -708,8 +731,9 @@ async function onAllSessionsRevoked() {
 
 async function bootstrapSession() {
   const page = new URL(window.location.href);
+  const loginFailed = page.searchParams.get('login') === 'failed';
   let shouldOpenAccount = false;
-  if (page.searchParams.get('login') === 'failed') {
+  if (loginFailed) {
     authError.value = 'googleLoginFailed';
     shouldOpenAccount = true;
     page.searchParams.delete('login');
@@ -739,18 +763,29 @@ async function bootstrapSession() {
     passwordEnabled.value = options?.password === true;
     emailVerificationRequired.value = options?.email_verification_required !== false;
     developmentEnabled.value = options?.development === true;
+    const requiresWebLogin = Boolean(LOGIN_REDIRECT_PATH) && (googleEnabled.value || passwordEnabled.value) && !developmentEnabled.value;
     if ((googleEnabled.value || passwordEnabled.value) && options?.resume === true) {
       sessionOrigin.value = 'server';
       account.value = await session.connect();
       if (account.value) {
         selected.value = undefined;
         await fetchAccountProfile();
+        authGateReady.value = true;
         return;
       }
     }
+    if (requiresWebLogin && !inReplayModule.value) {
+      redirectToLogin(loginFailed ? 'failed' : 'required');
+      return;
+    }
   } catch {
+    if (LOGIN_REDIRECT_PATH && !inReplayModule.value) {
+      redirectToLogin(loginFailed ? 'failed' : 'required');
+      return;
+    }
     // Running without game-server API; boot directly into local civilization seat.
   }
+  authGateReady.value = true;
   await connectLocalSeat();
 }
 
@@ -763,7 +798,7 @@ async function signIn() {
     const data = await readJson('/api/auth/google/start', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ return_to: '/' }),
+      body: JSON.stringify({ return_to: import.meta.env.BASE_URL }),
     }) as { url: string };
     window.location.assign(data.url);
   } catch {
@@ -781,7 +816,7 @@ async function linkGoogle() {
     const data = await readJson('/api/auth/google/link/start', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ return_to: '/' }),
+      body: JSON.stringify({ return_to: import.meta.env.BASE_URL }),
     }) as { url: string };
     window.location.assign(data.url);
   } catch {
@@ -797,6 +832,10 @@ async function signOut() {
   authNotice.value = undefined;
   try {
     await readJson('/api/auth/logout', { method: 'POST' });
+    if (redirectToLogin('signed_out')) {
+      session.disconnect();
+      return;
+    }
     await disconnect();
   } catch {
     authError.value = 'logoutFailed';
@@ -807,6 +846,10 @@ async function signOut() {
 
 watch([() => state.value.error, blocked], ([error, isBlocked]) => {
   if (account.value && !isBlocked && (error === 'UNAUTHENTICATED' || error === 'SEAT_NOT_FOUND')) {
+    if (redirectToLogin('expired')) {
+      session.disconnect();
+      return;
+    }
     void disconnect();
     authError.value = 'signInAgain';
     jumpTo('system', 'account');
@@ -825,7 +868,9 @@ onMounted(() => {
   }, 1000);
   seenTimer = window.setInterval(persistLastSeen, 15000);
   // Fallback dismiss for loading veil / warp HUD reveal in case WebGL takes longer
-  loadingVeilTimer = window.setTimeout(() => { loadingVeilVisible.value = false; }, 1800);
+  if (authGateReady.value) {
+    loadingVeilTimer = window.setTimeout(() => { loadingVeilVisible.value = false; }, 1800);
+  }
   if (warpHudHidden.value) {
     warpHudTimer = window.setTimeout(() => { warpHudHidden.value = false; }, 1400);
   }
@@ -859,6 +904,20 @@ onUnmounted(() => {
     @exit="exitReplayModule"
     @locale-change="locale = $event"
   />
+
+  <!-- Wait for production web auth check before booting the 3D observatory -->
+  <div v-else-if="!authGateReady" class="loading-veil" role="status" aria-live="polite">
+    <div class="loading-veil-inner">
+      <svg class="loading-veil-mark" viewBox="0 0 64 64" width="32" height="32" fill="none" aria-hidden="true">
+        <line x1="12" y1="12" x2="52" y2="52" stroke="#EAF2FF" stroke-width="1.3"/>
+        <line x1="52" y1="12" x2="12" y2="52" stroke="#EAF2FF" stroke-width="1.3"/>
+        <circle cx="32" cy="32" r="2" fill="#EAF2FF"/>
+        <circle cx="50" cy="27" r="2.6" fill="#6FE3FF"/>
+      </svg>
+      <p class="loading-veil-quote">{{ t(loadingQuoteKey) }}</p>
+      <span class="loading-veil-source">{{ t('quoteSource') }}</span>
+    </div>
+  </div>
 
   <!-- Primary Strategy Game Interface (Art Direction v0.4) -->
   <div v-else class="game-shell" :class="{ 'is-stargaze': stargaze, 'has-pending-letters': pendingLightLetters.length > 0, 'is-warp-arriving': warpHudHidden }">

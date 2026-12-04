@@ -15,8 +15,10 @@
     authResetPassword: '/api/auth/password/reset',
     wsGateway: 'wss://gateway.beyondlightcone.org/ws',
     webClientDev: 'http://localhost:5173',
-    webClientDist: '../apps/web-client/dist/',
-    gameReturnPath: '/',
+    webClientDist: '../app/',
+    gameReturnPath: '/app/',
+    loginPath: '/login/',
+    healthReady: '/health/ready',
     iosAppStore: null,
     iosTestFlight: null,
     androidPlay: null,
@@ -355,14 +357,68 @@
     return base.replace(/\/$/, '') + path;
   }
 
+  function sanitizeRelativePath(value, fallback) {
+    if (typeof value === 'string' && value.startsWith('/') && !value.startsWith('//') && !/[\r\n\0]/.test(value)) {
+      return value;
+    }
+    return fallback;
+  }
+
   function resolveGameEntryUrl() {
+    const ep = window.__STARS_ENDPOINTS__ || {};
+    const fallback = ep.gameReturnPath || '/app/';
+    try {
+      const next = new URLSearchParams(window.location.search).get('next');
+      if (next) return sanitizeRelativePath(next, fallback);
+    } catch (_) {}
     try {
       const saved = localStorage.getItem('stars.website.clientUrl');
       if (saved && /^https?:\/\//i.test(saved)) return saved;
     } catch (_) {}
-    const ep = window.__STARS_ENDPOINTS__ || {};
-    return ep.gameReturnPath || '/';
+    return fallback;
   }
+
+  function resolveLoginRedirectUrl(nextHref, reason) {
+    const ep = window.__STARS_ENDPOINTS__ || {};
+    const loginPath = ep.loginPath || '/login/';
+    try {
+      const loginUrl = new URL(loginPath, window.location.origin);
+      const nextUrl = new URL(nextHref || ep.gameReturnPath || '/app/', window.location.href);
+      if (nextUrl.origin === window.location.origin) {
+        nextUrl.searchParams.delete('entry');
+        const cleanNext = sanitizeRelativePath(nextUrl.pathname + nextUrl.search + nextUrl.hash, ep.gameReturnPath || '/app/');
+        loginUrl.searchParams.set('next', cleanNext);
+      }
+      if (reason) loginUrl.searchParams.set('reason', reason);
+      return loginUrl.pathname + loginUrl.search + loginUrl.hash;
+    } catch (_) {
+      return loginPath;
+    }
+  }
+
+  function isGameEntryLink(link) {
+    const href = link && link.getAttribute ? link.getAttribute('href') : '';
+    if (!href) return false;
+    try {
+      const url = new URL(href, window.location.href);
+      return url.origin === window.location.origin && (url.pathname === '/app' || url.pathname.startsWith('/app/'));
+    } catch (_) {
+      return false;
+    }
+  }
+
+  let authOptionsPromise = null;
+  function fetchAuthOptions(forceRefresh) {
+    if (forceRefresh || !authOptionsPromise) {
+      const ep = window.__STARS_ENDPOINTS__ || {};
+      authOptionsPromise = apiJson(ep.authOptions || '/api/auth/options', { method: 'GET' })
+        .catch(() => null);
+    }
+    return authOptionsPromise;
+  }
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted) authOptionsPromise = null;
+  });
 
   async function apiJson(path, init) {
     const response = await fetch(resolveApiUrl(path), {
@@ -400,11 +456,38 @@
     const syncCodeFieldVisibility = () => {
       if (codeField) codeField.hidden = !emailVerificationRequired;
       if (codeInput) codeInput.required = emailVerificationRequired;
+      if (regStatus && !emailVerificationRequired) {
+        const idleKey = regStatus.getAttribute('data-i18n');
+        if (idleKey === 'reg.status.idle') {
+          regStatus.setAttribute('data-i18n', 'reg.status.idleTrial');
+          regStatus.textContent = t('reg.status.idleTrial');
+        }
+      }
     };
+
+    const applyInitialLoginReason = () => {
+      if (!loginStatus) return;
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const reason = params.get('reason');
+        const loginFlag = params.get('login');
+        if (loginFlag === 'failed' || reason === 'failed') {
+          setStatus(loginStatus, t('login.status.failed'), 'is-warn');
+        } else if (reason === 'expired') {
+          setStatus(loginStatus, t('login.status.expired'), 'is-warn');
+        } else if (reason === 'signed_out') {
+          setStatus(loginStatus, t('login.status.signedOut'), 'is-active');
+        } else if (reason === 'required') {
+          setStatus(loginStatus, t('login.status.required'), 'is-active');
+        }
+      } catch (_) {}
+    };
+    applyInitialLoginReason();
 
     const probeAuthOptions = async () => {
       try {
-        const opts = await apiJson(ep.authOptions || '/api/auth/options', { method: 'GET' });
+        const opts = await fetchAuthOptions(true);
+        if (!opts) throw new Error('AUTH_OPTIONS_UNAVAILABLE');
         googleAvailable = Boolean(opts && opts.google === true);
         emailVerificationRequired = opts && typeof opts.email_verification_required === 'boolean'
           ? opts.email_verification_required
@@ -420,6 +503,13 @@
           }
         });
         if (opts && opts.resume === true) {
+          try {
+            const params = new URLSearchParams(window.location.search);
+            if (loginStatus && params.get('reason') === 'required' && params.get('next')) {
+              window.location.replace(resolveGameEntryUrl());
+              return;
+            }
+          } catch (_) {}
           try {
             const me = await apiJson(ep.authMe || '/api/account/me', { method: 'GET' });
             const p = me && me.profile;
@@ -452,10 +542,11 @@
         btn.disabled = true;
         setStatus(statusTarget, t('login.status.oauth', { provider: 'Google' }), 'is-active');
         try {
+          const nextReturn = sanitizeRelativePath(resolveGameEntryUrl(), ep.gameReturnPath || '/app/');
           const data = await apiJson(ep.authOidcGoogle || '/api/auth/google/start', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ return_to: ep.gameReturnPath || '/' }),
+            body: JSON.stringify({ return_to: nextReturn }),
           });
           if (data && data.url) {
             window.location.assign(data.url);
@@ -772,9 +863,29 @@
     const gatewayBtn = document.getElementById('probe-gateway-btn');
     const gatewayStatus = document.getElementById('gateway-status');
     if (gatewayBtn && gatewayStatus) {
-      gatewayBtn.addEventListener('click', () => {
-        setStatus(gatewayStatus, window.StarsI18n.t('play.online.status.checked'), 'is-active');
-      });
+      const ep = window.__STARS_ENDPOINTS__ || {};
+      const t = (key, vars) => (window.StarsI18n ? window.StarsI18n.t(key, vars) : key);
+      const probe = async () => {
+        gatewayBtn.disabled = true;
+        setStatus(gatewayStatus, t('play.online.status.checking'), 'is-active');
+        const started = performance.now();
+        try {
+          const res = await fetch(resolveApiUrl(ep.healthReady || '/health/ready'), { cache: 'no-store' });
+          const latencyMs = Math.max(1, Math.round(performance.now() - started));
+          const data = await res.json().catch(() => null);
+          if (res.ok && data && data.status === 'ready') {
+            setStatus(gatewayStatus, t('play.online.status.ready', { ms: latencyMs }), 'is-active');
+          } else {
+            setStatus(gatewayStatus, t('play.online.status.degraded'), 'is-warn');
+          }
+        } catch (_) {
+          setStatus(gatewayStatus, t('play.online.status.offline'), 'is-warn');
+        } finally {
+          gatewayBtn.disabled = false;
+        }
+      };
+      gatewayBtn.addEventListener('click', () => { void probe(); });
+      void probe();
     }
 
     const urlInput = document.getElementById('web-client-url');
@@ -1014,9 +1125,17 @@
   }
 
   function initWarpNavigation() {
-    // 1. Outgoing relativistic warp dive from homepage CTA links
-    document.querySelectorAll('a[data-warp-enter]').forEach((link) => {
-      link.addEventListener('click', (e) => {
+    // 1. Auth-gated simulation entry + outgoing relativistic warp dive
+    // Warm up /api/auth/options early so clicks redirect with zero noticeable delay.
+    const entryLinks = Array.from(document.querySelectorAll('a[href]')).filter(
+      (link) => link.hasAttribute('data-warp-enter') || isGameEntryLink(link),
+    );
+    if (entryLinks.length > 0 && /^https?:$/i.test(window.location.protocol)) {
+      void fetchAuthOptions(false);
+    }
+
+    entryLinks.forEach((link) => {
+      link.addEventListener('click', async (e) => {
         if (
           e.defaultPrevented ||
           e.button !== 0 ||
@@ -1030,12 +1149,41 @@
         }
         const href = link.getAttribute('href');
         if (!href) return;
-        if (window.StarsGalaxyHero && typeof window.StarsGalaxyHero.triggerWarp === 'function') {
-          e.preventDefault();
-          // Close mobile drawer if open
-          const drawer = document.getElementById('mobile-drawer');
-          if (drawer) drawer.classList.remove('is-open');
+        const requiresAuth = isGameEntryLink(link);
+        const wantsWarp = link.hasAttribute('data-warp-enter')
+          && window.StarsGalaxyHero
+          && typeof window.StarsGalaxyHero.triggerWarp === 'function';
+        if (!requiresAuth && !wantsWarp) return;
+
+        e.preventDefault();
+        const drawer = document.getElementById('mobile-drawer');
+        if (drawer) drawer.classList.remove('is-open');
+
+        if (requiresAuth && /^https?:$/i.test(window.location.protocol)) {
+          let opts = await fetchAuthOptions(false);
+          if (!opts) opts = await fetchAuthOptions(true);
+          if (!opts || opts.resume !== true) {
+            const loginForm = document.getElementById('login-form');
+            const loginStatus = document.getElementById('login-status');
+            if (loginForm) {
+              const t = (key, vars) => (window.StarsI18n ? window.StarsI18n.t(key, vars) : key);
+              if (loginStatus) setStatus(loginStatus, t('login.status.required'), 'is-active');
+              const emailInput = document.getElementById('login-email');
+              if (emailInput) {
+                emailInput.focus();
+                emailInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              }
+              return;
+            }
+            window.location.assign(resolveLoginRedirectUrl(href, 'required'));
+            return;
+          }
+        }
+
+        if (wantsWarp) {
           window.StarsGalaxyHero.triggerWarp(href);
+        } else {
+          window.location.assign(href);
         }
       });
     });

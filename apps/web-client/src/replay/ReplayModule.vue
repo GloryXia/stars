@@ -133,9 +133,10 @@ async function loadPreset(preset: 'success' | 'no-ack') {
   replay.value = undefined;
   resetPlayback();
   try {
+    const base = import.meta.env.BASE_URL;
     const [rawTimeline, rawCatalog] = await Promise.all([
-      readJson(`/fixtures/${preset}.json`),
-      readJson('/fixtures/catalog.json'),
+      readJson(`${base}fixtures/${preset}.json`),
+      readJson(`${base}fixtures/catalog.json`),
     ]);
     if (load !== replayLoad) return;
     const timeline = parseRecordedTimeline(rawTimeline);
@@ -167,7 +168,7 @@ async function onImportFile(event: Event) {
     if (parsed.frames.some((frame, index) => index > 0 && frame.t_sim_s < parsed.frames[index - 1]!.t_sim_s)) {
       throw new Error('Unsorted timeline');
     }
-    const rawCatalog = replay.value?.catalog.length ? replay.value.catalog : publicCatalogSchema.parse(await readJson('/fixtures/catalog.json'));
+    const rawCatalog = replay.value?.catalog.length ? replay.value.catalog : publicCatalogSchema.parse(await readJson(`${import.meta.env.BASE_URL}fixtures/catalog.json`));
     ++replayLoad;
     resetPlayback();
     customName.value = file.name;

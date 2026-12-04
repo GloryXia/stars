@@ -7,5 +7,5 @@ import './ui/ui.css';
 applyTokens(document.documentElement);
 createApp(ReplayModule, {
   standalone: true,
-  onExit: () => window.location.assign('/'),
+  onExit: () => window.location.assign(import.meta.env.BASE_URL),
 }).mount('#app');

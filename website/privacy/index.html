@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#05070B">
+  <title>隐私政策 · 光锥之外 · Beyond the Light Cone</title>
+  <link rel="icon" type="image/svg+xml" href="../assets/img/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Noto+Serif+SC:wght@400;600&family=Source+Serif+4:ital,wght@0,400;0,600;1,400&display=swap">
+  <link rel="stylesheet" href="../assets/css/tokens.css?v=2">
+  <link rel="stylesheet" href="../assets/css/main.css?v=10">
+  <script defer src="../assets/js/i18n.js?v=18"></script>
+  <script defer src="../assets/js/starfield.js?v=2"></script>
+  <script defer src="../assets/js/app.js?v=9"></script>
+</head>
+<body class="page-sub">
+  <canvas id="ambient-canvas" class="ambient-canvas" aria-hidden="true"></canvas>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand-link" href="../" aria-label="光锥之外 首页">
+        <svg class="brand-mark" viewBox="0 0 64 64" width="32" height="32" fill="none" aria-hidden="true">
+          <line x1="10" y1="10" x2="54" y2="54" stroke="#EAF2FF" stroke-width="1.5"/>
+          <line x1="54" y1="10" x2="10" y2="54" stroke="#EAF2FF" stroke-width="1.5"/>
+          <circle cx="32" cy="32" r="2.2" fill="#EAF2FF"/>
+          <circle cx="52" cy="27" r="2.8" fill="#6FE3FF"/>
+        </svg>
+        <span class="brand-text">
+          <span class="brand-title" data-i18n="brand.title">光锥之外</span>
+          <span class="brand-sub" data-i18n="brand.sub">银河系级文明模拟</span>
+        </span>
+      </a>
+
+      <nav class="nav-links" aria-label="主导航">
+        <a class="nav-link" href="../#lightcone" data-i18n="nav.lightcone">光锥与因果</a>
+        <a class="nav-link" href="../#origin" data-i18n="nav.origin">缘起与几何</a>
+        <a class="nav-link" href="../#cosmos" data-i18n="nav.cosmos">银河模拟</a>
+        <a class="nav-link" href="../#features" data-i18n="nav.features">观测实景</a>
+        <a class="nav-link" href="../guide/" data-i18n="nav.guide">模拟说明</a>
+      </nav>
+
+      <div class="header-actions">
+        <a class="nav-link hide-mobile" href="../login/" data-i18n="nav.login">登录</a>
+        <a class="btn btn-primary btn-sm" href="../app/" data-i18n="nav.play">加入模拟</a>
+        <button type="button" class="lang-text-toggle" data-lang-toggle>中 / EN</button>
+        <button type="button" id="menu-toggle" class="menu-toggle" aria-expanded="false" aria-controls="mobile-drawer" aria-label="菜单">
+          <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+            <line x1="2" y1="4.5" x2="16" y2="4.5"/><line x1="2" y1="9" x2="16" y2="9"/><line x1="2" y1="13.5" x2="16" y2="13.5"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <div id="mobile-drawer" class="mobile-drawer">
+      <nav class="mobile-drawer-nav" aria-label="移动端导航">
+        <a class="nav-link" href="../" data-i18n="nav.home">首页</a>
+        <a class="nav-link" href="../#lightcone" data-i18n="nav.lightcone">光锥与因果</a>
+        <a class="nav-link" href="../#origin" data-i18n="nav.origin">缘起与几何</a>
+        <a class="nav-link" href="../#cosmos" data-i18n="nav.cosmos">银河模拟</a>
+        <a class="nav-link" href="../#features" data-i18n="nav.features">观测实景</a>
+        <a class="nav-link" href="../guide/" data-i18n="nav.guide">模拟说明</a>
+      </nav>
+      <div class="mobile-drawer-actions">
+        <a class="btn btn-subtle" href="../login/" data-i18n="nav.login">登录</a>
+        <a class="btn btn-primary" href="../app/" data-i18n="nav.play">加入模拟</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="page-hero">
+      <div class="container">
+        <div class="breadcrumb">
+          <a href="../" data-i18n="nav.home">首页</a>
+          <span>/</span>
+          <span data-i18n="footer.l.privacy">隐私政策</span>
+        </div>
+        <span class="eyebrow">PRIVACY POLICY · 2026-12</span>
+        <h1 class="section-title" data-i18n="legal.privacy.title">隐私政策</h1>
+        <p class="section-lead" style="margin-top:10px;" data-i18n="legal.privacy.lead">《光锥之外》（Beyond the Light Cone）仅收集维持账号登录、云端文明席位与安全防护所必需的最少信息。</p>
+      </div>
+    </section>
+
+    <section class="container" style="padding-block:32px 88px;max-width:860px;display:grid;gap:20px;">
+      <article class="panel" style="display:grid;gap:12px;">
+        <h2 class="serif" style="font-size:19px;" data-i18n="legal.privacy.s1.t">1. 我们收集的信息</h2>
+        <p style="color:var(--ink2);font-size:14px;line-height:1.8;" data-i18n="legal.privacy.s1.d">当你注册或使用 Google 登录时，我们会保存你的邮箱地址、观星者昵称、文明代号、出生星域偏好、加盐加密后的密码哈希（scrypt）或第三方 OIDC 唯一标识，以及你的文明推演状态与指令回执。未登录游客模式的本地沙盒数据仅保留在你自己的浏览器中。</p>
+      </article>
+      <article class="panel" style="display:grid;gap:12px;">
+        <h2 class="serif" style="font-size:19px;" data-i18n="legal.privacy.s2.t">2. Cookie、验证码与安全日志</h2>
+        <p style="color:var(--ink2);font-size:14px;line-height:1.8;" data-i18n="legal.privacy.s2.d">我们使用严格作用域的 HttpOnly、SameSite=Lax 会话 Cookie 维持登录态，不植入跨站广告追踪器。邮箱验证码仅以一次性加盐哈希形式短暂保留用于校验与防刷；服务端记录必要的限流与安全防爆破状态以保护账号安全。</p>
+      </article>
+      <article class="panel" style="display:grid;gap:12px;">
+        <h2 class="serif" style="font-size:19px;" data-i18n="legal.privacy.s3.t">3. 数据使用、共享与删除权利</h2>
+        <p style="color:var(--ink2);font-size:14px;line-height:1.8;" data-i18n="legal.privacy.s3.d">我们不会出售或向广告商共享你的个人资料。邮件发信服务商仅在发送验证码时接触目标邮箱地址。你可以在游戏内「系统 → 账号」随时修改资料、退出所有设备或注销账号；注销后会立即清除登录凭据、会话与身份绑定，仅保留匿名的银河历史物理遗迹记录。</p>
+      </article>
+      <article class="panel" style="display:grid;gap:12px;">
+        <h2 class="serif" style="font-size:19px;" data-i18n="legal.privacy.s4.t">4. 联系我们</h2>
+        <p style="color:var(--ink2);font-size:14px;line-height:1.8;" data-i18n="legal.privacy.s4.d">如对隐私条款或账号数据有任何疑问，请通过开源仓库 github.com/GloryXia/stars 提交 Issue 联系项目维护者。</p>
+      </article>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-bottom" style="margin-top:0;border-top:none;padding-top:0;">
+      <span data-i18n="footer.copy">© 2026 光锥之外 · Beyond the Light Cone</span>
+      <span><a href="../" data-i18n="nav.home">首页</a> · <a href="../terms/" data-i18n="footer.l.terms">服务条款</a> · <a href="../app/" data-i18n="nav.play">加入模拟</a></span>
+    </div>
+  </footer>
+</body>
+</html>
