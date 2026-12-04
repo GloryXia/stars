@@ -2668,3 +2668,38 @@ input[type="range"] { flex: 1 1 auto; width: 100%; min-height: 24px; margin: 0; 
   padding-top: 8px;
   border-top: 1px solid var(--hairline);
 }
+.account-code-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: stretch;
+}
+.account-code-btn {
+  white-space: nowrap;
+  padding-inline: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.account-login-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.account-link-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 2px 0;
+  color: var(--self);
+  font-size: 12px;
+  cursor: pointer;
+  text-decoration: none;
+}
+.account-link-btn:hover {
+  text-decoration: underline;
+}
+.account-link-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

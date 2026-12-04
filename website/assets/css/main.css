@@ -1255,6 +1255,46 @@ html[lang="en"] .hero-title {
   cursor: not-allowed;
 }
 
+.code-input-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: stretch;
+}
+
+.code-input {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.16em;
+}
+
+.code-send-btn {
+  white-space: nowrap;
+  min-width: 118px;
+  font-variant-numeric: tabular-nums;
+}
+
+.inline-text-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--self);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.inline-text-btn:hover {
+  text-decoration: underline;
+}
+
+.reset-form-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
 .radio-card:has(input:disabled),
 .checkbox-row:has(input:disabled) {
   opacity: 0.55;

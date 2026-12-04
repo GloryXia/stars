@@ -1,13 +1,27 @@
 import { createDatabasePool, SeatNotFoundError } from '@stars/database';
-import { createApp } from './app.js';
+import { createApp, type TrustProxyOption } from './app.js';
 import { validateAdminOrigin } from './admin-origin.js';
 import { PostgresSeatRepository } from './repository.js';
 import { googleIdentityProvider, type GoogleIdentityProvider } from './google-oidc.js';
+import { createMailerFromEnv } from './mailer.js';
 import { PostgresWebAccounts } from './web-accounts.js';
 import type { WebAuthOptions } from './web-auth.js';
 
+function parseTrustProxy(raw: string | undefined, production: boolean, host: string): TrustProxyOption {
+  const value = raw?.trim();
+  if (!value) return production && ['127.0.0.1', '::1'].includes(host) ? 'loopback' : false;
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  if (/^\d+$/.test(value)) {
+    const maxHops = Number(value);
+    return (_address: string, hop: number) => hop <= maxHops;
+  }
+  return value;
+}
+
 const host = process.env.HOST ?? '127.0.0.1';
 const production = process.env.NODE_ENV === 'production';
+const trustProxy = parseTrustProxy(process.env.TRUST_PROXY, production, host);
 const developmentAuth = process.env.DEV_AUTH_ENABLED === 'true';
 const devToken = developmentAuth ? process.env.DEV_AUTH_TOKEN ?? '' : undefined;
 if (developmentAuth && (production || !['127.0.0.1', '::1'].includes(host))) {
@@ -46,10 +60,16 @@ if (WEB_ORIGIN) {
     throw new Error('WEB_ORIGIN must be an exact HTTPS origin, or an HTTP loopback origin outside production.');
   }
   await pool.query('SELECT 1 FROM web_sessions LIMIT 0');
-  await pool.query('SELECT 1 FROM password_credentials LIMIT 0');
+  await pool.query('SELECT failed_attempts, locked_until FROM password_credentials LIMIT 0');
+  await pool.query('SELECT account_id FROM email_verification_codes LIMIT 0');
   let google: GoogleIdentityProvider | undefined;
   if (hasGoogleConfig) {
     google = await googleIdentityProvider(WEB_ORIGIN, GOOGLE_OIDC_CLIENT_ID!, GOOGLE_OIDC_CLIENT_SECRET!);
+  }
+  const mailer = createMailerFromEnv(process.env);
+  const requireEmailVerification = production || process.env.EMAIL_VERIFICATION_REQUIRED !== 'false';
+  if (production && !mailer) {
+    console.warn('No email provider configured (CLOUDFLARE_EMAIL_API_TOKEN, RESEND_API_KEY, or SMTP_HOST). Email registration verification codes will return 503 until configured.');
   }
   const localAliases = !production && localHttp
     ? [
@@ -61,6 +81,8 @@ if (WEB_ORIGIN) {
     origin: WEB_ORIGIN,
     allowedOrigins: Array.from(new Set([WEB_ORIGIN, ...localAliases, ...clientOrigins])),
     accounts: new PostgresWebAccounts(pool),
+    requireEmailVerification,
+    ...(mailer ? { mailer } : {}),
     ...(google ? { google } : {}),
   };
 }
@@ -88,6 +110,7 @@ const { app, tick } = createApp({
   webAuth,
   logger: true,
   clientOrigins,
+  trustProxy,
 });
 let timer: NodeJS.Timeout | undefined;
 if (developmentAuth) {

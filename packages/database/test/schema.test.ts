@@ -69,6 +69,8 @@ describe('PostgreSQL foundation schema', () => {
     await db.exec(await readFile(new URL('../migrations/0002_web_accounts.sql', import.meta.url), 'utf8'));
     await db.exec(await readFile(new URL('../migrations/0003_gameplay_releases.sql', import.meta.url), 'utf8'));
     await db.exec(await readFile(new URL('../migrations/0004_account_system.sql', import.meta.url), 'utf8'));
+    await db.exec(await readFile(new URL('../migrations/0005_email_verification_codes.sql', import.meta.url), 'utf8'));
+    await db.exec(await readFile(new URL('../migrations/0006_account_security_flows.sql', import.meta.url), 'utf8'));
 
     const accA = '00000000-0000-4000-8000-0000000000a1';
     const accB = '00000000-0000-4000-8000-0000000000a2';
@@ -90,5 +92,29 @@ describe('PostgreSQL foundation schema', () => {
         ['b'.repeat(64)],
       ),
     ).rejects.toThrow();
+    await db.query(
+      `INSERT INTO email_verification_codes (verification_id, email, purpose, code_hash, expires_at)
+       VALUES ($1, 'observer@example.com', 'register', $2, now() + interval '10 minutes')`,
+      ['00000000-0000-4000-8000-0000000000c1', 'c'.repeat(64)],
+    );
+    await expect(
+      db.query(
+        `INSERT INTO email_verification_codes (verification_id, email, purpose, code_hash, expires_at)
+         VALUES ($1, 'observer@example.com', 'unknown', $2, now() + interval '10 minutes')`,
+        ['00000000-0000-4000-8000-0000000000c2', 'd'.repeat(64)],
+      ),
+    ).rejects.toThrow();
+    await expect(
+      db.query(
+        `INSERT INTO email_verification_codes (verification_id, email, purpose, code_hash, expires_at)
+         VALUES ($1, 'new@example.com', 'change_email', $2, now() + interval '10 minutes')`,
+        ['00000000-0000-4000-8000-0000000000c3', 'e'.repeat(64)],
+      ),
+    ).rejects.toThrow();
+    await db.query(
+      `INSERT INTO email_verification_codes (verification_id, email, purpose, account_id, code_hash, expires_at)
+       VALUES ($1, 'new@example.com', 'change_email', $2, $3, now() + interval '10 minutes')`,
+      ['00000000-0000-4000-8000-0000000000c4', accC, 'f'.repeat(64)],
+    );
   });
 });

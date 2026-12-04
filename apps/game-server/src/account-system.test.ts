@@ -6,6 +6,7 @@ import { HUMAN_SCOPES } from '@stars/contracts';
 import { acceptCommand, createCivilization } from '@stars/sim-core';
 import { createApp } from './app.js';
 import { GOOGLE_CALLBACK_PATH, type GoogleIdentityProvider } from './google-oidc.js';
+import type { EmailSender, VerificationEmailPayload } from './mailer.js';
 import { PostgresSeatRepository } from './repository.js';
 import { PostgresWebAccounts } from './web-accounts.js';
 
@@ -54,6 +55,8 @@ describe('Account system (email/password, profile, local-seat migration, Google 
       '0002_web_accounts.sql',
       '0003_gameplay_releases.sql',
       '0004_account_system.sql',
+      '0005_email_verification_codes.sql',
+      '0006_account_security_flows.sql',
     ]) {
       await db.exec(await readFile(new URL(file, migrationsDir), 'utf8'));
     }
@@ -108,7 +111,13 @@ describe('Account system (email/password, profile, local-seat migration, Google 
     try {
       const optionsRes = await app.inject({ url: '/api/auth/options' });
       expect(optionsRes.statusCode).toBe(200);
-      expect(optionsRes.json()).toEqual({ google: true, password: true, development: false, resume: false });
+      expect(optionsRes.json()).toEqual({
+        google: true,
+        password: true,
+        email_verification_required: false,
+        development: false,
+        resume: false,
+      });
 
       // Weak password rejected
       const weak = await app.inject({
@@ -467,6 +476,461 @@ describe('Account system (email/password, profile, local-seat migration, Google 
       expect(conflictLink.headers.location).toBe('/?link=conflict');
     } finally {
       await app.close();
+    }
+  });
+
+  it('sends 6-digit email verification codes, enforces cooldown/attempt lock/expiry, and verifies accounts on registration', async () => {
+    let now = Date.now();
+    const sent: VerificationEmailPayload[] = [];
+    let shouldFailSend = false;
+    const fakeMailer: EmailSender = {
+      provider: 'resend',
+      async sendVerificationCode(payload) {
+        if (shouldFailSend) throw new Error('SMTP_TRANSIENT_FAILURE');
+        sent.push(payload);
+      },
+    };
+
+    const { app } = createApp({
+      repository: new PostgresSeatRepository(pool),
+      now: () => now,
+      webAuth: {
+        origin: ORIGIN,
+        accounts: new PostgresWebAccounts(pool),
+        mailer: fakeMailer,
+        requireEmailVerification: true,
+        rateLimit: false,
+      },
+    });
+
+    try {
+      expect((await app.inject('/api/auth/options')).json()).toEqual({
+        google: false,
+        password: true,
+        email_verification_required: true,
+        development: false,
+        resume: false,
+      });
+
+      // Registering without code is rejected
+      const missingCode = await app.inject({
+        method: 'POST',
+        url: '/api/auth/register',
+        headers: { origin: ORIGIN },
+        payload: { email: 'verify@example.com', password: 'secure-password-123' },
+      });
+      expect(missingCode.statusCode).toBe(400);
+      expect(missingCode.json().error.code).toBe('VERIFICATION_CODE_REQUIRED');
+
+      // Upstream mail send failure returns 503 and revokes code so immediate retry is allowed
+      shouldFailSend = true;
+      const failedSend = await app.inject({
+        method: 'POST',
+        url: '/api/auth/register/code',
+        headers: { origin: ORIGIN },
+        payload: { email: 'Verify@Example.com', locale: 'zh-CN' },
+      });
+      expect(failedSend.statusCode).toBe(503);
+      expect(failedSend.json().error.code).toBe('EMAIL_SEND_FAILED');
+      shouldFailSend = false;
+
+      // Request code succeeds immediately after revoked failure
+      const firstSend = await app.inject({
+        method: 'POST',
+        url: '/api/auth/register/code',
+        headers: { origin: ORIGIN },
+        payload: { email: 'Verify@Example.com', locale: 'zh-CN' },
+      });
+      expect(firstSend.statusCode).toBe(200);
+      expect(firstSend.json()).toEqual({ sent: true, expires_in_s: 600, cooldown_s: 60, delivery: 'email' });
+      expect(sent).toHaveLength(1);
+      const firstCode = sent[0]!.code;
+      expect(firstCode).toMatch(/^\d{6}$/);
+      expect(sent[0]!.to).toBe('verify@example.com');
+
+      // Cooldown enforced within 60 seconds
+      now += 15_000;
+      const tooFast = await app.inject({
+        method: 'POST',
+        url: '/api/auth/register/code',
+        headers: { origin: ORIGIN },
+        payload: { email: 'verify@example.com' },
+      });
+      expect(tooFast.statusCode).toBe(429);
+      expect(tooFast.json().error.code).toBe('VERIFICATION_COOLDOWN');
+      expect(tooFast.json().error.retry_after_s).toBe(45);
+
+      // 5 wrong attempts lock the current code (verifying attempts persist across failed calls)
+      const wrongCode = firstCode === '000000' ? '111111' : '000000';
+      for (let i = 1; i <= 4; i++) {
+        const bad = await app.inject({
+          method: 'POST',
+          url: '/api/auth/register',
+          headers: { origin: ORIGIN },
+          payload: { email: 'verify@example.com', password: 'secure-password-123', verification_code: wrongCode },
+        });
+        expect(bad.statusCode).toBe(400);
+        expect(bad.json().error.code).toBe('INVALID_VERIFICATION_CODE');
+      }
+      const fifth = await app.inject({
+        method: 'POST',
+        url: '/api/auth/register',
+        headers: { origin: ORIGIN },
+        payload: { email: 'verify@example.com', password: 'secure-password-123', verification_code: wrongCode },
+      });
+      expect(fifth.statusCode).toBe(429);
+      expect(fifth.json().error.code).toBe('VERIFICATION_CODE_LOCKED');
+
+      // Even the correct first code is rejected once locked
+      const lockedCorrect = await app.inject({
+        method: 'POST',
+        url: '/api/auth/register',
+        headers: { origin: ORIGIN },
+        payload: { email: 'verify@example.com', password: 'secure-password-123', verification_code: firstCode },
+      });
+      expect(lockedCorrect.statusCode).toBe(429);
+      expect(lockedCorrect.json().error.code).toBe('VERIFICATION_CODE_LOCKED');
+
+      // After cooldown, issue a second code and let it expire past 10 minutes
+      now += 50_000;
+      const secondSend = await app.inject({
+        method: 'POST',
+        url: '/api/auth/register/code',
+        headers: { origin: ORIGIN },
+        payload: { email: 'verify@example.com', locale: 'en' },
+      });
+      expect(secondSend.statusCode).toBe(200);
+      const secondCode = sent[1]!.code;
+
+      now += 601_000;
+      const expired = await app.inject({
+        method: 'POST',
+        url: '/api/auth/register',
+        headers: { origin: ORIGIN },
+        payload: { email: 'verify@example.com', password: 'secure-password-123', verification_code: secondCode },
+      });
+      expect(expired.statusCode).toBe(400);
+      expect(expired.json().error.code).toBe('VERIFICATION_CODE_EXPIRED');
+
+      // Request a third code and complete verified registration
+      const thirdSend = await app.inject({
+        method: 'POST',
+        url: '/api/auth/register/code',
+        headers: { origin: ORIGIN },
+        payload: { email: 'verify@example.com', locale: 'zh-CN' },
+      });
+      expect(thirdSend.statusCode).toBe(200);
+      const thirdCode = sent[2]!.code;
+
+      const regOk = await app.inject({
+        method: 'POST',
+        url: '/api/auth/register',
+        headers: { origin: ORIGIN },
+        payload: {
+          email: 'verify@example.com',
+          password: 'secure-password-123',
+          verification_code: thirdCode,
+          callsign: 'Verified Cradle',
+        },
+      });
+      expect(regOk.statusCode).toBe(201);
+      expect(regOk.json().profile).toMatchObject({
+        email: 'verify@example.com',
+        email_verified: true,
+        callsign: 'Verified Cradle',
+        has_password: true,
+      });
+
+      // Subsequent code request for the registered email returns 409 EMAIL_ALREADY_REGISTERED
+      now += 65_000;
+      const dupCode = await app.inject({
+        method: 'POST',
+        url: '/api/auth/register/code',
+        headers: { origin: ORIGIN },
+        payload: { email: 'verify@example.com' },
+      });
+      expect(dupCode.statusCode).toBe(409);
+      expect(dupCode.json().error.code).toBe('EMAIL_ALREADY_REGISTERED');
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('supports login lockout, password reset via email code, email change verification, multi-device logout-all, and trustProxy IP isolation', async () => {
+    let now = Date.now();
+    const sent: VerificationEmailPayload[] = [];
+    const fakeMailer: EmailSender = {
+      provider: 'resend',
+      async sendVerificationCode(payload) {
+        sent.push(payload);
+      },
+    };
+
+    const { app } = createApp({
+      repository: new PostgresSeatRepository(pool),
+      now: () => now,
+      trustProxy: true,
+      webAuth: {
+        origin: ORIGIN,
+        accounts: new PostgresWebAccounts(pool),
+        mailer: fakeMailer,
+        requireEmailVerification: false,
+        rateLimit: false,
+      },
+    });
+
+    try {
+      // Seed two accounts
+      const regA = await app.inject({
+        method: 'POST',
+        url: '/api/auth/register',
+        headers: { origin: ORIGIN, 'user-agent': 'Device-A/1.0' },
+        payload: { email: 'alpha@example.com', password: 'alpha-password-123' },
+      });
+      expect(regA.statusCode).toBe(201);
+      const cookieA1 = extractCookie(regA.headers['set-cookie'], '__Host-stars_session')!;
+
+      const regB = await app.inject({
+        method: 'POST',
+        url: '/api/auth/register',
+        headers: { origin: ORIGIN },
+        payload: { email: 'beta@example.com', password: 'beta-password-123' },
+      });
+      expect(regB.statusCode).toBe(201);
+      const cookieB = extractCookie(regB.headers['set-cookie'], '__Host-stars_session')!;
+
+      // Sign in on a second device for alpha
+      const loginA2 = await app.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        headers: { origin: ORIGIN, 'user-agent': 'Device-B/2.0' },
+        payload: { email: 'alpha@example.com', password: 'alpha-password-123' },
+      });
+      expect(loginA2.statusCode).toBe(200);
+      const cookieA2 = extractCookie(loginA2.headers['set-cookie'], '__Host-stars_session')!;
+
+      // Active sessions count = 2
+      const sessionsBefore = await app.inject({ url: '/api/account/sessions', headers: { cookie: cookieA2 } });
+      expect(sessionsBefore.statusCode).toBe(200);
+      expect(sessionsBefore.json()).toEqual({ active_count: 2 });
+
+      // Logout other devices only (include_current: false)
+      const logoutOthers = await app.inject({
+        method: 'POST',
+        url: '/api/account/logout-all',
+        headers: { origin: ORIGIN, cookie: cookieA2 },
+        payload: { include_current: false },
+      });
+      expect(logoutOthers.statusCode).toBe(200);
+      expect(logoutOthers.json()).toEqual({ revoked_count: 1, signed_out: false });
+      expect((await app.inject({ url: '/api/account/me', headers: { cookie: cookieA1 } })).statusCode).toBe(401);
+      expect((await app.inject({ url: '/api/account/me', headers: { cookie: cookieA2 } })).statusCode).toBe(200);
+
+      // Email change: rejects unchanged and already-taken emails
+      const unchanged = await app.inject({
+        method: 'POST',
+        url: '/api/account/email/code',
+        headers: { origin: ORIGIN, cookie: cookieA2 },
+        payload: { new_email: 'alpha@example.com' },
+      });
+      expect(unchanged.statusCode).toBe(409);
+      expect(unchanged.json().error.code).toBe('EMAIL_UNCHANGED');
+
+      const taken = await app.inject({
+        method: 'POST',
+        url: '/api/account/email/code',
+        headers: { origin: ORIGIN, cookie: cookieA2 },
+        payload: { new_email: 'beta@example.com' },
+      });
+      expect(taken.statusCode).toBe(409);
+      expect(taken.json().error.code).toBe('EMAIL_ALREADY_REGISTERED');
+
+      // Send email change code to alpha-new@example.com
+      const changeCodeRes = await app.inject({
+        method: 'POST',
+        url: '/api/account/email/code',
+        headers: { origin: ORIGIN, cookie: cookieA2 },
+        payload: { new_email: 'alpha-new@example.com', locale: 'zh-CN' },
+      });
+      expect(changeCodeRes.statusCode).toBe(200);
+      const changeEmailPayload = sent.at(-1)!;
+      expect(changeEmailPayload.purpose).toBe('change_email');
+      expect(changeEmailPayload.to).toBe('alpha-new@example.com');
+
+      // Account B cannot hijack Account A's email change code
+      const hijack = await app.inject({
+        method: 'POST',
+        url: '/api/account/email',
+        headers: { origin: ORIGIN, cookie: cookieB },
+        payload: {
+          new_email: 'alpha-new@example.com',
+          verification_code: changeEmailPayload.code,
+          current_password: 'beta-password-123',
+        },
+      });
+      expect(hijack.statusCode).toBe(400);
+      expect(hijack.json().error.code).toBe('INVALID_VERIFICATION_CODE');
+
+      // Account A requires current_password to confirm email change
+      const missingPwd = await app.inject({
+        method: 'POST',
+        url: '/api/account/email',
+        headers: { origin: ORIGIN, cookie: cookieA2 },
+        payload: { new_email: 'alpha-new@example.com', verification_code: changeEmailPayload.code },
+      });
+      expect(missingPwd.statusCode).toBe(401);
+      expect(missingPwd.json().error.code).toBe('INVALID_CURRENT_PASSWORD');
+
+      // Account A confirms email change cleanly
+      const confirmChange = await app.inject({
+        method: 'POST',
+        url: '/api/account/email',
+        headers: { origin: ORIGIN, cookie: cookieA2 },
+        payload: {
+          new_email: 'alpha-new@example.com',
+          verification_code: changeEmailPayload.code,
+          current_password: 'alpha-password-123',
+        },
+      });
+      expect(confirmChange.statusCode).toBe(200);
+      expect(confirmChange.json().profile).toMatchObject({
+        email: 'alpha-new@example.com',
+        email_verified: true,
+      });
+
+      // Login lockout after 5 consecutive failed passwords
+      for (let i = 1; i <= 4; i++) {
+        const fail = await app.inject({
+          method: 'POST',
+          url: '/api/auth/login',
+          headers: { origin: ORIGIN },
+          payload: { email: 'alpha-new@example.com', password: 'wrong-password' },
+        });
+        expect(fail.statusCode).toBe(401);
+        expect(fail.json().error.code).toBe('INVALID_CREDENTIALS');
+      }
+      const fifthFail = await app.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        headers: { origin: ORIGIN },
+        payload: { email: 'alpha-new@example.com', password: 'wrong-password' },
+      });
+      expect(fifthFail.statusCode).toBe(429);
+      expect(fifthFail.json().error.code).toBe('ACCOUNT_LOCKED');
+      expect(fifthFail.json().error.retry_after_s).toBe(900);
+
+      // Even correct password is blocked while locked
+      const blockedCorrect = await app.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        headers: { origin: ORIGIN },
+        payload: { email: 'alpha-new@example.com', password: 'alpha-password-123' },
+      });
+      expect(blockedCorrect.statusCode).toBe(429);
+      expect(blockedCorrect.json().error.code).toBe('ACCOUNT_LOCKED');
+
+      // Anti-enumeration on forgot password: unknown email returns uniform 200 without sending email
+      const countBeforeGhost = sent.length;
+      const ghostReset = await app.inject({
+        method: 'POST',
+        url: '/api/auth/password/reset/code',
+        headers: { origin: ORIGIN },
+        payload: { email: 'nonexistent@example.com', locale: 'en' },
+      });
+      expect(ghostReset.statusCode).toBe(200);
+      expect(sent.length).toBe(countBeforeGhost);
+
+      // Request real password reset code for alpha-new@example.com
+      const resetCodeRes = await app.inject({
+        method: 'POST',
+        url: '/api/auth/password/reset/code',
+        headers: { origin: ORIGIN },
+        payload: { email: 'alpha-new@example.com', locale: 'en' },
+      });
+      expect(resetCodeRes.statusCode).toBe(200);
+      const resetPayload = sent.at(-1)!;
+      expect(resetPayload.purpose).toBe('reset_password');
+
+      // Reset password clears lockout and revokes all existing sessions (including cookieA2)
+      const resetOk = await app.inject({
+        method: 'POST',
+        url: '/api/auth/password/reset',
+        headers: { origin: ORIGIN },
+        payload: {
+          email: 'alpha-new@example.com',
+          verification_code: resetPayload.code,
+          new_password: 'alpha-reset-password-456',
+        },
+      });
+      expect(resetOk.statusCode).toBe(204);
+      expect((await app.inject({ url: '/api/account/me', headers: { cookie: cookieA2 } })).statusCode).toBe(401);
+
+      // Sign in with new password succeeds immediately (lockout cleared)
+      const loginAfterReset = await app.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        headers: { origin: ORIGIN },
+        payload: { email: 'alpha-new@example.com', password: 'alpha-reset-password-456' },
+      });
+      expect(loginAfterReset.statusCode).toBe(200);
+      const cookieA3 = extractCookie(loginAfterReset.headers['set-cookie'], '__Host-stars_session')!;
+
+      // Logout ALL devices (default include_current: true) invalidates current session too
+      const logoutAll = await app.inject({
+        method: 'POST',
+        url: '/api/account/logout-all',
+        headers: { origin: ORIGIN, cookie: cookieA3 },
+        payload: { include_current: true },
+      });
+      expect(logoutAll.statusCode).toBe(200);
+      expect(logoutAll.json()).toEqual({ revoked_count: 1, signed_out: true });
+      expect((await app.inject({ url: '/api/account/me', headers: { cookie: cookieA3 } })).statusCode).toBe(401);
+    } finally {
+      await app.close();
+    }
+
+    // Verify trustProxy isolates per-IP rate limits using X-Forwarded-For
+    const { app: proxyApp } = createApp({
+      repository: new PostgresSeatRepository(pool),
+      now: () => now,
+      trustProxy: true,
+      webAuth: {
+        origin: ORIGIN,
+        accounts: new PostgresWebAccounts(pool),
+        mailer: fakeMailer,
+        requireEmailVerification: true,
+        rateLimit: true,
+      },
+    });
+    try {
+      for (let i = 0; i < 10; i++) {
+        const res = await proxyApp.inject({
+          method: 'POST',
+          url: '/api/auth/password/reset/code',
+          headers: { origin: ORIGIN, 'x-forwarded-for': '203.0.113.10' },
+          payload: { email: `ghost-${i}@example.com` },
+        });
+        expect(res.statusCode).toBe(200);
+      }
+      // 11th request from same forwarded IP hits 429
+      const blockedIp = await proxyApp.inject({
+        method: 'POST',
+        url: '/api/auth/password/reset/code',
+        headers: { origin: ORIGIN, 'x-forwarded-for': '203.0.113.10' },
+        payload: { email: 'ghost-overflow@example.com' },
+      });
+      expect(blockedIp.statusCode).toBe(429);
+
+      // Request from a distinct forwarded IP succeeds cleanly
+      const otherIp = await proxyApp.inject({
+        method: 'POST',
+        url: '/api/auth/password/reset/code',
+        headers: { origin: ORIGIN, 'x-forwarded-for': '198.51.100.22' },
+        payload: { email: 'ghost-other@example.com' },
+      });
+      expect(otherIp.statusCode).toBe(200);
+    } finally {
+      await proxyApp.close();
     }
   });
 });

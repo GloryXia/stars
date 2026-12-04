@@ -10,6 +10,9 @@
     authOidcApple: '/api/auth/apple/start',
     authLogin: '/api/auth/login',
     authRegister: '/api/auth/register',
+    authRegisterCode: '/api/auth/register/code',
+    authResetCode: '/api/auth/password/reset/code',
+    authResetPassword: '/api/auth/password/reset',
     wsGateway: 'wss://gateway.beyondlightcone.org/ws',
     webClientDev: 'http://localhost:5173',
     webClientDist: '../apps/web-client/dist/',
@@ -373,6 +376,7 @@
       const error = new Error(code);
       error.code = code;
       error.status = response.status;
+      error.meta = body && body.error ? body.error : null;
       throw error;
     }
     return body;
@@ -387,12 +391,25 @@
     const ep = window.__STARS_ENDPOINTS__ || {};
     const statusTarget = loginStatus || regStatus;
     const googleBtns = Array.from(document.querySelectorAll('[data-oauth-provider="google"]'));
+    const codeField = document.getElementById('reg-code-field');
+    const codeInput = document.getElementById('reg-code');
+    const sendCodeBtn = document.getElementById('reg-send-code-btn');
     let googleAvailable = false;
+    let emailVerificationRequired = true;
+
+    const syncCodeFieldVisibility = () => {
+      if (codeField) codeField.hidden = !emailVerificationRequired;
+      if (codeInput) codeInput.required = emailVerificationRequired;
+    };
 
     const probeAuthOptions = async () => {
       try {
         const opts = await apiJson(ep.authOptions || '/api/auth/options', { method: 'GET' });
         googleAvailable = Boolean(opts && opts.google === true);
+        emailVerificationRequired = opts && typeof opts.email_verification_required === 'boolean'
+          ? opts.email_verification_required
+          : true;
+        syncCodeFieldVisibility();
         googleBtns.forEach((btn) => {
           btn.disabled = !googleAvailable;
           btn.setAttribute('aria-disabled', String(!googleAvailable));
@@ -478,6 +495,7 @@
         } catch (err) {
           const code = err && err.code;
           if (code === 'INVALID_CREDENTIALS') setStatus(loginStatus, t('login.status.errCreds'), 'is-warn');
+          else if (code === 'ACCOUNT_LOCKED') setStatus(loginStatus, t('login.status.errLocked'), 'is-warn');
           else if (code === 'TOO_MANY_REQUESTS') setStatus(loginStatus, t('login.status.errRate'), 'is-warn');
           else if (!err || !err.status) setStatus(loginStatus, t('login.status.offline'), 'is-warn');
           else setStatus(loginStatus, t('login.status.form'), 'is-warn');
@@ -485,14 +503,223 @@
           if (submitBtn) submitBtn.disabled = false;
         }
       });
+
+      const resetForm = document.getElementById('reset-form');
+      const openResetBtn = document.getElementById('open-reset-form-btn');
+      const backToLoginBtn = document.getElementById('back-to-login-btn');
+      const resetSendCodeBtn = document.getElementById('reset-send-code-btn');
+      if (resetForm && openResetBtn && backToLoginBtn) {
+        let resetCooldown = 0;
+        let resetTimer = 0;
+
+        const updateResetBtnLabel = () => {
+          if (!resetSendCodeBtn) return;
+          if (resetCooldown > 0) {
+            resetSendCodeBtn.disabled = true;
+            resetSendCodeBtn.textContent = t('reg.code.resend', { sec: resetCooldown });
+          } else {
+            resetSendCodeBtn.disabled = false;
+            resetSendCodeBtn.textContent = t('reg.code.send');
+          }
+        };
+
+        const startResetCooldown = (seconds) => {
+          window.clearInterval(resetTimer);
+          resetCooldown = Math.max(0, Math.ceil(seconds));
+          updateResetBtnLabel();
+          if (resetCooldown <= 0) return;
+          resetTimer = window.setInterval(() => {
+            resetCooldown = Math.max(0, resetCooldown - 1);
+            updateResetBtnLabel();
+            if (resetCooldown <= 0) window.clearInterval(resetTimer);
+          }, 1000);
+        };
+
+        document.addEventListener('stars:localechange', updateResetBtnLabel);
+
+        openResetBtn.addEventListener('click', () => {
+          const loginEmail = (document.getElementById('login-email')?.value || '').trim();
+          const resetEmailInput = document.getElementById('reset-email');
+          if (resetEmailInput && loginEmail && !resetEmailInput.value) resetEmailInput.value = loginEmail;
+          loginForm.hidden = true;
+          resetForm.hidden = false;
+          setStatus(loginStatus, t('login.reset.idle'));
+        });
+
+        backToLoginBtn.addEventListener('click', () => {
+          resetForm.hidden = true;
+          loginForm.hidden = false;
+          setStatus(loginStatus, t('login.status.idle'));
+        });
+
+        if (resetSendCodeBtn) {
+          resetSendCodeBtn.addEventListener('click', async () => {
+            if (resetCooldown > 0) return;
+            const email = (document.getElementById('reset-email')?.value || '').trim();
+            if (!email || !email.includes('@')) {
+              setStatus(loginStatus, t('reg.status.errEmailInvalid'), 'is-warn');
+              return;
+            }
+            resetSendCodeBtn.disabled = true;
+            resetSendCodeBtn.textContent = t('reg.code.sending');
+            setStatus(loginStatus, t('reg.status.sendingCode'), 'is-active');
+            try {
+              const locale = window.StarsI18n && typeof window.StarsI18n.getLocale === 'function'
+                ? window.StarsI18n.getLocale()
+                : 'zh-CN';
+              const res = await apiJson(ep.authResetCode || '/api/auth/password/reset/code', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ email, locale }),
+              });
+              startResetCooldown((res && res.cooldown_s) || 60);
+              setStatus(
+                loginStatus,
+                res && res.delivery === 'console' ? t('reg.status.codeSentConsole') : t('login.reset.codeSent'),
+                'is-active',
+              );
+            } catch (err) {
+              const code = err && err.code;
+              if (code === 'VERIFICATION_COOLDOWN') {
+                const waitSec = Number(err && err.meta && err.meta.retry_after_s) || 60;
+                startResetCooldown(waitSec);
+                setStatus(loginStatus, t('reg.status.errCodeCooldown', { sec: waitSec }), 'is-warn');
+              } else if (code === 'EMAIL_DELIVERY_UNAVAILABLE') setStatus(loginStatus, t('reg.status.errMailUnavailable'), 'is-warn');
+              else if (code === 'EMAIL_SEND_FAILED') setStatus(loginStatus, t('reg.status.errMailFailed'), 'is-warn');
+              else if (code === 'TOO_MANY_REQUESTS') setStatus(loginStatus, t('login.status.errRate'), 'is-warn');
+              else if (!err || !err.status) setStatus(loginStatus, t('login.status.offline'), 'is-warn');
+              else setStatus(loginStatus, t('login.status.form'), 'is-warn');
+              if (resetCooldown <= 0) updateResetBtnLabel();
+            }
+          });
+        }
+
+        resetForm.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const email = (document.getElementById('reset-email')?.value || '').trim();
+          const verificationCode = (document.getElementById('reset-code')?.value || '').trim();
+          const newPassword = document.getElementById('reset-pass')?.value || '';
+          if (!email.includes('@') || !/^\d{6}$/.test(verificationCode)) {
+            setStatus(loginStatus, t('reg.status.errCodeInvalid'), 'is-warn');
+            return;
+          }
+          if (newPassword.length < 8) {
+            setStatus(loginStatus, t('reg.status.errWeakPass'), 'is-warn');
+            return;
+          }
+          const submitBtn = resetForm.querySelector('button[type="submit"]');
+          if (submitBtn) submitBtn.disabled = true;
+          setStatus(loginStatus, t('login.reset.submitting'), 'is-active');
+          try {
+            await apiJson(ep.authResetPassword || '/api/auth/password/reset', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                email,
+                verification_code: verificationCode,
+                new_password: newPassword,
+              }),
+            });
+            const loginEmailEl = document.getElementById('login-email');
+            if (loginEmailEl) loginEmailEl.value = email;
+            resetForm.reset();
+            resetForm.hidden = true;
+            loginForm.hidden = false;
+            setStatus(loginStatus, t('login.reset.success'), 'is-active');
+          } catch (err) {
+            const code = err && err.code;
+            if (code === 'WEAK_PASSWORD') setStatus(loginStatus, t('reg.status.errWeakPass'), 'is-warn');
+            else if (code === 'INVALID_VERIFICATION_CODE') setStatus(loginStatus, t('reg.status.errCodeInvalid'), 'is-warn');
+            else if (code === 'VERIFICATION_CODE_EXPIRED') setStatus(loginStatus, t('reg.status.errCodeExpired'), 'is-warn');
+            else if (code === 'VERIFICATION_CODE_LOCKED') setStatus(loginStatus, t('reg.status.errCodeLocked'), 'is-warn');
+            else if (code === 'TOO_MANY_REQUESTS') setStatus(loginStatus, t('login.status.errRate'), 'is-warn');
+            else if (!err || !err.status) setStatus(loginStatus, t('login.status.offline'), 'is-warn');
+            else setStatus(loginStatus, t('login.status.form'), 'is-warn');
+          } finally {
+            if (submitBtn) submitBtn.disabled = false;
+          }
+        });
+      }
     }
 
     const regForm = document.getElementById('register-form');
     if (regForm && regStatus) {
+      let cooldownRemaining = 0;
+      let cooldownTimer = 0;
+
+      const updateSendBtnLabel = () => {
+        if (!sendCodeBtn) return;
+        if (cooldownRemaining > 0) {
+          sendCodeBtn.disabled = true;
+          sendCodeBtn.textContent = t('reg.code.resend', { sec: cooldownRemaining });
+        } else {
+          sendCodeBtn.disabled = false;
+          sendCodeBtn.textContent = t('reg.code.send');
+        }
+      };
+
+      const startCooldown = (seconds) => {
+        window.clearInterval(cooldownTimer);
+        cooldownRemaining = Math.max(0, Math.ceil(seconds));
+        updateSendBtnLabel();
+        if (cooldownRemaining <= 0) return;
+        cooldownTimer = window.setInterval(() => {
+          cooldownRemaining = Math.max(0, cooldownRemaining - 1);
+          updateSendBtnLabel();
+          if (cooldownRemaining <= 0) window.clearInterval(cooldownTimer);
+        }, 1000);
+      };
+
+      document.addEventListener('stars:localechange', updateSendBtnLabel);
+
+      if (sendCodeBtn) {
+        sendCodeBtn.addEventListener('click', async () => {
+          if (cooldownRemaining > 0) return;
+          const email = (document.getElementById('reg-email')?.value || '').trim();
+          if (!email || !email.includes('@')) {
+            setStatus(regStatus, t('reg.status.errEmailInvalid'), 'is-warn');
+            return;
+          }
+          sendCodeBtn.disabled = true;
+          sendCodeBtn.textContent = t('reg.code.sending');
+          setStatus(regStatus, t('reg.status.sendingCode'), 'is-active');
+          try {
+            const locale = window.StarsI18n && typeof window.StarsI18n.getLocale === 'function'
+              ? window.StarsI18n.getLocale()
+              : 'zh-CN';
+            const res = await apiJson(ep.authRegisterCode || '/api/auth/register/code', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ email, locale }),
+            });
+            startCooldown((res && res.cooldown_s) || 60);
+            setStatus(
+              regStatus,
+              res && res.delivery === 'console' ? t('reg.status.codeSentConsole') : t('reg.status.codeSent'),
+              'is-active',
+            );
+          } catch (err) {
+            const code = err && err.code;
+            if (code === 'EMAIL_ALREADY_REGISTERED') setStatus(regStatus, t('reg.status.errEmailTaken'), 'is-warn');
+            else if (code === 'VERIFICATION_COOLDOWN') {
+              const waitSec = Number(err && err.meta && err.meta.retry_after_s) || 60;
+              startCooldown(waitSec);
+              setStatus(regStatus, t('reg.status.errCodeCooldown', { sec: waitSec }), 'is-warn');
+            } else if (code === 'EMAIL_DELIVERY_UNAVAILABLE') setStatus(regStatus, t('reg.status.errMailUnavailable'), 'is-warn');
+            else if (code === 'EMAIL_SEND_FAILED') setStatus(regStatus, t('reg.status.errMailFailed'), 'is-warn');
+            else if (code === 'TOO_MANY_REQUESTS') setStatus(regStatus, t('login.status.errRate'), 'is-warn');
+            else if (!err || !err.status) setStatus(regStatus, t('login.status.offline'), 'is-warn');
+            else setStatus(regStatus, t('login.status.form'), 'is-warn');
+            if (cooldownRemaining <= 0) updateSendBtnLabel();
+          }
+        });
+      }
+
       regForm.addEventListener('submit', async (e) => {
         e.preventDefault();
         const callsign = (document.getElementById('reg-callsign')?.value || '').trim();
         const email = (document.getElementById('reg-email')?.value || '').trim();
+        const verificationCode = (codeInput?.value || '').trim();
         const password = document.getElementById('reg-pass')?.value || '';
         const agree = Boolean(document.getElementById('reg-agree')?.checked);
         const zoneInput = regForm.querySelector('input[name="birth_zone"]:checked');
@@ -501,20 +728,26 @@
           setStatus(regStatus, t('reg.status.err'), 'is-warn');
           return;
         }
+        if (emailVerificationRequired && !/^\d{6}$/.test(verificationCode)) {
+          setStatus(regStatus, t('reg.status.errCodeInvalid'), 'is-warn');
+          return;
+        }
         const submitBtn = regForm.querySelector('button[type="submit"]');
         if (submitBtn) submitBtn.disabled = true;
         setStatus(regStatus, t('reg.status.submitting'), 'is-active');
         try {
+          const payload = {
+            email,
+            password,
+            callsign,
+            birth_zone,
+            remember: true,
+          };
+          if (emailVerificationRequired) payload.verification_code = verificationCode;
           await apiJson(ep.authRegister || '/api/auth/register', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              email,
-              password,
-              callsign,
-              birth_zone,
-              remember: true,
-            }),
+            body: JSON.stringify(payload),
           });
           setStatus(regStatus, t('reg.status.ok', { callsign: callsign || email }), 'is-active');
           setTimeout(() => { window.location.assign(resolveGameEntryUrl()); }, 500);
@@ -522,6 +755,9 @@
           const code = err && err.code;
           if (code === 'EMAIL_ALREADY_REGISTERED') setStatus(regStatus, t('reg.status.errEmailTaken'), 'is-warn');
           else if (code === 'WEAK_PASSWORD') setStatus(regStatus, t('reg.status.errWeakPass'), 'is-warn');
+          else if (code === 'VERIFICATION_CODE_REQUIRED' || code === 'INVALID_VERIFICATION_CODE') setStatus(regStatus, t('reg.status.errCodeInvalid'), 'is-warn');
+          else if (code === 'VERIFICATION_CODE_EXPIRED') setStatus(regStatus, t('reg.status.errCodeExpired'), 'is-warn');
+          else if (code === 'VERIFICATION_CODE_LOCKED') setStatus(regStatus, t('reg.status.errCodeLocked'), 'is-warn');
           else if (code === 'TOO_MANY_REQUESTS') setStatus(regStatus, t('login.status.errRate'), 'is-warn');
           else if (!err || !err.status) setStatus(regStatus, t('login.status.offline'), 'is-warn');
           else setStatus(regStatus, t('login.status.form'), 'is-warn');

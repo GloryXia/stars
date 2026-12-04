@@ -134,6 +134,7 @@ const blocked = computed(() => state.value.busy || state.value.pending || authBu
 const requestError = computed(() => state.value.error ? `${t('requestFailed')}: ${state.value.error}` : '');
 const googleEnabled = ref(false);
 const passwordEnabled = ref(false);
+const emailVerificationRequired = ref(true);
 const developmentEnabled = ref(false);
 const account = ref(false);
 const accountProfile = ref<AccountProfile>();
@@ -699,6 +700,12 @@ async function onAccountDeleted() {
   jumpTo('system', 'account');
 }
 
+async function onAllSessionsRevoked() {
+  await disconnect();
+  authNotice.value = 'accountLogoutAllSuccess';
+  jumpTo('system', 'account');
+}
+
 async function bootstrapSession() {
   const page = new URL(window.location.href);
   let shouldOpenAccount = false;
@@ -724,11 +731,13 @@ async function bootstrapSession() {
     const options = await readJson('/api/auth/options') as {
       google?: boolean;
       password?: boolean;
+      email_verification_required?: boolean;
       development?: boolean;
       resume?: boolean;
     } | null;
     googleEnabled.value = options?.google === true;
     passwordEnabled.value = options?.password === true;
+    emailVerificationRequired.value = options?.email_verification_required !== false;
     developmentEnabled.value = options?.development === true;
     if ((googleEnabled.value || passwordEnabled.value) && options?.resume === true) {
       sessionOrigin.value = 'server';
@@ -1346,8 +1355,10 @@ onUnmounted(() => {
               :blocked="blocked"
               :google-enabled="googleEnabled"
               :password-enabled="passwordEnabled"
+              :email-verification-required="emailVerificationRequired"
               :development-enabled="developmentEnabled"
               :has-local-save="hasLocalSave"
+              :locale="locale"
               :auth-error="authError"
               :auth-notice="authNotice"
               :request-error="requestError"
@@ -1358,6 +1369,7 @@ onUnmounted(() => {
               @sign-in-google="signIn"
               @link-google="linkGoogle"
               @sign-out="signOut"
+              @all-sessions-revoked="onAllSessionsRevoked"
               @account-deleted="onAccountDeleted"
               @reset-local="handleResetLocalSeat"
               @connect-dev="connectDev"

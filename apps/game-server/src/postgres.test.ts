@@ -84,7 +84,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL HTTP command integration',()=>{
     try {
       expect((await original.inject({ method: 'POST', url: '/api/auth/google/start' })).statusCode).toBe(403);
       expect((await bootstrap(original, '')).statusCode).toBe(401);
-      expect((await original.inject('/api/auth/options')).json()).toEqual({ google: true, password: true, development: false, resume: false });
+      expect((await original.inject('/api/auth/options')).json()).toEqual({ google: true, password: true, email_verification_required: false, development: false, resume: false });
       const [cookieA, duplicateA, cookieB] = await Promise.all([
         signIn(original, 'first-subject', true), signIn(original, 'first-subject'), signIn(original, 'second-subject'),
       ]);

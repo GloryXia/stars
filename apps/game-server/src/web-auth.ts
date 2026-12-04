@@ -2,11 +2,17 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import {
   changePasswordSchema,
+  confirmEmailChangeSchema,
   deleteAccountSchema,
   googleStartSchema,
   localSeatImportSchema,
   loginAccountSchema,
+  logoutAllSchema,
   registerAccountSchema,
+  requestEmailChangeCodeSchema,
+  requestPasswordResetCodeSchema,
+  requestRegisterCodeSchema,
+  resetPasswordSchema,
   updateProfileSchema,
   type BirthZone,
   type LocalSeatImport,
@@ -14,6 +20,7 @@ import {
 } from '@stars/contracts';
 import { createCivilization, projectSeat, restoreSimulation } from '@stars/sim-core';
 import { GOOGLE_CALLBACK_PATH, type GoogleIdentityProvider, type GoogleIdentityProfile } from './google-oidc.js';
+import type { EmailSender } from './mailer.js';
 import type { SeatRepository, StoredState } from './repository.js';
 import { AccountError, type WebAccounts, type WebPlayer } from './web-accounts.js';
 
@@ -22,10 +29,14 @@ export interface WebAuthOptions {
   allowedOrigins?: string[];
   accounts: WebAccounts;
   google?: GoogleIdentityProvider;
+  mailer?: EmailSender;
+  requireEmailVerification?: boolean;
   rateLimit?: boolean;
 }
 
 const LOGIN_AGE = 600;
+const VERIFICATION_CODE_TTL_S = 600;
+const VERIFICATION_COOLDOWN_S = 60;
 const SESSION_AGE = 7 * 24 * 60 * 60;
 const REMEMBER_SESSION_AGE = 30 * 24 * 60 * 60;
 const MAX_LOCAL_SEAT_AGE_MS = 5 * 365 * 24 * 60 * 60 * 1000;
@@ -123,7 +134,8 @@ export function registerWebAuth(
   now: () => number,
   repository: SeatRepository,
 ) {
-  const { origin, accounts, google } = options;
+  const { origin, accounts, google, mailer } = options;
+  const emailVerificationRequired = options.requireEmailVerification ?? Boolean(mailer);
   const allowedOrigins = new Set([origin, ...(options.allowedOrigins ?? [])]);
   const secure = new URL(origin).protocol === 'https:';
   const loginCookie = secure ? '__Host-stars_login' : 'stars_login';
@@ -131,6 +143,7 @@ export function registerWebAuth(
   const encodeCookie = (name: string, value: string, age: number) =>
     `${name}=${value}; Path=/; Max-Age=${age}; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`;
   const limiter = options.rateLimit === false ? undefined : new SlidingRateLimiter(60_000, 25);
+  const codeLimiter = options.rateLimit === false ? undefined : new SlidingRateLimiter(10 * 60_000, 10);
 
   const isOriginAllowed = (requestOrigin: string | undefined) => !!requestOrigin && allowedOrigins.has(requestOrigin);
 
@@ -141,6 +154,110 @@ export function registerWebAuth(
     return { simulation: createCivilization({ context, birthZone }), anchor_real_ms: now() };
   };
 
+  app.post('/api/auth/register/code', async (request, reply) => {
+    if (!isOriginAllowed(request.headers.origin)) return reply.code(403).send({ error: { code: 'ORIGIN_NOT_ALLOWED' } });
+    if (codeLimiter && !codeLimiter.allow(`register-code:${request.ip}`, now())) {
+      return reply.code(429).send({ error: { code: 'TOO_MANY_REQUESTS' } });
+    }
+    const parsed = requestRegisterCodeSchema.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: { code: 'INVALID_REQUEST' } });
+    if (!mailer) {
+      return reply.code(503).send({ error: { code: 'EMAIL_DELIVERY_UNAVAILABLE' } });
+    }
+    const currentNow = new Date(now());
+    const expiresAt = new Date(currentNow.getTime() + VERIFICATION_CODE_TTL_S * 1000);
+    const issued = await accounts.issueRegistrationCode({
+      email: parsed.data.email,
+      now: currentNow,
+      expiresAt,
+      cooldownMs: VERIFICATION_COOLDOWN_S * 1000,
+    });
+    try {
+      await mailer.sendVerificationCode({
+        to: parsed.data.email,
+        code: issued.code,
+        expiresInMinutes: Math.round(VERIFICATION_CODE_TTL_S / 60),
+        locale: parsed.data.locale ?? 'zh-CN',
+        purpose: 'register',
+      });
+    } catch (error) {
+      await accounts.revokeVerificationCode(issued.verificationId).catch(() => {});
+      request.log.error(error, 'failed to deliver registration verification code');
+      return reply.code(503).send({ error: { code: 'EMAIL_SEND_FAILED' } });
+    }
+    return {
+      sent: true,
+      expires_in_s: VERIFICATION_CODE_TTL_S,
+      cooldown_s: VERIFICATION_COOLDOWN_S,
+      delivery: mailer.provider === 'console' ? 'console' : 'email',
+    };
+  });
+
+  app.post('/api/auth/password/reset/code', async (request, reply) => {
+    if (!isOriginAllowed(request.headers.origin)) return reply.code(403).send({ error: { code: 'ORIGIN_NOT_ALLOWED' } });
+    if (codeLimiter && !codeLimiter.allow(`reset-code:${request.ip}`, now())) {
+      return reply.code(429).send({ error: { code: 'TOO_MANY_REQUESTS' } });
+    }
+    const parsed = requestPasswordResetCodeSchema.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: { code: 'INVALID_REQUEST' } });
+    if (!mailer) {
+      return reply.code(503).send({ error: { code: 'EMAIL_DELIVERY_UNAVAILABLE' } });
+    }
+    const currentNow = new Date(now());
+    const expiresAt = new Date(currentNow.getTime() + VERIFICATION_CODE_TTL_S * 1000);
+    const issued = await accounts.issuePasswordResetCode({
+      email: parsed.data.email,
+      now: currentNow,
+      expiresAt,
+      cooldownMs: VERIFICATION_COOLDOWN_S * 1000,
+    });
+    if (issued) {
+      try {
+        await mailer.sendVerificationCode({
+          to: parsed.data.email,
+          code: issued.code,
+          expiresInMinutes: Math.round(VERIFICATION_CODE_TTL_S / 60),
+          locale: parsed.data.locale ?? 'zh-CN',
+          purpose: 'reset_password',
+        });
+      } catch (error) {
+        await accounts.revokeVerificationCode(issued.verificationId).catch(() => {});
+        request.log.error(error, 'failed to deliver password reset verification code');
+        return reply.code(503).send({ error: { code: 'EMAIL_SEND_FAILED' } });
+      }
+    }
+    // Always return uniform success to avoid leaking whether an email is registered.
+    return {
+      sent: true,
+      expires_in_s: VERIFICATION_CODE_TTL_S,
+      cooldown_s: VERIFICATION_COOLDOWN_S,
+      delivery: mailer.provider === 'console' ? 'console' : 'email',
+    };
+  });
+
+  app.post('/api/auth/password/reset', async (request, reply) => {
+    if (!isOriginAllowed(request.headers.origin)) return reply.code(403).send({ error: { code: 'ORIGIN_NOT_ALLOWED' } });
+    if (limiter && !limiter.allow(`reset:${request.ip}`, now())) {
+      return reply.code(429).send({ error: { code: 'TOO_MANY_REQUESTS' } });
+    }
+    const parsed = resetPasswordSchema.safeParse(request.body);
+    if (!parsed.success) {
+      const code = parsed.error.issues.some(i => i.path[0] === 'new_password')
+        ? 'WEAK_PASSWORD'
+        : parsed.error.issues.some(i => i.path[0] === 'verification_code')
+          ? 'INVALID_VERIFICATION_CODE'
+          : 'INVALID_REQUEST';
+      return reply.code(400).send({ error: { code } });
+    }
+    await accounts.resetPasswordWithCode({
+      email: parsed.data.email,
+      verificationCode: parsed.data.verification_code,
+      newPassword: parsed.data.new_password,
+      now: new Date(now()),
+    });
+    return reply.header('Set-Cookie', encodeCookie(sessionCookie, '', 0)).code(204).send();
+  });
+
   app.post('/api/auth/register', { bodyLimit: 512_000 }, async (request, reply) => {
     if (!isOriginAllowed(request.headers.origin)) return reply.code(403).send({ error: { code: 'ORIGIN_NOT_ALLOWED' } });
     if (limiter && !limiter.allow(`register:${request.ip}`, now())) {
@@ -148,7 +265,11 @@ export function registerWebAuth(
     }
     const parsed = registerAccountSchema.safeParse(request.body);
     if (!parsed.success) {
-      const code = parsed.error.issues.some(i => i.path[0] === 'password') ? 'WEAK_PASSWORD' : 'INVALID_REQUEST';
+      const code = parsed.error.issues.some(i => i.path[0] === 'password')
+        ? 'WEAK_PASSWORD'
+        : parsed.error.issues.some(i => i.path[0] === 'verification_code')
+          ? 'INVALID_VERIFICATION_CODE'
+          : 'INVALID_REQUEST';
       return reply.code(400).send({ error: { code } });
     }
     const data = parsed.data;
@@ -157,6 +278,10 @@ export function registerWebAuth(
     const created = await accounts.registerWithPassword({
       email: data.email,
       password: data.password,
+      verificationCode: data.verification_code,
+      requireEmailVerification: emailVerificationRequired,
+      now: new Date(now()),
+      userAgent: typeof request.headers['user-agent'] === 'string' ? request.headers['user-agent'] : undefined,
       displayName: data.display_name,
       callsign: data.callsign,
       birthZone: data.birth_zone ?? 'spiral_arm',
@@ -182,6 +307,8 @@ export function registerWebAuth(
     const result = await accounts.loginWithPassword({
       email: data.email,
       password: data.password,
+      now: new Date(now()),
+      userAgent: typeof request.headers['user-agent'] === 'string' ? request.headers['user-agent'] : undefined,
       tokenHash: digest(token),
       previousTokenHash: cookieHash(request, sessionCookie),
       expiresAt: new Date(now() + age * 1000),
@@ -353,6 +480,90 @@ export function registerWebAuth(
     return result;
   });
 
+  app.post('/api/account/email/code', async (request, reply) => {
+    if (!isOriginAllowed(request.headers.origin)) return reply.code(403).send({ error: { code: 'ORIGIN_NOT_ALLOWED' } });
+    if (codeLimiter && !codeLimiter.allow(`email-change-code:${request.ip}`, now())) {
+      return reply.code(429).send({ error: { code: 'TOO_MANY_REQUESTS' } });
+    }
+    const parsed = requestEmailChangeCodeSchema.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: { code: 'INVALID_REQUEST' } });
+    if (!mailer) {
+      return reply.code(503).send({ error: { code: 'EMAIL_DELIVERY_UNAVAILABLE' } });
+    }
+    const player = request.getDecorator<WebPlayer>('player');
+    const currentNow = new Date(now());
+    const expiresAt = new Date(currentNow.getTime() + VERIFICATION_CODE_TTL_S * 1000);
+    const issued = await accounts.issueEmailChangeCode({
+      accountId: player.accountId,
+      newEmail: parsed.data.new_email,
+      now: currentNow,
+      expiresAt,
+      cooldownMs: VERIFICATION_COOLDOWN_S * 1000,
+    });
+    try {
+      await mailer.sendVerificationCode({
+        to: parsed.data.new_email,
+        code: issued.code,
+        expiresInMinutes: Math.round(VERIFICATION_CODE_TTL_S / 60),
+        locale: parsed.data.locale ?? 'zh-CN',
+        purpose: 'change_email',
+      });
+    } catch (error) {
+      await accounts.revokeVerificationCode(issued.verificationId).catch(() => {});
+      request.log.error(error, 'failed to deliver email change verification code');
+      return reply.code(503).send({ error: { code: 'EMAIL_SEND_FAILED' } });
+    }
+    return {
+      sent: true,
+      expires_in_s: VERIFICATION_CODE_TTL_S,
+      cooldown_s: VERIFICATION_COOLDOWN_S,
+      delivery: mailer.provider === 'console' ? 'console' : 'email',
+    };
+  });
+
+  app.post('/api/account/email', async (request, reply) => {
+    if (!isOriginAllowed(request.headers.origin)) return reply.code(403).send({ error: { code: 'ORIGIN_NOT_ALLOWED' } });
+    const parsed = confirmEmailChangeSchema.safeParse(request.body);
+    if (!parsed.success) {
+      const code = parsed.error.issues.some(i => i.path[0] === 'verification_code')
+        ? 'INVALID_VERIFICATION_CODE'
+        : 'INVALID_REQUEST';
+      return reply.code(400).send({ error: { code } });
+    }
+    const player = request.getDecorator<WebPlayer>('player');
+    const profile = await accounts.confirmEmailChange({
+      accountId: player.accountId,
+      newEmail: parsed.data.new_email,
+      verificationCode: parsed.data.verification_code,
+      currentPassword: parsed.data.current_password,
+      now: new Date(now()),
+    });
+    return { profile };
+  });
+
+  app.get('/api/account/sessions', async (request) => {
+    const player = request.getDecorator<WebPlayer>('player');
+    const activeCount = await accounts.activeSessionCount(player.accountId, new Date(now()));
+    return { active_count: activeCount };
+  });
+
+  app.post('/api/account/logout-all', async (request, reply) => {
+    if (!isOriginAllowed(request.headers.origin)) return reply.code(403).send({ error: { code: 'ORIGIN_NOT_ALLOWED' } });
+    const parsed = logoutAllSchema.safeParse(request.body ?? undefined);
+    if (!parsed.success) return reply.code(400).send({ error: { code: 'INVALID_REQUEST' } });
+    const includeCurrent = parsed.data?.include_current !== false;
+    const player = request.getDecorator<WebPlayer>('player');
+    const currentHash = cookieHash(request, sessionCookie);
+    const revokedCount = await accounts.revokeAllSessions(
+      player.accountId,
+      includeCurrent ? undefined : currentHash,
+    );
+    if (includeCurrent) {
+      reply.header('Set-Cookie', encodeCookie(sessionCookie, '', 0));
+    }
+    return { revoked_count: revokedCount, signed_out: includeCurrent };
+  });
+
   app.post('/api/account/delete', async (request, reply) => {
     if (!isOriginAllowed(request.headers.origin)) return reply.code(403).send({ error: { code: 'ORIGIN_NOT_ALLOWED' } });
     const parsed = deleteAccountSchema.safeParse(request.body);
@@ -365,6 +576,7 @@ export function registerWebAuth(
   return {
     googleEnabled: !!google,
     passwordEnabled: true,
+    emailVerificationRequired,
     isOriginAllowed,
     canResume: (request: FastifyRequest) => !!cookieHash(request, sessionCookie),
     player(request: FastifyRequest) {

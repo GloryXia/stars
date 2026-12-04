@@ -10,11 +10,23 @@ import { RepositoryError, type SeatRepository, type SeatTransaction, type Stored
 import { GOOGLE_CALLBACK_PATH } from './google-oidc.js';
 import { registerWebAuth, type WebAuthOptions } from './web-auth.js';
 import { AccountError, type WebPlayer } from './web-accounts.js';
-export interface AppOptions {admin?:{token:string; db:Pick<DatabasePool,'query'>; origin?:string};configDb?:Pick<DatabasePool,'query'>;repository:SeatRepository; devToken?:string; webAuth?:WebAuthOptions; now?:()=>number; logger?:boolean;newSeatMode?:'civilization'|'m1_fixture';clientOrigins?:string[]}
+export type TrustProxyOption = boolean | string | string[] | ((address: string, hop: number) => boolean);
+export interface AppOptions {admin?:{token:string; db:Pick<DatabasePool,'query'>; origin?:string};configDb?:Pick<DatabasePool,'query'>;repository:SeatRepository; devToken?:string; webAuth?:WebAuthOptions; now?:()=>number; logger?:boolean;newSeatMode?:'civilization'|'m1_fixture';clientOrigins?:string[];trustProxy?:TrustProxyOption}
 export const DEV_ACCOUNT_ID='00000000-0000-4000-8000-000000000003';
 export const DEV_PRINCIPAL={kind:'human' as const,subject_id:DEV_ACCOUNT_ID,granted_scopes:[...HUMAN_SCOPES]};
 const DEV_PLAYER = { accountId: DEV_ACCOUNT_ID, context: DEV_CONTEXT };
-const publicAuthPaths = new Set(['/api/auth/options', '/api/auth/register', '/api/auth/login', '/api/auth/google/start', GOOGLE_CALLBACK_PATH, '/api/auth/logout', '/api/gameplay/dictionary']);
+const publicAuthPaths = new Set([
+  '/api/auth/options',
+  '/api/auth/register',
+  '/api/auth/register/code',
+  '/api/auth/password/reset/code',
+  '/api/auth/password/reset',
+  '/api/auth/login',
+  '/api/auth/google/start',
+  GOOGLE_CALLBACK_PATH,
+  '/api/auth/logout',
+  '/api/gameplay/dictionary',
+]);
 const principalOf = (player: WebPlayer) => ({ ...DEV_PRINCIPAL, subject_id: player.accountId });
 const seatScope = ({epoch_id,seat_id}:SeatContext) => ({epoch_id,seat_id});
 const sameSeat = (a: SeatContext, b: SeatContext) => a.epoch_id === b.epoch_id && a.seat_id === b.seat_id;
@@ -32,6 +44,7 @@ function authorized(actual:string|undefined,expected:string):boolean {
 export function createApp(options:AppOptions){
   const app=Fastify({
     logger: options.logger ?? false, bodyLimit: 16_384,
+    trustProxy: options.trustProxy ?? false,
     logController: new LogController({ disableRequestLogging: request => request.url.startsWith(GOOGLE_CALLBACK_PATH) }),
   });
   if (options.admin && (options.admin.token.length < 32 || options.admin.token === options.devToken)) {
@@ -61,7 +74,8 @@ export function createApp(options:AppOptions){
     return {state,anchor_real_ms:saved.anchor_real_ms!};
   };
   app.setErrorHandler((error,_req,reply)=>{
-    if(error instanceof SimError || error instanceof RepositoryError || error instanceof AccountError)return reply.code(error.statusCode).send({error:{code:error.code}});
+    if(error instanceof AccountError)return reply.code(error.statusCode).send({error:{code:error.code,...(error.meta ?? {})}});
+    if(error instanceof SimError || error instanceof RepositoryError)return reply.code(error.statusCode).send({error:{code:error.code}});
     if(error instanceof SeatNotFoundError)return reply.code(404).send({error:{code:'SEAT_NOT_FOUND'}});
     const status=error instanceof Error && 'statusCode' in error ? Number(error.statusCode):500;
     if(status>=400 && status<500)return reply.code(status).send({error:{code:'INVALID_REQUEST'}});
@@ -150,6 +164,7 @@ export function createApp(options:AppOptions){
   app.get('/api/auth/options', async req => ({
     google: webAuth?.googleEnabled ?? false,
     password: webAuth?.passwordEnabled ?? false,
+    email_verification_required: webAuth?.emailVerificationRequired ?? false,
     development: !!options.devToken,
     resume: webAuth?.canResume(req) ?? false,
   }));

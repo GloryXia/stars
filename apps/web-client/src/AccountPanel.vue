@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { RequestError } from '@stars/client-core';
 import type { AccountProfile, BirthZone } from '@stars/contracts';
-import type { TranslationKey } from '@stars/i18n';
+import type { Locale, TranslationKey } from '@stars/i18n';
 import {
   clearLocalCivilization,
   exportLocalCivilizationSnapshot,
@@ -26,8 +26,10 @@ const props = defineProps<{
   blocked: boolean;
   googleEnabled: boolean;
   passwordEnabled: boolean;
+  emailVerificationRequired: boolean;
   developmentEnabled: boolean;
   hasLocalSave: boolean;
+  locale: Locale;
   authError?: TranslationKey;
   authNotice?: TranslationKey;
   requestError: string;
@@ -41,6 +43,7 @@ const emit = defineEmits<{
   signInGoogle: [];
   linkGoogle: [];
   signOut: [];
+  allSessionsRevoked: [];
   accountDeleted: [];
   resetLocal: [];
   connectDev: [token: string];
@@ -48,6 +51,12 @@ const emit = defineEmits<{
 }>();
 
 const authMode = ref<'login' | 'register'>('login');
+const resetMode = ref(false);
+const resetCode = ref('');
+const resetNewPassword = ref('');
+const resetCodeBusy = ref(false);
+const resetCodeCooldown = ref(0);
+let resetCodeTimer: number | undefined;
 const authModeOptions = computed<UiSegmentOption<'login' | 'register'>[]>(() => [
   { value: 'login', label: props.t('accountTabSignIn') },
   { value: 'register', label: props.t('accountTabRegister') },
@@ -61,6 +70,10 @@ const birthZoneOptions = computed<UiSelectOption<BirthZone>[]>(() => [
 
 // Login / Register state
 const email = ref('');
+const verificationCode = ref('');
+const codeBusy = ref(false);
+const codeCooldown = ref(0);
+let codeTimer: number | undefined;
 const password = ref('');
 const remember = ref(true);
 const displayName = ref('');
@@ -70,6 +83,75 @@ const migrateLocal = ref(true);
 const formBusy = ref(false);
 const formError = ref<TranslationKey>();
 const formNotice = ref<TranslationKey>();
+
+function startCodeCooldown(seconds: number) {
+  window.clearInterval(codeTimer);
+  codeCooldown.value = Math.max(0, Math.ceil(seconds));
+  if (codeCooldown.value <= 0) return;
+  codeTimer = window.setInterval(() => {
+    codeCooldown.value = Math.max(0, codeCooldown.value - 1);
+    if (codeCooldown.value <= 0) window.clearInterval(codeTimer);
+  }, 1000);
+}
+
+function startResetCodeCooldown(seconds: number) {
+  window.clearInterval(resetCodeTimer);
+  resetCodeCooldown.value = Math.max(0, Math.ceil(seconds));
+  if (resetCodeCooldown.value <= 0) return;
+  resetCodeTimer = window.setInterval(() => {
+    resetCodeCooldown.value = Math.max(0, resetCodeCooldown.value - 1);
+    if (resetCodeCooldown.value <= 0) window.clearInterval(resetCodeTimer);
+  }, 1000);
+}
+
+// Email change state
+const newEmail = ref('');
+const emailChangeCode = ref('');
+const emailChangePassword = ref('');
+const emailChangeCodeBusy = ref(false);
+const emailChangeCooldown = ref(0);
+let emailChangeTimer: number | undefined;
+const emailChangeBusy = ref(false);
+const emailChangeNotice = ref<TranslationKey>();
+const emailChangeError = ref<TranslationKey>();
+
+function startEmailChangeCooldown(seconds: number) {
+  window.clearInterval(emailChangeTimer);
+  emailChangeCooldown.value = Math.max(0, Math.ceil(seconds));
+  if (emailChangeCooldown.value <= 0) return;
+  emailChangeTimer = window.setInterval(() => {
+    emailChangeCooldown.value = Math.max(0, emailChangeCooldown.value - 1);
+    if (emailChangeCooldown.value <= 0) window.clearInterval(emailChangeTimer);
+  }, 1000);
+}
+
+// Multi-device session state
+const activeSessions = ref<number>();
+const logoutAllBusy = ref(false);
+const sessionError = ref<TranslationKey>();
+
+async function refreshSessionCount() {
+  if (!props.account) {
+    activeSessions.value = undefined;
+    return;
+  }
+  try {
+    const res = await readJson('/api/account/sessions') as { active_count?: number } | null;
+    if (typeof res?.active_count === 'number') activeSessions.value = res.active_count;
+  } catch {
+    // Non-critical session count badge
+  }
+}
+
+watch(() => props.account, () => {
+  void refreshSessionCount();
+}, { immediate: true });
+
+onBeforeUnmount(() => {
+  window.clearInterval(codeTimer);
+  window.clearInterval(resetCodeTimer);
+  window.clearInterval(emailChangeTimer);
+});
 
 // Profile edit state
 const editDisplayName = ref('');
@@ -119,15 +201,24 @@ watch(
 );
 
 const googleLinked = computed(() => props.profile?.providers.includes('google') ?? false);
-const busy = computed(() => props.blocked || formBusy.value || profileBusy.value || passwordBusy.value || linkBusy.value || importBusy.value || deleteBusy.value);
+const busy = computed(() => props.blocked || formBusy.value || profileBusy.value || passwordBusy.value || emailChangeBusy.value || logoutAllBusy.value || linkBusy.value || importBusy.value || deleteBusy.value);
 
 function mapAuthError(error: unknown): TranslationKey {
   if (error instanceof RequestError) {
     switch (error.message) {
       case 'EMAIL_ALREADY_REGISTERED': return 'authErrEmailTaken';
+      case 'EMAIL_UNCHANGED': return 'authErrEmailUnchanged';
+      case 'ACCOUNT_LOCKED': return 'authErrAccountLocked';
       case 'INVALID_CREDENTIALS': return 'authErrInvalidCredentials';
       case 'WEAK_PASSWORD': return 'authErrWeakPassword';
       case 'INVALID_CURRENT_PASSWORD': return 'authErrWrongCurrentPassword';
+      case 'VERIFICATION_CODE_REQUIRED': return 'authErrCodeRequired';
+      case 'INVALID_VERIFICATION_CODE': return 'authErrCodeInvalid';
+      case 'VERIFICATION_CODE_EXPIRED': return 'authErrCodeExpired';
+      case 'VERIFICATION_CODE_LOCKED': return 'authErrCodeLocked';
+      case 'VERIFICATION_COOLDOWN': return 'authErrCodeCooldown';
+      case 'EMAIL_DELIVERY_UNAVAILABLE': return 'authErrEmailUnavailable';
+      case 'EMAIL_SEND_FAILED': return 'authErrEmailSendFailed';
       case 'INVALID_LOCAL_SEAT': return 'authErrInvalidLocalSeat';
       case 'TOO_MANY_REQUESTS': return 'authErrTooManyRequests';
       case 'GOOGLE_ALREADY_LINKED': return 'accountLinkConflict';
@@ -136,6 +227,177 @@ function mapAuthError(error: unknown): TranslationKey {
     }
   }
   return 'authErrGeneric';
+}
+
+async function requestResetCode() {
+  if (busy.value || resetCodeBusy.value || resetCodeCooldown.value > 0) return;
+  const trimmedEmail = email.value.trim();
+  if (!trimmedEmail || !trimmedEmail.includes('@')) {
+    formError.value = 'authErrInvalidEmail';
+    formNotice.value = undefined;
+    return;
+  }
+  resetCodeBusy.value = true;
+  formError.value = undefined;
+  formNotice.value = undefined;
+  try {
+    const res = await readJson('/api/auth/password/reset/code', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: trimmedEmail,
+        locale: props.locale,
+      }),
+    }) as { cooldown_s?: number; delivery?: string };
+    startResetCodeCooldown(res?.cooldown_s ?? 60);
+    formNotice.value = res?.delivery === 'console' ? 'accountCodeSentConsole' : 'accountResetCodeSent';
+  } catch (error) {
+    formError.value = mapAuthError(error);
+  } finally {
+    resetCodeBusy.value = false;
+  }
+}
+
+async function submitPasswordReset() {
+  if (busy.value) return;
+  const code = resetCode.value.trim();
+  if (!/^\d{6}$/.test(code)) {
+    formError.value = code ? 'authErrCodeInvalid' : 'authErrCodeRequired';
+    formNotice.value = undefined;
+    return;
+  }
+  formBusy.value = true;
+  formError.value = undefined;
+  formNotice.value = undefined;
+  try {
+    await readJson('/api/auth/password/reset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: email.value.trim(),
+        verification_code: code,
+        new_password: resetNewPassword.value,
+      }),
+    });
+    resetCode.value = '';
+    resetNewPassword.value = '';
+    resetMode.value = false;
+    authMode.value = 'login';
+    formNotice.value = 'accountResetSuccess';
+  } catch (error) {
+    formError.value = mapAuthError(error);
+  } finally {
+    formBusy.value = false;
+  }
+}
+
+async function requestEmailChangeCode() {
+  if (busy.value || emailChangeCodeBusy.value || emailChangeCooldown.value > 0) return;
+  const trimmedEmail = newEmail.value.trim();
+  if (!trimmedEmail || !trimmedEmail.includes('@')) {
+    emailChangeError.value = 'authErrInvalidEmail';
+    emailChangeNotice.value = undefined;
+    return;
+  }
+  emailChangeCodeBusy.value = true;
+  emailChangeError.value = undefined;
+  emailChangeNotice.value = undefined;
+  try {
+    const res = await readJson('/api/account/email/code', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        new_email: trimmedEmail,
+        locale: props.locale,
+      }),
+    }) as { cooldown_s?: number; delivery?: string };
+    startEmailChangeCooldown(res?.cooldown_s ?? 60);
+    emailChangeNotice.value = res?.delivery === 'console' ? 'accountCodeSentConsole' : 'accountCodeSent';
+  } catch (error) {
+    emailChangeError.value = mapAuthError(error);
+  } finally {
+    emailChangeCodeBusy.value = false;
+  }
+}
+
+async function submitEmailChange() {
+  if (busy.value) return;
+  const code = emailChangeCode.value.trim();
+  if (!/^\d{6}$/.test(code)) {
+    emailChangeError.value = code ? 'authErrCodeInvalid' : 'authErrCodeRequired';
+    emailChangeNotice.value = undefined;
+    return;
+  }
+  emailChangeBusy.value = true;
+  emailChangeError.value = undefined;
+  emailChangeNotice.value = undefined;
+  try {
+    const res = await readJson('/api/account/email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        new_email: newEmail.value.trim(),
+        verification_code: code,
+        ...(props.profile?.has_password ? { current_password: emailChangePassword.value } : {}),
+      }),
+    }) as { profile: AccountProfile };
+    newEmail.value = '';
+    emailChangeCode.value = '';
+    emailChangePassword.value = '';
+    emailChangeNotice.value = 'accountEmailUpdated';
+    emit('profileUpdated', res.profile);
+  } catch (error) {
+    emailChangeError.value = mapAuthError(error);
+  } finally {
+    emailChangeBusy.value = false;
+  }
+}
+
+async function submitLogoutAll() {
+  if (busy.value) return;
+  logoutAllBusy.value = true;
+  sessionError.value = undefined;
+  try {
+    await readJson('/api/account/logout-all', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ include_current: true }),
+    });
+    emit('allSessionsRevoked');
+  } catch (error) {
+    sessionError.value = mapAuthError(error);
+  } finally {
+    logoutAllBusy.value = false;
+  }
+}
+
+async function requestVerificationCode() {
+  if (busy.value || codeBusy.value || codeCooldown.value > 0) return;
+  const trimmedEmail = email.value.trim();
+  if (!trimmedEmail || !trimmedEmail.includes('@')) {
+    formError.value = 'authErrInvalidEmail';
+    formNotice.value = undefined;
+    return;
+  }
+  codeBusy.value = true;
+  formError.value = undefined;
+  formNotice.value = undefined;
+  try {
+    const res = await readJson('/api/auth/register/code', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: trimmedEmail,
+        locale: props.locale,
+      }),
+    }) as { cooldown_s?: number; delivery?: string };
+    startCodeCooldown(res?.cooldown_s ?? 60);
+    formNotice.value = res?.delivery === 'console' ? 'accountCodeSentConsole' : 'accountCodeSent';
+  } catch (error) {
+    formError.value = mapAuthError(error);
+  } finally {
+    codeBusy.value = false;
+  }
 }
 
 async function submitLogin() {
@@ -164,6 +426,12 @@ async function submitLogin() {
 
 async function submitRegister() {
   if (busy.value) return;
+  const code = verificationCode.value.trim();
+  if (props.emailVerificationRequired && !/^\d{6}$/.test(code)) {
+    formError.value = code ? 'authErrCodeInvalid' : 'authErrCodeRequired';
+    formNotice.value = undefined;
+    return;
+  }
   formBusy.value = true;
   formError.value = undefined;
   formNotice.value = undefined;
@@ -175,6 +443,7 @@ async function submitRegister() {
       body: JSON.stringify({
         email: email.value.trim(),
         password: password.value,
+        ...(props.emailVerificationRequired ? { verification_code: code } : {}),
         display_name: displayName.value.trim(),
         callsign: callsign.value.trim(),
         birth_zone: birthZone.value,
@@ -184,6 +453,7 @@ async function submitRegister() {
     }) as { profile?: AccountProfile };
     if (localSeat) await clearLocalCivilization();
     password.value = '';
+    verificationCode.value = '';
     emit('authenticated', res?.profile);
   } catch (error) {
     formError.value = mapAuthError(error);
@@ -330,19 +600,30 @@ function submitDevConnect() {
           <span class="account-pill online">{{ t('accountOnlineBadge') }}</span>
         </div>
         <div class="account-badges">
+          <span v-if="profile?.email_verified" class="account-chip active">
+            {{ t('accountEmailVerified') }}
+          </span>
           <span class="account-chip" :class="{ active: profile?.has_password }">
             {{ profile?.has_password ? t('accountPasswordSet') : t('accountPasswordNotSet') }}
           </span>
           <span v-if="googleEnabled || googleLinked" class="account-chip" :class="{ active: googleLinked }">
             {{ googleLinked ? t('accountGoogleLinked') : t('accountGoogleNotLinked') }}
           </span>
+          <span v-if="activeSessions !== undefined" class="account-chip">
+            {{ t('accountActiveSessions') }}: {{ activeSessions }}
+          </span>
         </div>
-        <p v-if="authNotice || authError" class="status-line" role="status">
-          {{ authError ? t(authError) : authNotice ? t(authNotice) : '' }}
+        <p v-if="authNotice || authError || sessionError" class="status-line" role="status">
+          {{ sessionError ? t(sessionError) : authError ? t(authError) : authNotice ? t(authNotice) : '' }}
         </p>
-        <button id="account-logout" type="button" :disabled="busy" @click="emit('signOut')">
-          {{ t('accountLogout') }}
-        </button>
+        <div class="coordination-actions">
+          <button id="account-logout" type="button" :disabled="busy" @click="emit('signOut')">
+            {{ t('accountLogout') }}
+          </button>
+          <button id="account-logout-all" type="button" :disabled="busy" @click="submitLogoutAll">
+            {{ logoutAllBusy ? t('accountSubmitting') : t('accountLogoutAll') }}
+          </button>
+        </div>
       </div>
 
       <!-- Profile Editor -->
@@ -419,6 +700,64 @@ function submitDevConnect() {
           {{ passwordError ? t(passwordError) : passwordNotice ? t(passwordNotice) : '' }}
         </p>
 
+        <!-- Email Binding / Change -->
+        <div class="account-provider-row">
+          <div class="subblock-title">{{ profile?.email ? t('accountChangeEmail') : t('accountBindEmail') }}</div>
+          <form id="change-email-form" class="stack-form" @submit.prevent="submitEmailChange">
+            <UiField :label="t('accountNewEmail')" for-id="change-email-address">
+              <UiInput
+                id="change-email-address"
+                v-model="newEmail"
+                type="email"
+                autocomplete="email"
+                :placeholder="t('accountEmailPh')"
+                required
+                :disabled="busy"
+              />
+            </UiField>
+            <UiField :label="t('accountEmailCode')" for-id="change-email-code">
+              <div class="account-code-row">
+                <UiInput
+                  id="change-email-code"
+                  v-model="emailChangeCode"
+                  type="text"
+                  inputmode="numeric"
+                  autocomplete="one-time-code"
+                  :maxlength="6"
+                  :placeholder="t('accountEmailCodePh')"
+                  required
+                  :disabled="busy"
+                />
+                <button
+                  id="send-change-email-code"
+                  type="button"
+                  class="account-code-btn"
+                  :disabled="busy || emailChangeCodeBusy || emailChangeCooldown > 0"
+                  @click="requestEmailChangeCode"
+                >
+                  {{ emailChangeCodeBusy ? t('accountSendingCode') : emailChangeCooldown > 0 ? `${t('accountResendCodeIn')} ${emailChangeCooldown}s` : t('accountSendCode') }}
+                </button>
+              </div>
+            </UiField>
+            <UiField v-if="profile?.has_password" :label="t('accountCurrentPassword')" for-id="change-email-password">
+              <UiInput
+                id="change-email-password"
+                v-model="emailChangePassword"
+                type="password"
+                autocomplete="current-password"
+                required
+                :disabled="busy"
+              />
+            </UiField>
+            <button id="confirm-change-email" type="submit" :disabled="busy">
+              {{ emailChangeBusy ? t('accountSubmitting') : t('accountConfirmEmailChange') }}
+            </button>
+          </form>
+          <p v-if="emailChangeError || emailChangeNotice" class="status-line" role="status">
+            {{ emailChangeError ? t(emailChangeError) : emailChangeNotice ? t(emailChangeNotice) : '' }}
+          </p>
+        </div>
+
         <div v-if="googleEnabled" class="account-provider-row">
           <button
             v-if="!googleLinked"
@@ -491,15 +830,80 @@ function submitDevConnect() {
     <template v-else>
       <div v-if="passwordEnabled || googleEnabled" class="subblock stack-form">
         <UiSegmented
-          v-if="passwordEnabled"
+          v-if="passwordEnabled && !resetMode"
           v-model="authMode"
           :options="authModeOptions"
           :aria-label="t('tabAccount')"
           size="sm"
         />
 
+        <!-- Forgot / Reset Password Flow -->
+        <form v-if="passwordEnabled && resetMode" id="account-reset-form" class="stack-form" @submit.prevent="submitPasswordReset">
+          <div class="account-card-head">
+            <div class="subblock-title">{{ t('accountResetTitle') }}</div>
+            <button
+              id="account-back-to-login"
+              type="button"
+              class="account-link-btn"
+              :disabled="busy"
+              @click="resetMode = false; formError = undefined; formNotice = undefined"
+            >
+              {{ t('accountBackToSignIn') }}
+            </button>
+          </div>
+          <UiField :label="t('accountEmail')" for-id="auth-reset-email">
+            <UiInput
+              id="auth-reset-email"
+              v-model="email"
+              type="email"
+              autocomplete="email"
+              :placeholder="t('accountEmailPh')"
+              required
+              :disabled="busy"
+            />
+          </UiField>
+          <UiField :label="t('accountEmailCode')" for-id="auth-reset-code">
+            <div class="account-code-row">
+              <UiInput
+                id="auth-reset-code"
+                v-model="resetCode"
+                type="text"
+                inputmode="numeric"
+                autocomplete="one-time-code"
+                :maxlength="6"
+                :placeholder="t('accountEmailCodePh')"
+                required
+                :disabled="busy"
+              />
+              <button
+                id="auth-send-reset-code"
+                type="button"
+                class="account-code-btn"
+                :disabled="busy || resetCodeBusy || resetCodeCooldown > 0"
+                @click="requestResetCode"
+              >
+                {{ resetCodeBusy ? t('accountSendingCode') : resetCodeCooldown > 0 ? `${t('accountResendCodeIn')} ${resetCodeCooldown}s` : t('accountSendCode') }}
+              </button>
+            </div>
+          </UiField>
+          <UiField :label="t('accountNewPassword')" for-id="auth-reset-password">
+            <UiInput
+              id="auth-reset-password"
+              v-model="resetNewPassword"
+              type="password"
+              autocomplete="new-password"
+              :placeholder="t('accountPasswordPh')"
+              required
+              :disabled="busy"
+            />
+          </UiField>
+          <button id="account-reset-submit" type="submit" class="primary" :disabled="busy || connecting">
+            {{ formBusy ? t('accountSubmitting') : t('accountResetSubmit') }}
+          </button>
+        </form>
+
         <!-- Email / Password Sign-in -->
-        <form v-if="passwordEnabled && authMode === 'login'" id="account-login-form" class="stack-form" @submit.prevent="submitLogin">
+        <form v-else-if="passwordEnabled && authMode === 'login'" id="account-login-form" class="stack-form" @submit.prevent="submitLogin">
           <UiField :label="t('accountEmail')" for-id="auth-login-email">
             <UiInput
               id="auth-login-email"
@@ -521,7 +925,18 @@ function submitDevConnect() {
               :disabled="busy"
             />
           </UiField>
-          <UiCheckbox v-model="remember" :label="t('accountRemember')" :disabled="busy" />
+          <div class="account-login-meta">
+            <UiCheckbox v-model="remember" :label="t('accountRemember')" :disabled="busy" />
+            <button
+              id="account-forgot-password"
+              type="button"
+              class="account-link-btn"
+              :disabled="busy"
+              @click="resetMode = true; formError = undefined; formNotice = undefined"
+            >
+              {{ t('accountForgotPassword') }}
+            </button>
+          </div>
           <button id="account-login-submit" type="submit" class="primary" :disabled="busy || connecting">
             {{ formBusy ? t('accountSubmitting') : t('accountSubmitSignIn') }}
           </button>
@@ -539,6 +954,30 @@ function submitDevConnect() {
               required
               :disabled="busy"
             />
+          </UiField>
+          <UiField v-if="emailVerificationRequired" :label="t('accountEmailCode')" for-id="auth-reg-code">
+            <div class="account-code-row">
+              <UiInput
+                id="auth-reg-code"
+                v-model="verificationCode"
+                type="text"
+                inputmode="numeric"
+                autocomplete="one-time-code"
+                :maxlength="6"
+                :placeholder="t('accountEmailCodePh')"
+                required
+                :disabled="busy"
+              />
+              <button
+                id="auth-send-code"
+                type="button"
+                class="account-code-btn"
+                :disabled="busy || codeBusy || codeCooldown > 0"
+                @click="requestVerificationCode"
+              >
+                {{ codeBusy ? t('accountSendingCode') : codeCooldown > 0 ? `${t('accountResendCodeIn')} ${codeCooldown}s` : t('accountSendCode') }}
+              </button>
+            </div>
           </UiField>
           <UiField :label="t('accountPassword')" for-id="auth-reg-password">
             <UiInput

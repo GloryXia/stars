@@ -10,10 +10,12 @@ export type AuthProvider = z.infer<typeof authProviderSchema>;
 const emailSchema = z.string().trim().min(3).max(320).email().transform(v => v.toLowerCase());
 const passwordSchema = z.string().min(8).max(128).refine(v => v.trim().length > 0, 'INVALID_PASSWORD');
 const optionalLabelSchema = z.string().trim().max(48).transform(v => (v.length > 0 ? v : null));
+export const emailVerificationCodeSchema = z.string().trim().regex(/^\d{6}$/, 'INVALID_VERIFICATION_CODE');
 
 export const accountProfileSchema = z.object({
   account_id: z.string().uuid(),
   email: z.string().email().nullable(),
+  email_verified: z.boolean(),
   display_name: z.string().min(1).max(48).nullable(),
   callsign: z.string().min(1).max(48).nullable(),
   birth_zone: birthZoneSchema,
@@ -27,6 +29,7 @@ export type AccountProfile = z.infer<typeof accountProfileSchema>;
 export const authOptionsSchema = z.object({
   google: z.boolean(),
   password: z.boolean(),
+  email_verification_required: z.boolean(),
   development: z.boolean(),
   resume: z.boolean(),
 }).strict();
@@ -39,9 +42,51 @@ export const localSeatImportSchema = z.object({
 }).strict();
 export type LocalSeatImport = z.infer<typeof localSeatImportSchema>;
 
+export const VERIFICATION_PURPOSES = ['register', 'reset_password', 'change_email'] as const;
+export const verificationPurposeSchema = z.enum(VERIFICATION_PURPOSES);
+export type VerificationPurpose = z.infer<typeof verificationPurposeSchema>;
+
+export const requestRegisterCodeSchema = z.object({
+  email: emailSchema,
+  locale: z.enum(['zh-CN', 'en']).optional(),
+}).strict();
+export type RequestRegisterCodeInput = z.infer<typeof requestRegisterCodeSchema>;
+
+export const requestPasswordResetCodeSchema = z.object({
+  email: emailSchema,
+  locale: z.enum(['zh-CN', 'en']).optional(),
+}).strict();
+export type RequestPasswordResetCodeInput = z.infer<typeof requestPasswordResetCodeSchema>;
+
+export const resetPasswordSchema = z.object({
+  email: emailSchema,
+  verification_code: emailVerificationCodeSchema,
+  new_password: passwordSchema,
+}).strict();
+export type ResetPasswordInput = z.infer<typeof resetPasswordSchema>;
+
+export const requestEmailChangeCodeSchema = z.object({
+  new_email: emailSchema,
+  locale: z.enum(['zh-CN', 'en']).optional(),
+}).strict();
+export type RequestEmailChangeCodeInput = z.infer<typeof requestEmailChangeCodeSchema>;
+
+export const confirmEmailChangeSchema = z.object({
+  new_email: emailSchema,
+  verification_code: emailVerificationCodeSchema,
+  current_password: z.string().min(1).max(128).optional(),
+}).strict();
+export type ConfirmEmailChangeInput = z.infer<typeof confirmEmailChangeSchema>;
+
+export const logoutAllSchema = z.object({
+  include_current: z.boolean().optional(),
+}).strict().optional();
+export type LogoutAllInput = z.infer<typeof logoutAllSchema>;
+
 export const registerAccountSchema = z.object({
   email: emailSchema,
   password: passwordSchema,
+  verification_code: emailVerificationCodeSchema.optional(),
   display_name: optionalLabelSchema.optional(),
   callsign: optionalLabelSchema.optional(),
   birth_zone: birthZoneSchema.optional(),

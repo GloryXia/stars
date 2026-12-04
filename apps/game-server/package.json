@@ -14,10 +14,12 @@
     "@stars/database": "workspace:*",
     "@stars/sim-core": "workspace:*",
     "fastify": "^5.6.2",
+    "nodemailer": "^10.6.3",
     "openid-client": "^6.9.0"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.3.14",
-    "@stars/client-core": "workspace:*"
+    "@stars/client-core": "workspace:*",
+    "@types/nodemailer": "^8.0.2"
   }
 }
