@@ -1,111 +1,486 @@
 <script setup lang="ts">
-import { ref } from 'vue';
-import { SURVEY_WEIGHT_TOTAL, surveyReleaseSchema, type SurveyRelease } from '@stars/contracts';
+import { computed, ref } from 'vue';
+import { ElMessage } from 'element-plus';
+import {
+  Collection,
+  Compass,
+  Document,
+  Expand,
+  Fold,
+  Key,
+  Link,
+  Location,
+  Monitor,
+  Odometer,
+  Operation,
+  Setting,
+  SwitchButton,
+  User,
+} from '@element-plus/icons-vue';
+import { AdminApiClient } from './admin/admin-api.js';
+import AdminOverview from './admin/AdminOverview.vue';
+import MechanicsEditor from './admin/MechanicsEditor.vue';
+import EnumRegistryEditor from './admin/EnumRegistryEditor.vue';
+import ExplorationEditor from './admin/ExplorationEditor.vue';
+import OperationsMonitor from './admin/OperationsMonitor.vue';
 
-const endpoint = '/api/admin/gameplay/exploration';
+export type AdminRoute =
+  | 'overview'
+  | 'mechanics'
+  | 'enums'
+  | 'exploration'
+  | 'ops-seats'
+  | 'ops-sectors'
+  | 'ops-receipts';
+
 const token = ref('');
-const release = ref<SurveyRelease>();
-const selected = ref(0);
-const status = ref('');
-const busy = ref(false);
-const locales = ['zh-CN','en'] as const;
-const regions = ['home','away'] as const;
-const regionLabel = {home:'母星系', away:'外星系'};
-const language = {'zh-CN':'中文', en:'英文'};
-const emptyText = () => ({'zh-CN':'', en:''});
-const emptyOutcome = () => ({id:'', name:emptyText(), description:emptyText(), ancient_ruin:false, home:0, away:0});
-const percent = (weight: number) => weight / (SURVEY_WEIGHT_TOTAL / 100);
-function chance(weight: number) {
-  if (!weight) return '不会发现';
-  return '平均约 ' + (SURVEY_WEIGHT_TOTAL / weight).toLocaleString('zh-CN',{maximumFractionDigits:1}) + ' 次调查出现一次';
-}
-function setWeight(event: Event, outcome: ReturnType<typeof emptyOutcome>, region: typeof regions[number]) {
-  const value = (event.target as HTMLInputElement).valueAsNumber;
-  outcome[region] = Number.isFinite(value)
-    ? Math.min(SURVEY_WEIGHT_TOTAL, Math.max(0, Math.round(value * (SURVEY_WEIGHT_TOTAL / 100))))
-    : 0;
-}
-function addSite() {
-  if (!release.value) return;
-  release.value.catalog.sites.push({id:'',name:emptyText(),outcomes:[{...emptyOutcome(),home:SURVEY_WEIGHT_TOTAL,away:SURVEY_WEIGHT_TOTAL}]});
-  selected.value = release.value.catalog.sites.length - 1;
-}
-function removeSite() {
-  release.value?.catalog.sites.splice(selected.value,1);
-  selected.value = Math.max(0,selected.value-1);
-}
-async function request(publish = false) {
-  if (busy.value) return;
-  if (publish) {
-    const valid = surveyReleaseSchema.safeParse(release.value);
-    if (!valid.success) {
-      const issue = valid.error.issues[0]!;
-      status.value = issue.path.join(' / ') + ' · ' + issue.message;
-      return;
-    }
+const authenticated = ref(false);
+const activeRoute = ref<AdminRoute>('overview');
+const isCollapse = ref(false);
+const busyLogin = ref(false);
+
+const apiBase = (import.meta.env.VITE_ADMIN_API_BASE as string | undefined)?.trim() ?? '';
+const gameClientUrl = (import.meta.env.VITE_GAME_CLIENT_URL as string | undefined)?.trim() ?? '';
+const currentHost = typeof window !== 'undefined' ? window.location.host : '';
+const api = new AdminApiClient(() => token.value, apiBase);
+
+const breadcrumbs = computed<string[]>(() => {
+  switch (activeRoute.value) {
+    case 'overview': return ['控制台总览'];
+    case 'mechanics': return ['玩法配置管理', '机制数值中心'];
+    case 'enums': return ['玩法配置管理', '枚举与文案字典'];
+    case 'exploration': return ['玩法配置管理', '星系调查目录'];
+    case 'ops-seats': return ['运行态与监控', '玩家席位管理'];
+    case 'ops-sectors': return ['运行态与监控', '星域分布统计'];
+    case 'ops-receipts': return ['运行态与监控', '指令回执审计'];
   }
-  busy.value = true;
-  status.value = '';
-  try {
-    const response = await fetch(endpoint,{
-      method:publish ? 'PUT' : 'GET', credentials:'omit', cache:'no-store',
-      headers:{Authorization:'Bearer ' + token.value, ...(publish ? {'Content-Type':'application/json'} : {})},
-      ...(publish ? {body:JSON.stringify(release.value)} : {}),
-    });
-    if (!response.ok) throw new Error(response.status === 409 ? '已有更新版本。请备份当前修改后，重新载入已发布版本。'
-      : response.status === 401 ? '无法验证管理令牌。' : '请求失败（HTTP ' + response.status + '）');
-    release.value = surveyReleaseSchema.parse(await response.json());
-    selected.value = Math.min(selected.value, release.value.catalog.sites.length-1);
-    status.value = publish ? '已发布。新调查将使用此版本。' : '已载入发布版本。';
-  } catch (error) { status.value = error instanceof Error ? error.message : '无法连接服务'; }
-  finally { busy.value = false; }
+});
+
+const opsTab = computed<'seats' | 'sectors' | 'receipts'>(() => {
+  if (activeRoute.value === 'ops-sectors') return 'sectors';
+  if (activeRoute.value === 'ops-receipts') return 'receipts';
+  return 'seats';
+});
+
+function notify(message: string, tone: 'info' | 'ok' | 'err' = 'info') {
+  if (tone === 'ok') ElMessage.success(message);
+  else if (tone === 'err') ElMessage.error(message);
+  else ElMessage.info(message);
 }
+
+function handleNavigate(target: 'mechanics' | 'enums' | 'exploration' | 'ops') {
+  activeRoute.value = target === 'ops' ? 'ops-seats' : target;
+}
+
+function handleMenuSelect(index: string) {
+  activeRoute.value = index as AdminRoute;
+}
+
+function handleOpsTabChange(tab: 'seats' | 'sectors' | 'receipts') {
+  activeRoute.value = tab === 'seats' ? 'ops-seats' : tab === 'sectors' ? 'ops-sectors' : 'ops-receipts';
+}
+
+async function login() {
+  if (busyLogin.value || !token.value.trim()) return;
+  busyLogin.value = true;
+  try {
+    await api.listModules();
+    authenticated.value = true;
+    activeRoute.value = 'overview';
+    notify('已通过管理令牌验证，欢迎进入《光锥之外》后台管理系统。', 'ok');
+  } catch (err) {
+    authenticated.value = false;
+    notify(err instanceof Error ? err.message : '无法连接管理服务', 'err');
+  } finally {
+    busyLogin.value = false;
+  }
+}
+
 function logout() {
-  token.value=''; release.value=undefined; status.value=''; selected.value=0;
+  token.value = '';
+  authenticated.value = false;
+  activeRoute.value = 'overview';
+  notify('已退出管理会话。', 'info');
 }
 </script>
 
 <template>
-  <main>
-    <header><div><p>光锥之外</p><h1>玩法管理</h1></div><button v-if="release" :disabled="busy" @click="logout">退出管理</button></header>
-    <form v-if="!release" class="login" @submit.prevent="request()">
-      <label>管理令牌<input type="password" v-model="token" required autocomplete="off"></label>
-      <button :disabled="busy">进入后台</button>
-    </form>
-    <template v-else>
-      <div class="bar"><h2>星系调查</h2><span>当前发布版本 v{{ release.revision }}</span></div>
-      <p>每处地点仅调查一次。发布后，已生成的日志保留原文。</p>
-      <form @submit.prevent="request(true)">
-        <fieldset :disabled="busy" class="workspace">
-          <nav aria-label="调查地点">
-            <button v-for="(site,i) in release.catalog.sites" type="button" :key="i" :aria-pressed="selected===i" @click="selected=i">{{ site.name['zh-CN'] || '新地点' }}</button>
-            <button type="button" @click="addSite">＋ 添加地点</button>
-          </nav>
-          <section v-for="(site,i) in release.catalog.sites" :key="i" v-show="selected===i">
-            <div class="bar"><h3>调查地点</h3><button type="button" :disabled="release.catalog.sites.length===1" @click="removeSite">移出草稿</button></div>
-            <label>地点标识<input v-model="site.id" placeholder="debris_belt"></label>
-            <div class="pair"><label v-for="lang in locales" :key="lang">{{language[lang]}}名称<input v-model="site.name[lang]"></label></div>
-            <article v-for="(outcome,j) in site.outcomes" :key="j">
-              <div class="bar"><h3>{{outcome.name['zh-CN'] || '新发现'}}</h3><button type="button" :disabled="site.outcomes.length===1" @click="site.outcomes.splice(j,1)">移除发现</button></div>
-              <label>发现标识<input v-model="outcome.id"></label>
-              <label class="toggle"><input type="checkbox" v-model="outcome.ancient_ruin">远古文明遗迹（同一恒星系共用稀有度判定）</label>
-              <div class="pair"><label v-for="lang in locales" :key="lang">{{language[lang]}}标题<input v-model="outcome.name[lang]"></label></div>
-              <div class="pair"><label v-for="lang in locales" :key="lang">{{language[lang]}}日志<textarea v-model="outcome.description[lang]" rows="3"></textarea></label></div>
-              <div class="pair"><label v-for="region in regions" :key="region">{{ regionLabel[region] }}概率（%）
-                <input type="number" min="0" max="100" step="0.00001" :value="percent(outcome[region])" @input="setWeight($event,outcome,region)">
-                <small>{{chance(outcome[region])}}</small></label></div>
-            </article>
-            <button type="button" @click="site.outcomes.push(emptyOutcome())">＋ 添加发现</button>
-            <p>概率合计 <span v-for="region in regions" :key="region">{{ regionLabel[region] }} {{ percent(site.outcomes.reduce((n,o)=>n+o[region],0)) }}%　</span></p>
-          </section>
-        </fieldset>
-        <footer><button type="submit" :disabled="busy">发布调查配置</button><button type="button" :disabled="busy" @click="request()">重新载入已发布版本</button></footer>
-      </form>
-    </template>
-    <p role="status">{{status}}</p>
-  </main>
+  <!-- Login View -->
+  <div v-if="!authenticated" class="login-page">
+    <el-card class="login-card" shadow="always">
+      <div class="login-brand">
+        <div class="brand-mark">光</div>
+        <div>
+          <h1>《光锥之外》后台管理系统</h1>
+          <p>Beyond the Lightcone · Admin Console</p>
+        </div>
+      </div>
+
+      <el-alert
+        v-if="currentHost"
+        :title="`当前管理端主机：${currentHost}`"
+        type="info"
+        :closable="false"
+        show-icon
+        style="margin-bottom: 20px"
+      />
+
+      <el-form label-position="top" @submit.prevent="login">
+        <el-form-item label="管理令牌（GAME_ADMIN_TOKEN）" required>
+          <el-input
+            v-model="token"
+            type="password"
+            size="large"
+            show-password
+            autocomplete="off"
+            placeholder="请输入至少 32 位服务端管理令牌"
+            :prefix-icon="Key"
+            @keyup.enter="login"
+          />
+        </el-form-item>
+        <p class="login-hint">
+          令牌仅保存在当前浏览器页面内存中，刷新或退出后自动清除。
+        </p>
+        <el-button
+          type="primary"
+          size="large"
+          :loading="busyLogin"
+          style="width: 100%; margin-top: 8px"
+          native-type="submit"
+        >
+          {{ busyLogin ? '正在验证令牌…' : '进入后台管理系统' }}
+        </el-button>
+      </el-form>
+    </el-card>
+  </div>
+
+  <!-- Mainstream Admin Layout: Left Dark Sidebar + Right Header & Content -->
+  <el-container v-else class="admin-layout">
+    <el-aside :width="isCollapse ? '64px' : '232px'" class="admin-aside">
+      <div class="aside-logo" :class="{ collapsed: isCollapse }">
+        <span class="logo-badge">光</span>
+        <div v-show="!isCollapse" class="logo-text">
+          <strong>光锥之外</strong>
+          <span>管理后台</span>
+        </div>
+      </div>
+
+      <el-menu
+        :default-active="activeRoute"
+        :default-openeds="['config', 'ops']"
+        :collapse="isCollapse"
+        :collapse-transition="false"
+        background-color="#001529"
+        text-color="#b7c3d0"
+        active-text-color="#ffffff"
+        class="admin-menu"
+        @select="handleMenuSelect"
+      >
+        <el-menu-item index="overview">
+          <el-icon><Odometer /></el-icon>
+          <template #title>控制台总览</template>
+        </el-menu-item>
+
+        <el-sub-menu index="config">
+          <template #title>
+            <el-icon><Setting /></el-icon>
+            <span>玩法配置管理</span>
+          </template>
+          <el-menu-item index="mechanics">
+            <el-icon><Operation /></el-icon>
+            <template #title>机制数值中心</template>
+          </el-menu-item>
+          <el-menu-item index="enums">
+            <el-icon><Collection /></el-icon>
+            <template #title>枚举与文案字典</template>
+          </el-menu-item>
+          <el-menu-item index="exploration">
+            <el-icon><Compass /></el-icon>
+            <template #title>星系调查目录</template>
+          </el-menu-item>
+        </el-sub-menu>
+
+        <el-sub-menu index="ops">
+          <template #title>
+            <el-icon><Monitor /></el-icon>
+            <span>运行态与监控</span>
+          </template>
+          <el-menu-item index="ops-seats">
+            <el-icon><User /></el-icon>
+            <template #title>玩家席位管理</template>
+          </el-menu-item>
+          <el-menu-item index="ops-sectors">
+            <el-icon><Location /></el-icon>
+            <template #title>星域分布统计</template>
+          </el-menu-item>
+          <el-menu-item index="ops-receipts">
+            <el-icon><Document /></el-icon>
+            <template #title>指令回执审计</template>
+          </el-menu-item>
+        </el-sub-menu>
+      </el-menu>
+    </el-aside>
+
+    <el-container class="admin-right">
+      <el-header class="admin-header" height="56px">
+        <div class="header-left">
+          <el-button
+            text
+            class="collapse-btn"
+            :aria-label="isCollapse ? '展开菜单' : '折叠菜单'"
+            @click="isCollapse = !isCollapse"
+          >
+            <el-icon :size="18">
+              <Expand v-if="isCollapse" />
+              <Fold v-else />
+            </el-icon>
+          </el-button>
+          <el-breadcrumb separator="/">
+            <el-breadcrumb-item>后台管理</el-breadcrumb-item>
+            <el-breadcrumb-item v-for="crumb in breadcrumbs" :key="crumb">{{ crumb }}</el-breadcrumb-item>
+          </el-breadcrumb>
+        </div>
+
+        <div class="header-right">
+          <el-tag v-if="currentHost" size="small" effect="plain" type="info">{{ currentHost }}</el-tag>
+          <el-button
+            v-if="gameClientUrl"
+            tag="a"
+            :href="gameClientUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+            size="small"
+            :icon="Link"
+          >
+            打开游戏端
+          </el-button>
+          <el-tag size="small" type="success" effect="light">管理员已认证</el-tag>
+          <el-button size="small" plain :icon="SwitchButton" @click="logout">退出管理</el-button>
+        </div>
+      </el-header>
+
+      <el-main class="admin-main">
+        <AdminOverview
+          v-if="activeRoute === 'overview'"
+          :api="api"
+          @navigate="handleNavigate"
+          @notify="notify"
+        />
+        <MechanicsEditor
+          v-else-if="activeRoute === 'mechanics'"
+          :api="api"
+          @notify="notify"
+        />
+        <EnumRegistryEditor
+          v-else-if="activeRoute === 'enums'"
+          :api="api"
+          @notify="notify"
+        />
+        <ExplorationEditor
+          v-else-if="activeRoute === 'exploration'"
+          :api="api"
+          @notify="notify"
+        />
+        <OperationsMonitor
+          v-else
+          :api="api"
+          :active-tab="opsTab"
+          @update:active-tab="handleOpsTabChange"
+          @notify="notify"
+        />
+      </el-main>
+    </el-container>
+  </el-container>
 </template>
 
 <style>
-*{box-sizing:border-box}body{margin:0;color:#dce7ed;background:#101820;font:15px/1.5 system-ui,sans-serif}main{max-width:1100px;margin:auto;padding:28px clamp(16px,4vw,50px)}header,.bar,footer{display:flex;align-items:center;justify-content:space-between;gap:12px}header{border-bottom:1px solid #405362;padding-bottom:16px}h1,h2,h3,p{margin:0}h2{margin-top:20px}p,small,label,span{color:#b2c6cf}label{display:grid;gap:4px;margin:9px 0}button,input,textarea{font:inherit;color:inherit;border:1px solid #516675;background:#14222d;border-radius:4px;padding:8px 12px}button{cursor:pointer}button:disabled{opacity:.5}button[aria-pressed=true],button[type=submit]{border-color:#81c7ca;color:#a2e1dc}input,textarea{width:100%;min-width:0}.workspace{border:0;padding:0;margin:24px 0;display:grid;grid-template-columns:180px minmax(0,1fr);gap:26px}.pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}nav{display:flex;flex-direction:column;align-self:start;gap:8px}article{border-top:1px solid #405362;padding:18px 0}.toggle{display:flex;align-items:center;gap:8px}.toggle input{width:auto}.login{max-width:460px;margin:28px 0}footer{justify-content:flex-start;border-top:1px solid #405362;padding:16px 0}section>p{margin-top:10px}button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid #81c7ca}@media(max-width:650px){.workspace,.pair{grid-template-columns:1fr}nav{flex-direction:row;flex-wrap:wrap}.pair{gap:0}}
+html, body, #app {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: #f0f2f5;
+  color: #1f2937;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+* {
+  box-sizing: border-box;
+}
+code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+/* Login Screen */
+.login-page {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: linear-gradient(135deg, #001529 0%, #0d2b45 55%, #163e5c 100%);
+}
+.login-card {
+  width: min(440px, 100%);
+  border-radius: 10px;
+}
+.login-brand {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 22px;
+}
+.brand-mark {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #1677ff, #0958d9);
+  color: #fff;
+  font-size: 20px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+.login-brand h1 {
+  margin: 0;
+  font-size: 19px;
+  color: #111827;
+}
+.login-brand p {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: #6b7280;
+}
+.login-hint {
+  margin: 0 0 12px;
+  font-size: 12px;
+  color: #6b7280;
+}
+
+/* Main Admin Layout */
+.admin-layout {
+  height: 100vh;
+  overflow: hidden;
+}
+.admin-aside {
+  background: #001529;
+  transition: width 0.2s ease;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-shadow: 2px 0 8px rgba(0, 21, 41, 0.16);
+  z-index: 10;
+}
+.aside-logo {
+  height: 56px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 18px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  flex-shrink: 0;
+}
+.aside-logo.collapsed {
+  justify-content: center;
+  padding: 0;
+}
+.logo-badge {
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
+  background: #1677ff;
+  color: #ffffff;
+  font-weight: 700;
+  font-size: 15px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+.logo-text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.logo-text strong {
+  color: #ffffff;
+  font-size: 15px;
+  letter-spacing: 0.03em;
+}
+.logo-text span {
+  color: #8c9fb5;
+  font-size: 11px;
+}
+.admin-menu {
+  border-right: 0 !important;
+  flex: 1;
+  overflow-y: auto;
+}
+.admin-menu .el-menu-item.is-active {
+  background-color: #1677ff !important;
+}
+
+.admin-right {
+  min-width: 0;
+  height: 100vh;
+  overflow: hidden;
+}
+.admin-header {
+  background: #ffffff;
+  border-bottom: 1px solid #e5e7eb;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 20px;
+  gap: 12px;
+  flex-shrink: 0;
+}
+.header-left,
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.collapse-btn {
+  padding: 6px !important;
+}
+.admin-main {
+  background: #f0f2f5;
+  padding: 18px 20px 32px;
+  overflow-y: auto;
+}
+
+/* Shared page utility classes */
+.page-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 1480px;
+}
+.page-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.page-title-block h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  color: #111827;
+}
+.page-title-block p {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: #6b7280;
+}
+.toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
 </style>

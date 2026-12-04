@@ -10,11 +10,12 @@ import {
 import { SimError } from './errors.js';
 import { stabilityStateSchema,createStability,sampleStability,projectStability,stabilitySignature,stabilityNetwork } from './stability.js';
 import { growthStateSchema,createGrowth,kAt,resetSlope,sampleXi,advanceNoise,segmentPoints,humanReferenceRate,humanReferencePoints,GROWTH_STEP_MS,type GrowthOptions } from './growth.js';
+import { activeMechanics } from './runtime-config.js';
 
 const nonnegative = z.number().finite().nonnegative();
 const integer = nonnegative.int().max(Number.MAX_SAFE_INTEGER);
 const YEAR_MS = SIM_SECONDS_PER_YEAR * 1000;
-const GRID_PARTS_PER_IMPACT_T=7;
+export const GRID_PARTS_PER_IMPACT_T=7;
 const REBUILD_MS_PER_T=2*YEAR_MS;
 export const BASE_EXTRACTION_SHARE=0.25;
 const RAW_CAPACITY_T=60;
@@ -30,6 +31,7 @@ export const evolutionInputsSchema = z.object({
   i_sci:z.number().finite().min(0.90).max(1.10),
 }).strict();
 export const evolutionStateSchema = z.object({
+  habitat:z.object({residents:integer.positive(),ambient_k:z.number().finite().positive(),required_w:nonnegative}).strict().optional(),
   power_meter:z.object({reference_k:z.number().finite().refine(k=>Number.isFinite(10**(6+10*k)) && 10**(6+10*k)>0),lost_main_units:nonnegative}).strict().optional(),
   home_facilities:homeFacilitiesSchema.optional(),
   swarm:z.object({host:z.string(),power:nonnegative.default(0),batches:z.array(dysonBatchSchema.extend({loss_report_year:nonnegative.optional()}))}).strict().optional(),
@@ -135,28 +137,56 @@ export function generatingCapacity(state:EvolutionState,mainOnline=!state.grid_r
     industry_capacity:installedCapacity(installed?.workshop.installed_t??0,state.capability_points?.industry),
   };
 }
-// Signed power at the storage terminals. The scheduler closes this segment at full or empty.
+function wattsPerUnit(state: EvolutionState) {
+  return 10 ** (6 + 10 * state.power_meter!.reference_k);
+}
+function habitatLoad(state: EvolutionState) {
+  return state.habitat && state.power_meter ? state.habitat.required_w / wattsPerUnit(state) : 0;
+}
+// Storage and production consume the same supply left after habitat support.
 function storageFlow(state:EvolutionState,generation=generatingCapacity(state)) {
   const bank=state.storage;
   if (!bank) return 0;
   const rating=storageRating(state.home_facilities?.energy_storage?.installed_t??0);
-  const {power_capacity:power,industry_capacity:load}=generation;
-  if (state.grid_repair) return bank.stored>0 ? -Math.min(rating.converter,Math.max(0,load-power)) : 0;
-  return bank.stored<rating.capacity ? Math.min(rating.converter,Math.max(power-load,power*bank.charge_fraction)) : 0;
+  const supply = generation.power_capacity;
+  const habitat = habitatLoad(state);
+  const productionSupply = Math.max(0, supply - habitat);
+  const shortage = state.grid_repair ? habitat + generation.industry_capacity - supply : habitat - supply;
+  if (shortage > 0 && bank.stored > 0) return -Math.min(rating.converter, shortage);
+  if (state.grid_repair || bank.stored >= rating.capacity) return 0;
+  return Math.min(rating.converter, productionSupply,
+    Math.max(productionSupply - generation.industry_capacity, supply * bank.charge_fraction));
 }
 function homeCapacity(state:EvolutionState) {
   const gen=generatingCapacity(state);
-  return {...gen,power_capacity:gen.power_capacity-storageFlow(state,gen)};
+  return {...gen,power_capacity:Math.max(0,gen.power_capacity-storageFlow(state,gen)-habitatLoad(state))};
 }
-// Grid units and stored power-years share a fixed watt scale for the lifetime of the seat.
+// All rates here use the same cradle reference unit. Only the public reading converts to W and Wh.
 function localPower(state:EvolutionState) {
-  const gen=generatingCapacity(state);
-  const flow=storageFlow(state,gen);
-  const online=state.halted_sim_ms===null;
-  const available=online ? gen.power_capacity+Math.max(0,-flow) : 0;
-  const lineLoad=Math.min(gen.power_capacity-flow,gen.industry_capacity);
-  const used=online ? Math.min(available,lineLoad+Math.max(0,flow)) : 0;
-  return {available,used};
+  const gen = generatingCapacity(state);
+  const online = state.halted_sim_ms === null;
+  const generated = online ? gen.power_capacity : 0;
+  const flow = online ? storageFlow(state,gen) : 0;
+  const charging = Math.max(0,flow), discharging = Math.max(0,-flow);
+  const available = generated + discharging;
+  const habitat = Math.min(available, habitatLoad(state));
+  const production = Math.min(gen.industry_capacity, Math.max(0, available - habitat - charging));
+  const used = Math.min(available, habitat + production + charging);
+  return {available,used,generated,charging,discharging,production,habitat,unused:available-used};
+}
+
+function energyBalance(state: EvolutionState, now: number) {
+  const rates = localPower(state);
+  const unit = wattsPerUnit(state);
+  const unitWh = unit * (SIM_SECONDS_PER_YEAR / 3600);
+  const rating = storageRating(state.home_facilities?.energy_storage?.installed_t ?? 0);
+  return {
+    generated_w: rates.generated * unit, production_w: rates.production * unit,
+    charging_w: rates.charging * unit, discharging_w: rates.discharging * unit, unused_w: rates.unused * unit,
+    stored_wh: state.storage ? storedEnergy(state, now) * unitWh : 0, capacity_wh: rating.capacity * unitWh,
+    ...(state.habitat && state.halted_sim_ms === null && {habitat: {...state.habitat,
+      supplied_w: rates.habitat >= habitatLoad(state) ? state.habitat.required_w : rates.habitat * unit}}),
+  };
 }
 
 export function powerReading(state:EvolutionState) {
@@ -246,7 +276,8 @@ function commitGridRepair(state:EvolutionState,now:number) {
 function rebuildRemainingTonnes(state:EvolutionState,now:number) {
   const repair=state.grid_repair;
   if (!repair?.rebuild_left_ms) return 0;
-  return Math.max(0,repair.rebuild_left_ms-(now-repair.at_ms)*gridRepairRate(state))/REBUILD_MS_PER_T;
+  const rebuildMsPerT = activeMechanics().construction.rebuild_years_per_t * YEAR_MS;
+  return Math.max(0,repair.rebuild_left_ms-(now-repair.at_ms)*gridRepairRate(state))/rebuildMsPerT;
 }
 function commitLocalProduction(state:EvolutionState,now:number) {
   const growth=state.growth!;
@@ -263,7 +294,7 @@ export function interruptHomeGrid(state:EvolutionState,now:number,stars:number) 
   const plant=state.home_facilities!;
   const independent=islandPowerCapacity(plant.island_power!.installed_t,state.capability_points?.energy);
   const normal=generatingCapacity(state,true);
-  const demand=Math.min(normal.power_capacity,normal.industry_capacity);
+  const demand=Math.min(normal.power_capacity,normal.industry_capacity + habitatLoad(state));
   commitGridLoads(state,now);
   commitStorage(state,now);
   commitGridRepair(state,now);
@@ -271,13 +302,15 @@ export function interruptHomeGrid(state:EvolutionState,now:number,stars:number) 
   const outstanding=previous?.rebuild_left_ms??0;
   let rebuildWork=0;
   if (state.grid_spares_t!==undefined) {
-    const required=GRID_PARTS_PER_IMPACT_T+outstanding/REBUILD_MS_PER_T;
+    const cfg = activeMechanics().construction;
+    const rebuildMsPerT = cfg.rebuild_years_per_t * YEAR_MS;
+    const required=cfg.grid_parts_per_impact_t+outstanding/rebuildMsPerT;
     const reserved=Math.min(required,state.grid_spares_t);
     const depot=state.home_freight!;
     const fromDepot=Math.min(required-reserved,depot.stock);
     state.grid_spares_t-=reserved;
     depot.stock-=fromDepot;
-    rebuildWork=(required-reserved-fromDepot)*REBUILD_MS_PER_T;
+    rebuildWork=(required-reserved-fromDepot)*rebuildMsPerT;
   }
   state.grid_repair={at_ms:now,work_left_ms:(previous?.work_left_ms??0)-outstanding+14*YEAR_MS+rebuildWork,
     ...(state.grid_spares_t!==undefined && {rebuild_left_ms:rebuildWork})};
@@ -387,16 +420,18 @@ function nextRequestedLevel(state:EvolutionState,dimension:EvolutionDimension):n
     (state.active_construction?.dimension===dimension ? 1 : 0);
 }
 function projectCost(state:EvolutionState,dimension:EvolutionDimension,level:number,unitMass?:number) {
-  if (isHomeFacility(dimension)) return {points:0,materials:unitMass??FACILITY_REFERENCE_T};
+  const cfg = activeMechanics().construction;
+  if (isHomeFacility(dimension)) return {points:0,materials:unitMass??cfg.facility_reference_t};
   if (state.construction_economy==='materials_v1') {
-    const materials=dimension==='world_up' ? 20 : TECH_MATERIALS_T[level-1]!;
+    const materials=dimension==='world_up' ? 20 : cfg.tech_materials_t[level-1]!;
     return {points:0,materials};
   }
   return {points:dimension==='world_up' ? 0 : 2 ** (level-1),materials:0};
 }
 function durationMs(state:EvolutionState,dimension:EvolutionDimension,level:number,unitMass?:number):number {
-  if (isHomeFacility(dimension)) return facilityNominalMs(unitMass??FACILITY_REFERENCE_T,state.inputs.p_pop);
-  const years = dimension==='world_up' ? 30 : TECH_YEARS[level-1]!;
+  const cfg = activeMechanics().construction;
+  if (isHomeFacility(dimension)) return facilityNominalMs(unitMass??cfg.facility_reference_t,state.inputs.p_pop);
+  const years = dimension==='world_up' ? 30 : cfg.tech_years[level-1]!;
   const speed = state.inputs.p_pop * (dimension==='world_up' ? 1 : state.inputs.i_sci);
   return Math.ceil(years * YEAR_MS / speed);
 }
@@ -609,7 +644,7 @@ export function transferRepairParts(state:EvolutionState,tonnes:number,now:numbe
   if (supplied && repair) {
     commitGridRepair(state,now);
     const outstanding=repair.rebuild_left_ms!;
-    const savedWork=Math.min(outstanding,supplied*REBUILD_MS_PER_T);
+    const savedWork=Math.min(outstanding,supplied*activeMechanics().construction.rebuild_years_per_t*YEAR_MS);
     repair.rebuild_left_ms=outstanding-savedWork;
     repair.work_left_ms-=savedWork;
   }
@@ -811,7 +846,7 @@ export function endSwarmAt(state:EvolutionState,host:string,year:number,reportYe
     batch.loss_report_year=reportYear;
   }
 }
-export function relocateSwarm(state:EvolutionState, host:string, now:number, destroyed:boolean) {
+export function relocateCoreFacilities(state:EvolutionState, host:string, now:number, destroyed:boolean, habitat?:EvolutionState['habitat']) {
   const swarm=state.swarm;
   if (!swarm || swarm.host===host) return;
   commitGridLoads(state,now);
@@ -819,6 +854,7 @@ export function relocateSwarm(state:EvolutionState, host:string, now:number, des
   if (destroyed) endSwarmAt(state,swarm.host,now/YEAR_MS);
   state.build_queue=state.build_queue.filter(item=>!item.dyson);
   if (state.active_construction?.dyson) state.active_construction=null;
+  if (habitat) state.habitat = habitat;
   swarm.host=host;
   updateSwarmPower(state);
   updateCompletion(state);
@@ -853,7 +889,7 @@ export function projectEvolution(state:EvolutionState,now:number,confirmedStars=
       independent_capacity:islandPowerCapacity(state.home_facilities.island_power.installed_t,state.capability_points?.energy),
       ...(state.storage && {storage:{stored_power_years:storedEnergy(state,now),capacity_power_years:storageRating(state.home_facilities.energy_storage!.installed_t).capacity,
         charge_fraction:state.storage.charge_fraction,net_charge_power:state.halted_sim_ms===null ? storageFlow(state) : 0}}),
-      ...(state.grid_spares_t!==undefined && {spares:{reserved_t:state.grid_spares_t,rebuild_remaining_t:rebuildRemainingTonnes(state,now),required_per_impact_t:GRID_PARTS_PER_IMPACT_T}}),
+      ...(state.grid_spares_t!==undefined && {spares:{reserved_t:state.grid_spares_t,rebuild_remaining_t:rebuildRemainingTonnes(state,now),required_per_impact_t:activeMechanics().construction.grid_parts_per_impact_t}}),
       ...(state.grid_last_restored_ms!==undefined && {last_restored_sim_s:state.grid_last_restored_ms/1000}),
       main_grid_online:!state.grid_repair,repair_remaining_sim_s:state.grid_repair && state.halted_sim_ms===null && Number.isFinite(gridRestorationTime(state)) ? (gridRestorationTime(state)-now)/1000 : null,
     }}),
@@ -867,7 +903,7 @@ export function projectEvolution(state:EvolutionState,now:number,confirmedStars=
       p_pop:state.inputs.p_pop, i_sci:state.inputs.i_sci, s_org:state.stability.s_org,
     }} : {}),
     k_value:k,
-    ...(power && {local_power:{available_w:power.available_w,used_w:power.used_w}}),
+    ...(power && {energy_balance:energyBalance(state,now),local_power:{available_w:power.available_w,used_w:power.used_w}}),
     n_eff_stars:confirmedStars,stage:confirmedStars>1?'multi_star' as const:state.n_worlds>1?'multi_planet' as const:'single_planet' as const,
     ...(state.progression_model && {progression_model:state.progression_model}),n_worlds:state.n_worlds,tech_levels_5:state.tech_levels_5,
     active_construction:active ? {dimension:active.dimension,...(active.dyson && {dyson:active.dyson}),target_level:active.target_level,...(active.unit_mass_t!==undefined && {unit_mass_t:active.unit_mass_t}),rem_sim_s:remaining,rem_real_s:remaining===null?null:remaining/KAPPA_T,

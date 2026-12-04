@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { coordinationControls, type expeditionRoute } from '@stars/client-core';
-import { SIM_SECONDS_PER_YEAR, stationFreightStock, type PublicCatalog, type SeatViewProjection, type SurveySite } from '@stars/contracts';
+import { SIM_SECONDS_PER_YEAR, stationFreightStock, stationAllocatableStock, type PublicCatalog, type SeatViewProjection, type SurveySite } from '@stars/contracts';
 import type { Locale, TranslationKey } from '@stars/i18n';
 import SurveyPanel from './SurveyPanel.vue';
 import { UiCheckbox } from './ui/index.js';
@@ -43,6 +43,7 @@ const sheetExpanded = ref(false);
 watch(() => props.selected, () => { inspectorTab.value = 'overview'; sheetExpanded.value = false; });
 
 const telemetry = computed(() => props.view?.['self.telemetry']);
+const species = computed(() => telemetry.value?.species);
 const homeFreight = computed(() => props.view?.['self.network'].home_freight);
 const raw = computed(() => homeFreight.value?.feedstock);
 const extractionInput = ref('');
@@ -100,7 +101,7 @@ const worldsNow = computed(() => telemetry.value?.n_worlds ?? 1);
 const persistLv = computed(() => telemetry.value?.tech_levels_5.persist ?? 0);
 
 const eligibleStation = computed(() => !!accessBook.value && props.selected !== coreId.value && !!report.value && ['confirmed', 'detached_autonomous'].includes(starStatus.value));
-const canAbandon = computed(() => !!props.selected && props.selected !== coreId.value && !!report.value && ['confirmed', 'detached_autonomous'].includes(starStatus.value));
+const canAbandon = computed(() => !report.value?.local_government && !!props.selected && props.selected !== coreId.value && !!report.value && ['confirmed', 'detached_autonomous'].includes(starStatus.value));
 const stationStock = computed(() => {
   const id = props.selected;
   const net = props.view?.['self.network'];
@@ -110,6 +111,7 @@ const stationStock = computed(() => {
 
 function nodeStatusFor(id: string): TranslationKey {
   const rep = props.view?.['self.network'].nodes.find(n => n.node_id === id);
+  if (rep?.local_government) return 'independentPolity';
   if (rep) return rep.last_confirmed_status;
   const req = props.view?.['self.network'].pending_frontier_requests.filter(r => r.target_node_id === id).at(-1);
   return req?.status ?? 'catalog';
@@ -247,7 +249,19 @@ const yearShort = (seconds: number) => `T+ ${(seconds / SIM_SECONDS_PER_YEAR).to
     <div v-if="telemetry?.birth_k !== undefined || telemetry?.birth_traits" class="subblock">
       <div class="subblock-title">{{ t('birthTraits') }}</div>
       <dl class="readouts">
-        <div v-if="telemetry?.birth_k !== undefined"><dt>{{ t('startingDevelopment') }}</dt><dd>K {{ telemetry.birth_k.toFixed(4) }}</dd></div>
+        <div v-if="species" class="subblock">
+      <div class="subblock-title">{{ t('speciesProfile') }} · G{{ view?.civ_gen }}</div>
+      <dl class="readouts">
+        <div><dt>{{ t('speciesOrigin') }}</dt><dd>{{ species.origin_node_id }}</dd></div>
+        <div><dt>{{ t('nativeMedium') }}</dt><dd>{{ t(species.native_medium === 'water' ? 'aquaticHabitat' : 'airHabitat') }}</dd></div>
+        <div><dt>{{ t('nativeTemperature') }}</dt><dd>{{ species.habitat_temperature_k }} K</dd></div>
+        <div><dt>{{ t('comfortRange') }}</dt><dd>{{ species.comfort_min_k }}–{{ species.comfort_max_k }} K</dd></div>
+        <div><dt>{{ t('individualMetabolism') }}</dt><dd>{{ species.metabolic_power_w }} W</dd></div>
+        <div><dt>{{ t('generationInterval') }}</dt><dd>{{ species.generation_years }} {{ t('simYearUnit') }}</dd></div>
+      </dl>
+    </div>
+
+    <div v-if="telemetry?.birth_k !== undefined"><dt>{{ t('startingDevelopment') }}</dt><dd>K {{ telemetry.birth_k.toFixed(4) }}</dd></div>
         <template v-if="telemetry?.birth_traits">
           <div><dt>{{ t('birthLabor') }}</dt><dd>{{ (100 * telemetry.birth_traits.p_pop).toFixed(1) }}%</dd></div>
           <div><dt>{{ t('birthResearch') }}</dt><dd>{{ (100 * telemetry.birth_traits.i_sci).toFixed(1) }}%</dd></div>
@@ -281,8 +295,8 @@ const yearShort = (seconds: number) => `T+ ${(seconds / SIM_SECONDS_PER_YEAR).to
 
     <div class="inspector-body">
       <template v-if="inspectorTab === 'overview'">
-        <p id="node-state" class="node-state" :data-state="starStatus">{{ t(starStatus) }}</p>
-        <p id="node-description" class="meta-line">{{ t(hints[starStatus] ?? 'catalogHint') }}</p>
+        <p id="node-state" class="node-state" :data-state="starStatus">{{ t(report?.local_government ? 'independentPolity' : starStatus) }}</p>
+        <p id="node-description" class="meta-line">{{ t(report?.local_government ? 'independentPolityHint' : hints[starStatus] ?? 'catalogHint') }}</p>
 
         <!-- Signature Light-Letter Postmark Card (§9.2) -->
         <div class="postmark-block">
@@ -300,6 +314,7 @@ const yearShort = (seconds: number) => `T+ ${(seconds / SIM_SECONDS_PER_YEAR).to
           </div>
 
           <dl class="readouts compact-readouts">
+            <div v-if="species && report?.founding_species_id === species.species_id"><dt>{{ t('foundingSpecies') }}</dt><dd>G{{ view?.civ_gen }} · {{ species.origin_node_id }}</dd></div>
             <div><dt>{{ t('sampled') }}</dt><dd id="sampled">{{ report ? `${yearShort(report.t_source_sim_s)} ${t('simYearUnit')}` : t('unknown') }}</dd></div>
             <div><dt>{{ t('arrived') }}</dt><dd id="arrived">{{ report ? `${yearShort(report.t_arrive_sim_s)} ${t('simYearUnit')}` : '—' }}</dd></div>
             <div><dt>{{ t('age') }}</dt><dd id="report-age">{{ reportAgeYr !== undefined ? `${reportAgeYr.toFixed(1)} ${t('simYearUnit')}` : '—' }}</dd></div>
@@ -356,6 +371,8 @@ const yearShort = (seconds: number) => `T+ ${(seconds / SIM_SECONDS_PER_YEAR).to
         <p class="meta-line">{{ t(agreement?.survey_received ? 'stationSurveyReceived' : 'stationSurveyAbsent') }}</p>
         <dl class="readouts">
           <div v-if="stationStock !== undefined"><dt>{{ t('stationEstimatedStock') }}</dt><dd>{{ tonnes.format(stationStock) }} t</dd></div>
+          <div v-if="report?.local_government"><dt>{{ t('localRepairReserve') }}</dt><dd>{{ tonnes.format(report.local_government.repair_reserve_t) }} t</dd></div>
+          <div v-if="agreement?.dispatch?.approval"><dt>{{ t('approvedRequest') }}</dt><dd>{{ tonnes.format(agreement.dispatch.approval.offered_t) }} / {{ tonnes.format(agreement.dispatch.approval.requested_t) }} t</dd></div>
           <div v-if="agreement?.dispatch"><dt>{{ t('authorizedFreight') }}</dt><dd>{{ tonnes.format(nowSim < agreement.dispatch.valid_until_sim_s ? agreement.dispatch.remaining_t : 0) }} t</dd></div>
           <div v-if="agreement?.dispatch"><dt>{{ t('accessExpiry') }}</dt><dd>{{ yearShort(agreement.dispatch.valid_until_sim_s) }} {{ t('simYearUnit') }}</dd></div>
         </dl>
@@ -375,8 +392,8 @@ const yearShort = (seconds: number) => `T+ ${(seconds / SIM_SECONDS_PER_YEAR).to
         </form>
 
         <div v-if="agreement?.construction && nowSim < agreement.construction.valid_until_sim_s" class="coordination-actions">
-          <button type="button" :disabled="!writable || (stationStock ?? 0) < 20" @click="emit('remoteBuild', star.catalog_id, 'power_plant')">{{ t('buildRemotePower') }}</button>
-          <button type="button" :disabled="!writable || (stationStock ?? 0) < 20" @click="emit('remoteBuild', star.catalog_id, 'workshop')">{{ t('buildRemoteWorkshop') }}</button>
+          <button type="button" :disabled="!writable || stationAllocatableStock(stationStock ?? 0,report?.local_government) < 20" @click="emit('remoteBuild', star.catalog_id, 'power_plant')">{{ t('buildRemotePower') }}</button>
+          <button type="button" :disabled="!writable || stationAllocatableStock(stationStock ?? 0,report?.local_government) < 20" @click="emit('remoteBuild', star.catalog_id, 'workshop')">{{ t('buildRemoteWorkshop') }}</button>
         </div>
       </template>
 

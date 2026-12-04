@@ -129,9 +129,16 @@ describe('9,999 galactic sector registry and A1-A3 / B1b-B4 cataclysms', () => {
     scheduleCataclysmEvent(state, {
       kind: 'b4', event_id: 'b4:near-cradle', xyz: [-0.5, 0, 0], emit_sim_s: 10 * SIM_SECONDS_PER_YEAR, d_ref_ly: 8,
     });
+    const foundingProfile = structuredClone(state.species!);
     const afterHandover = advanceToRealSeconds(state, 11 * 60);
     expect(afterHandover['extinction.report'].extinct).toBe(false);
     expect(afterHandover['self.telemetry'].core_node_id).toBe('B');
+    expect(afterHandover['self.telemetry'].species).toEqual(foundingProfile);
+    expect(foundingProfile.origin_node_id).toBe('A');
+    expect(afterHandover['self.telemetry'].energy_balance?.habitat?.ambient_k)
+      .not.toBe(foundingProfile.habitat_temperature_k);
+    expect(afterHandover['self.network'].nodes.map(node => node.founding_species_id))
+      .toEqual([foundingProfile.species_id, foundingProfile.species_id]);
     expect(afterHandover['self.network'].nodes.find(n => n.node_id === 'A')?.last_confirmed_status).toBe('destroyed');
     expect(afterHandover['self.network'].nodes.find(n => n.node_id === 'B')?.last_confirmed_status).toBe('confirmed');
     expect(afterHandover['self.telemetry'].achievements?.some(a => a.id === 'steady_survivor')).toBe(true);

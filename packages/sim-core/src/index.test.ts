@@ -261,7 +261,7 @@ describe('station access agreements',()=>{
     expect(granted['self.exploration']?.systems).toEqual(['A','B']);
     expect(granted['self.network'].station_access?.B).toEqual({
       survey_received:true, last_reply_sim_s:52*SIM_SECONDS_PER_YEAR,
-      dispatch:{remaining_t:8, valid_until_sim_s:58*SIM_SECONDS_PER_YEAR},
+      dispatch:{remaining_t:8, valid_until_sim_s:58*SIM_SECONDS_PER_YEAR,approval:{requested_t:50,offered_t:8,decided_sim_s:48*SIM_SECONDS_PER_YEAR}},
     });
 
     advanceToRealSeconds(silent,3239.999);
@@ -275,13 +275,13 @@ describe('station access agreements',()=>{
     // An early request only grants 8 t (insufficient for 30 ly-yr B->D flight), and can be renegotiated while still active.
     acceptCommand(state,command(state,2,{type:'request_station_access',node_id:'B',dispatch_t:50,share_survey:false,term_years:100}));
     advanceToRealSeconds(state,52*60);
-    expect(projectSeat(state)['self.network'].station_access?.B?.dispatch).toEqual({remaining_t:8,valid_until_sim_s:148*SIM_SECONDS_PER_YEAR});
+    expect(projectSeat(state)['self.network'].station_access?.B?.dispatch).toEqual({remaining_t:8,valid_until_sim_s:148*SIM_SECONDS_PER_YEAR,approval:{requested_t:50,offered_t:8,decided_sim_s:48*SIM_SECONDS_PER_YEAR}});
     advanceToRealSeconds(state,70*60); // B has accumulated 52 t since year 44.
     acceptCommand(state,command(state,3,{type:'request_station_access',node_id:'B',dispatch_t:45,share_survey:true,term_years:20}));
     const customSurvey = {revision:7,catalog:{sites:[{id:'ring_gap',name:{'zh-CN':'环缝','en':'Ring gap'},outcomes:[{id:'dust',name:{'zh-CN':'尘埃','en':'Dust'},description:{'zh-CN':'微粒','en':'Grains'},home:10_000_000,away:10_000_000,ancient_ruin:false}]}]}};
     const updated = advanceToRealSeconds(state,78*60,customSurvey);
     expect(updated['self.exploration']).toMatchObject({revision:7,systems:['A','B'],sites:[{id:'ring_gap'}]});
-    expect(updated['self.network'].station_access?.B?.dispatch).toEqual({remaining_t:45,valid_until_sim_s:94*SIM_SECONDS_PER_YEAR});
+    expect(updated['self.network'].station_access?.B?.dispatch).toEqual({remaining_t:45,valid_until_sim_s:94*SIM_SECONDS_PER_YEAR,approval:{requested_t:45,offered_t:45,decided_sim_s:74*SIM_SECONDS_PER_YEAR}});
 
     scheduleNodeReport(state,{event_id:'B:destroyed',node_id:'B',t_source_sim_s:88*SIM_SECONDS_PER_YEAR,t_arrive_sim_s:92*SIM_SECONDS_PER_YEAR,status:'destroyed'});
     advanceToRealSeconds(state,92*60);
@@ -295,7 +295,7 @@ describe('station access agreements',()=>{
     autonomousFirst.branch = 'success';
     acceptCommand(autonomousFirst,command(autonomousFirst,10,{type:'request_station_access',node_id:'B',dispatch_t:20,share_survey:false,term_years:10}));
     advanceToRealSeconds(autonomousFirst,53*60);
-    expect(projectSeat(autonomousFirst)['self.network'].station_access?.B?.dispatch).toEqual({remaining_t:8,valid_until_sim_s:59*SIM_SECONDS_PER_YEAR});
+    expect(projectSeat(autonomousFirst)['self.network'].station_access?.B?.dispatch).toEqual({remaining_t:8,valid_until_sim_s:59*SIM_SECONDS_PER_YEAR,approval:{requested_t:20,offered_t:8,decided_sim_s:49*SIM_SECONDS_PER_YEAR}});
 
     const raw = JSON.parse(serializeSimulation(frontier()));
     expect(()=>restoreSimulation({...raw,station_access:{A:{survey_received:true,last_reply_sim_s:0}}})).toThrow('INVALID_STATION_ACCESS');

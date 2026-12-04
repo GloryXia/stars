@@ -101,7 +101,7 @@ describe('civilization instability lifecycle',()=>{
     expect(state.extinction).toMatchObject({extinct:true,cause:'SDI_System_Collapse'});
     expect(serializeSimulation(restored)).toBe(serializeSimulation(state));
   });
-  it('permanently secedes an overextended node and rejects later confirmations and resync',()=>{
+  it('keeps a split settlement in the original seat and applies its local resource decisions after a round trip',()=>{
     const state=createCivilization({seed:'secede',evolution:{n_worlds:2,tech_levels_5:{persist:1},growth:{seed:'secede',d_self:1.15}}});
     acceptCommand(state,fixtureCommand());
     state.instability!.fatal_remaining=1000;state.instability!.crisis_remaining=1000;
@@ -110,12 +110,42 @@ describe('civilization instability lifecycle',()=>{
     advanceToRealSeconds(state,6300);
     expect(state.extinction.extinct).toBe(false);
     expect(telemetry(state).instability.last_event?.kind).toBe('secession');
-    expect(state.nodes.find(node=>node.node_id==='B')?.last_confirmed_status).toBe('seceded');
+    expect(state.nodes.find(node=>node.node_id==='B')).toMatchObject({last_confirmed_status:'detached_autonomous',local_government:{repair_reserve_t:7}});
     expect(telemetry(state)).toMatchObject({n_eff_stars:1,active_sync_span_ly:0.05});
     expect(()=>acceptCommand(state,command(state,2,{type:'set_node_coordination',node_id:'B',mode:'sync'}))).toThrow('INVALID_NODE');
     scheduleNodeReport(state,{event_id:'late-confirm',status:'confirmed',t_source_sim_s:state.t_sim_ms/1000,t_arrive_sim_s:(state.t_sim_ms+4*YEAR_MS)/1000});
+    expect(()=>acceptCommand(state,command(state,4,{type:'abandon_node',node_id:'B'}))).toThrow('INVALID_NODE');
+    const ask=command(state,5,{type:'request_station_access',node_id:'B',dispatch_t:60,share_survey:true,allow_construction:true,term_years:150});
+    acceptCommand(state,ask);
+    const resume=restoreSimulation(serializeSimulation(state));
     advanceToRealSeconds(state,6540);
-    expect(state.nodes.find(node=>node.node_id==='B')?.last_confirmed_status).toBe('seceded');
+    expect(state.nodes.find(node=>node.node_id==='B')).toMatchObject({last_confirmed_status:'detached_autonomous',local_government:{repair_reserve_t:7}});
+    const before=advanceToRealSeconds(state,113*60-0.001)['self.network'];
+    expect(before.station_access?.B?.dispatch).toBeUndefined();
+    const granted=advanceToRealSeconds(state,113*60);
+    expect(advanceToRealSeconds(resume,113*60)).toEqual(granted);
+    expect(granted['self.network'].station_access?.B?.dispatch).toMatchObject({
+      remaining_t:53,approval:{requested_t:60,offered_t:53,decided_sim_s:109*YEAR_MS/1000},
+    });
+    const shipping=restoreSimulation(serializeSimulation(state));
+    const shipment=command(shipping,10,{type:'dispatch_expedition',target_node_id:'D',payload_t:23});
+    const dispatch=acceptCommand(shipping,shipment);
+    expect(acceptCommand(shipping,shipment)).toEqual(dispatch);
+    expect(shipping.freight_remainders?.B).toBe(7);
+    expect(shipping.station_access?.B?.dispatch?.remaining_t).toBe(0);
+    expect(granted['self.exploration']?.systems).toContain('B');
+    expect(granted['self.telemetry'].n_eff_stars).toBe(1);
+    expect(()=>acceptCommand(state,command(state,6,{type:'allocate_evolution_point',node_id:'B',dimension:'workshop',unit_mass_t:54}))).toThrow('INSUFFICIENT_FREIGHT');
+    const build=command(state,7,{type:'allocate_evolution_point',node_id:'B',dimension:'workshop',unit_mass_t:53});
+    const receipt=acceptCommand(state,build);
+    expect(acceptCommand(state,build)).toEqual(receipt);
+    expect(state.freight_remainders?.B).toBe(7);
+    expect(()=>acceptCommand(state,command(state,8,{type:'allocate_evolution_point',node_id:'B',dimension:'power_plant',unit_mass_t:1}))).toThrow('INSUFFICIENT_FREIGHT');
+    expect(advanceToRealSeconds(state,174*60)['self.network'].station_access?.B?.facilities?.workshop_t).toBe(53);
+    scheduleNodeReport(state,{event_id:'destroy-independent',status:'destroyed',t_source_sim_s:174*YEAR_MS/1000,t_arrive_sim_s:178*YEAR_MS/1000});
+    const after=advanceToRealSeconds(state,178*60)['self.network'];
+    expect(after.nodes.find(n=>n.node_id==='B')).not.toHaveProperty('local_government');
+    expect(after.station_access?.B?.dispatch).toBeUndefined();
     expect(()=>restoreSimulation(serializeSimulation(state))).not.toThrow();
   });
   it('has identical crisis/death outcomes across polling, offline catchup and restarts',()=>{

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { KAPPA_T, reflexSlotSchema, type ReflexRuleConfig, type SeatCommandEnvelope } from '@stars/contracts';
 import { SimError } from './errors.js';
 import type { EvolutionState } from './evolution.js';
+import { activeMechanics } from './runtime-config.js';
 
 const nonnegative = z.number().finite().nonnegative();
 const integer = nonnegative.int().max(Number.MAX_SAFE_INTEGER);
@@ -27,7 +28,11 @@ export const sentinelStateSchema = z.object({
 export type SentinelState = z.infer<typeof sentinelStateSchema>;
 
 export function createSentinel(nowMs = 0): SentinelState {
-  return { trigger_mode: 'offline_only', grace_period_real_s: SENTINEL_GRACE_REAL_S, last_human_sim_ms: nowMs, slot_cooldowns: {}, rules: [] };
+  return { trigger_mode: 'offline_only', grace_period_real_s: activeMechanics().sentinel.grace_period_real_s, last_human_sim_ms: nowMs, slot_cooldowns: {}, rules: [] };
+}
+
+export function sentinelCooldownSimMs(): number {
+  return Math.round(activeMechanics().sentinel.slot_cooldown_real_s * KAPPA_T * 1000);
 }
 
 export function noteHumanCommand(state: SentinelState | undefined, nowMs: number): void {

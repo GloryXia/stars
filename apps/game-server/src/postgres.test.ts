@@ -84,7 +84,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL HTTP command integration',()=>{
     try {
       expect((await original.inject({ method: 'POST', url: '/api/auth/google/start' })).statusCode).toBe(403);
       expect((await bootstrap(original, '')).statusCode).toBe(401);
-      expect((await original.inject('/api/auth/options')).json()).toEqual({ google: true, development: false, resume: false });
+      expect((await original.inject('/api/auth/options')).json()).toEqual({ google: true, password: true, development: false, resume: false });
       const [cookieA, duplicateA, cookieB] = await Promise.all([
         signIn(original, 'first-subject', true), signIn(original, 'first-subject'), signIn(original, 'second-subject'),
       ]);
@@ -162,6 +162,9 @@ describe.skipIf(!databaseUrl)('PostgreSQL HTTP command integration',()=>{
       expect(client.state).toMatchObject({busy:false,error:'RESPONSE_LOST',view:{civ_gen:1}});
       expect(duplicate.json()).toMatchObject({context:{civ_gen:2},previous_extinction:{civ_gen:1,report}});
       expect(await client.restartCivilization()).toBe(true);
+      const successor = client.state.view!['self.telemetry'].species!;
+      expect(successor.species_id).not.toBe(state.species!.species_id);
+      expect(duplicate.json().view['self.telemetry'].species).toEqual(successor);
       expect(client.state).toMatchObject({view:{civ_gen:2,t_sim_s:0,'self.telemetry':{progression_model:'local_engineering_v1',n_worlds:1,birth_k:expect.any(Number)}},previousExtinction:{civ_gen:1,report}});
       expect(client.state.view?.['self.telemetry'].k_value).toBe(client.state.view?.['self.telemetry'].birth_k);
       await secondTab.refresh();

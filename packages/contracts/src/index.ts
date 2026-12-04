@@ -1,6 +1,10 @@
 import { readLegacyTimeline } from './legacy-progression.js';
 export { readLegacyProjects } from './legacy-progression.js';
 import { z } from 'zod';
+import { speciesIdSchema, speciesProfileSchema } from './species.js';
+export * from './species.js';
+import { jointProjectCommandSchema,jointProjectSchema } from './joint-project.js';
+export * from './joint-project.js';
 import { dysonOrderSchema, dysonPlanSchema, dysonViewSchema, campaignPlanSchema } from './dyson.js';
 export * from './dyson.js';
 import { capabilityMultiplier, capabilityNameSchema, capabilityPointsSchema } from './civilization.js';
@@ -8,6 +12,10 @@ export * from './civilization.js';
 import { surveyIdSchema, surveyFindingSchema, surveySiteInfoSchema, surveyRevisionSchema, surveyCatalogSchema, type SurveyRelease } from './survey.js';
 import launchCatalog from './survey-launch.json' with {type:'json'};
 export * from './survey.js';
+export * from './mechanics.js';
+export * from './enums.js';
+export * from './admin.js';
+export * from './account.js';
 // Revision zero also supplies labels for journals written before content publishing.
 export const LAUNCH_SURVEY: SurveyRelease = {revision:0, catalog:surveyCatalogSchema.parse(launchCatalog)};
 export const SCHEMA_VERSION = '0.11.0' as const;
@@ -211,6 +219,7 @@ export const evolutionTelemetryShape = {
     power_ratio:nonnegative.optional(),industry_ratio:nonnegative.optional(),
     nominal_sim_s:nonnegative,working_sim_s:nonnegative.nullable()}).strict().refine(validProjectSpecification)).optional(),
   construction_supply:constructionSupplySchema.extend({power_ratio:nonnegative,industry_ratio:nonnegative,work_rate:fraction}).optional(),
+  species: speciesProfileSchema.optional(),
   species_programme:speciesProgrammeViewSchema.optional(),
   capability_points:capabilityPointsSchema.optional(),
   point_production:z.object({reference_per_year:nonnegative,local:nonnegative,stability:nonnegative.max(1),fluctuation:nonnegative}).strict().optional(),
@@ -220,6 +229,11 @@ export const evolutionTelemetryShape = {
   sdi_mode:z.enum(['fixed','dynamic']),sdi_sampled_sim_s:nonnegative.nullable(),
   sdi_total:nonnegative.max(100),sdi_raw:finite,r_sync_ly:nonnegative.nullable(),
   sdi_breakdown:z.object({involution:nonnegative,concentration:nonnegative,colony:nonnegative,lag:nonnegative,lag_strain_u:nonnegative,technology:finite,pulse:finite,fixed:finite,heat_overload:nonnegative,overlap_arrived:nonnegative}).strict(),
+  energy_balance:z.object({
+    generated_w:nonnegative, production_w:nonnegative, charging_w:nonnegative, discharging_w:nonnegative,
+    unused_w:nonnegative, stored_wh:nonnegative, capacity_wh:nonnegative,
+    habitat:z.object({residents:version.positive(),ambient_k:finite.positive(),required_w:nonnegative,supplied_w:nonnegative}).strict().optional(),
+  }).strict().optional(),
   local_power:z.object({available_w:nonnegative,used_w:nonnegative}).strict().optional(),
   k_value:finite.nullable(),n_eff_stars:finite.min(1),stage:z.enum(['single_planet','multi_planet','multi_star']),
   progression_model:z.literal('local_engineering_v1').optional(),n_worlds:version.min(1).max(4),tech_levels_5:techLevelsSchema,
@@ -233,6 +247,7 @@ export const evolutionTelemetryShape = {
 export const expeditionCargoSchema = z.enum(['station', 'redundant', 'repair']);
 // Legacy cargo is accepted for replay and idempotent command retries.
 export const seatActionSchema = z.discriminatedUnion('type',[
+  jointProjectCommandSchema,
   z.object({type:z.literal('build_dyson_batch'),plan:dysonPlanSchema,replace_index:version.optional()}).strict(),
   z.object({type:z.literal('decommission_dyson_batch'),batch_index:version}).strict(),
   campaignPlanSchema.extend({type:z.literal('observe_star')}),
@@ -280,14 +295,21 @@ export const seatCommandSchema = seatContextSchema.extend({command_id:z.string()
 export type SeatCommandEnvelope = z.infer<typeof seatCommandSchema>;
 export const commandResultSchema = z.object({command_id:z.string().uuid(),accepted:z.literal(true),exp_id:z.string().optional(),view_version:version}).strict();
 export type CommandResult = z.infer<typeof commandResultSchema>;
-export const nodeReportSchema = z.object({node_id:z.string(),last_confirmed_status:z.enum(['confirmed','detached_autonomous','lost','destroyed','seceded']),t_source_sim_s:nonnegative,t_arrive_sim_s:nonnegative}).strict();
+const localGovernmentSchema=z.object({since_sim_s:nonnegative,repair_reserve_t:nonnegative}).strict();
+export function stationAllocatableStock(stock:number, government?:z.infer<typeof localGovernmentSchema>) {
+  return Math.max(0,stock-(government?.repair_reserve_t ?? 0));
+}
+export const nodeReportSchema = z.object({node_id:z.string(),founding_species_id:speciesIdSchema.optional(),local_government:localGovernmentSchema.optional(),last_confirmed_status:z.enum(['confirmed','detached_autonomous','lost','destroyed','seceded']),t_source_sim_s:nonnegative,t_arrive_sim_s:nonnegative}).strict();
 export const stationAccessSchema=z.object({
   pending:z.object({id:z.string().uuid(),dispatch_t:nonnegative,share_survey:z.boolean(),share_observations:z.boolean().optional(),allow_construction:z.boolean().optional(),term_years:finite.positive()}).strict().optional(),
   survey_received:z.literal(true).optional(),
   observations:z.object({granted_source_sim_s:nonnegative,valid_until_sim_s:nonnegative}).strict().optional(),
   construction:z.object({valid_until_sim_s:nonnegative}).strict().optional(),
   facilities:z.object({power_plant_t:nonnegative,workshop_t:nonnegative}).strict().optional(),
-  dispatch:z.object({remaining_t:nonnegative,valid_until_sim_s:nonnegative}).strict().optional(),
+  dispatch:z.object({remaining_t:nonnegative,valid_until_sim_s:nonnegative,
+    approval:z.object({requested_t:finite.positive(),offered_t:nonnegative,decided_sim_s:nonnegative}).strict().optional(),
+  }).strict().refine(grant=>!grant.approval || (grant.remaining_t<=grant.approval.offered_t &&
+    grant.approval.offered_t<=grant.approval.requested_t && grant.approval.decided_sim_s<=grant.valid_until_sim_s)).optional(),
   last_reply_sim_s:nonnegative.optional(),timed_out:z.literal(true).optional(),
 }).strict();
 export const linkReportSchema = z.object({from_node_id:z.string(),to_node_id:z.string(),available:z.boolean(),t_source_sim_s:nonnegative,t_arrive_sim_s:nonnegative,valid_until_sim_s:nonnegative}).strict();
@@ -317,7 +339,7 @@ export const seatViewSchema = seatContextSchema.extend({
   schema_version:z.literal(SCHEMA_VERSION),view_version:version,t_sim_s:nonnegative,
   'self.telemetry':z.object({...evolutionTelemetryShape,cradle_span_ly:nonnegative,active_sync_span_ly:nonnegative,expeditions_in_flight_count:version,controlled_node_count:version,detached_autonomous_node_count:version,known_reachable_node_count:version,r_persist:nonnegative}).strict(),
   'self.network':z.object({nodes:z.array(nodeReportSchema),links:z.array(linkReportSchema),active_expeditions:z.array(expeditionSchema),pending_frontier_requests:z.array(frontierRequestSchema),freight_draws:z.record(nonnegative).optional(),
-    station_access:z.record(stationAccessSchema).optional(),freight_remainders:z.record(nonnegative).optional(),home_freight:z.object({stock:nonnegative,capacity_t:nonnegative.optional(),construction_rate:nonnegative,packing_rate:nonnegative,
+    joint_projects:z.array(jointProjectSchema).optional(),station_access:z.record(stationAccessSchema).optional(),freight_remainders:z.record(nonnegative).optional(),home_freight:z.object({stock:nonnegative,capacity_t:nonnegative.optional(),construction_rate:nonnegative,packing_rate:nonnegative,
       feedstock:z.object({stock_t:nonnegative,capacity_t:nonnegative,extraction_power_fraction:fraction,mining_t_per_year:nonnegative,components_t_per_year:nonnegative}).strict().optional()}).strict().optional()}).strict(),
   'self.exploration':z.object({systems:z.array(z.string()),journal:z.array(surveyFindingSchema),sites:z.array(surveySiteInfoSchema).optional(),revision:surveyRevisionSchema.optional()}).strict().optional(),
   'self.dyson':dysonViewSchema.optional(),
@@ -408,7 +430,7 @@ export function freightRoute(catalog: PublicCatalog, target: CatalogStar, nodes:
     if (options.stationAccess && node.node_id!==coreNodeId) {
       const grant=options.stationAccess[node.node_id]?.dispatch;
       if (!grant || !grant.remaining_t || now+timing.commandYears*SIM_SECONDS_PER_YEAR>=grant.valid_until_sim_s) return [];
-      available=Math.min(stock,grant.remaining_t);
+      available=Math.min(stationAllocatableStock(stock,node.local_government),grant.remaining_t);
     }
     const load=freightLoad(available,timing.flightYears,options.requestedPayload);
     return [{origin,timing,load:{...load,remainder:Math.max(0,stock-load.consumables-load.payload)}}];

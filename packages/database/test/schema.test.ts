@@ -64,4 +64,31 @@ describe('PostgreSQL foundation schema', () => {
     expect((await db.query('SELECT * FROM sparse_nodes')).rows).toHaveLength(1);
     expect((await db.query('SELECT * FROM pending_events WHERE processed_at IS NULL')).rows).toHaveLength(1);
   });
+
+  it('applies web account migrations and enforces case-insensitive email uniqueness for active accounts', async () => {
+    await db.exec(await readFile(new URL('../migrations/0002_web_accounts.sql', import.meta.url), 'utf8'));
+    await db.exec(await readFile(new URL('../migrations/0003_gameplay_releases.sql', import.meta.url), 'utf8'));
+    await db.exec(await readFile(new URL('../migrations/0004_account_system.sql', import.meta.url), 'utf8'));
+
+    const accA = '00000000-0000-4000-8000-0000000000a1';
+    const accB = '00000000-0000-4000-8000-0000000000a2';
+    const accC = '00000000-0000-4000-8000-0000000000a3';
+    await db.query(
+      `INSERT INTO accounts (account_id, email, display_name, callsign, birth_zone)
+       VALUES ($1, 'Observer@Example.com', 'Observer', 'Orion IV', 'spiral_arm')`,
+      [accA],
+    );
+    await expect(
+      db.query(`INSERT INTO accounts (account_id, email) VALUES ($1, 'observer@example.com')`, [accB]),
+    ).rejects.toThrow();
+    await db.query('UPDATE accounts SET deleted_at = now() WHERE account_id = $1', [accA]);
+    await db.query(`INSERT INTO accounts (account_id, email, birth_zone) VALUES ($1, 'observer@example.com', 'outer_halo')`, [accC]);
+    await expect(
+      db.query(
+        `INSERT INTO web_login_attempts (token_hash, state, nonce, verifier, expires_at, intent)
+         VALUES ($1, 's', 'n', 'v', now() + interval '5 minutes', 'link')`,
+        ['b'.repeat(64)],
+      ),
+    ).rejects.toThrow();
+  });
 });

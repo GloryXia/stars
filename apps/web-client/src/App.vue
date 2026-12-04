@@ -6,13 +6,18 @@ import {
 } from '@stars/client-core';
 import {
   SIM_SECONDS_PER_YEAR,
-  type AchievementId, type SeatCommandEnvelope,
+  runtimeDictionaryResponseSchema,
+  type AccountProfile, type AchievementId, type SeatCommandEnvelope,
 } from '@stars/contracts';
-import { detectLocale, saveLocale, translate, type TranslationKey } from '@stars/i18n';
+import { applyTranslationOverrides, detectLocale, saveLocale, translate, type TranslationKey } from '@stars/i18n';
 import type { MapMode, ObservatoryEvent } from './presentation.js';
 import { ObservatoryAudio } from './audio.js';
-import { LOCAL_SEAT_TOKEN, gameTransport, readJson, resetLocalCivilization, uuidv7 } from './transport.js';
+import {
+  LOCAL_SEAT_TOKEN, gameTransport, hasLocalCivilizationSave, readJson, resetLocalCivilization, uuidv7,
+} from './transport.js';
+import AccountPanel from './AccountPanel.vue';
 import ObservatoryPanel from './ObservatoryPanel.vue';
+import JointProjectPanel from './JointProjectPanel.vue';
 import SeatPanel from './SeatPanel.vue';
 import DysonPanel from './DysonPanel.vue';
 import ConstructionPanel from './ConstructionPanel.vue';
@@ -23,7 +28,6 @@ import HazardPanel from './HazardPanel.vue';
 import SentinelPanel from './SentinelPanel.vue';
 import {
   UiField,
-  UiInput,
   UiSegmented,
   UiSelect,
   hasOpenUiOverlay,
@@ -67,7 +71,23 @@ const menuTitleKeys: Record<PrimaryMenu, TranslationKey> = {
 };
 
 const locale = ref(detectLocale());
-const t = (key: TranslationKey) => translate(locale.value, key);
+const dictionaryTick = ref(0);
+const t = (key: TranslationKey) => {
+  void dictionaryTick.value;
+  return translate(locale.value, key);
+};
+async function syncGameplayDictionary() {
+  try {
+    const raw = await readJson('/api/gameplay/dictionary');
+    const parsed = runtimeDictionaryResponseSchema.safeParse(raw);
+    if (parsed.success) {
+      applyTranslationOverrides(parsed.data.i18n_overrides);
+      dictionaryTick.value += 1;
+    }
+  } catch {
+    // Offline replay or standalone static preview falls back to bundled built-in dictionary.
+  }
+}
 watch(locale, value => { document.documentElement.lang = value; saveLocale(value); }, { immediate: true });
 
 const qualityOptions = computed<UiSelectOption<QualityPreference>[]>(() => [
@@ -112,12 +132,23 @@ const connecting = computed(() => state.value.status === 'connecting');
 const authBusy = ref(false);
 const blocked = computed(() => state.value.busy || state.value.pending || authBusy.value);
 const requestError = computed(() => state.value.error ? `${t('requestFailed')}: ${state.value.error}` : '');
-const token = ref('');
 const googleEnabled = ref(false);
+const passwordEnabled = ref(false);
 const developmentEnabled = ref(false);
 const account = ref(false);
+const accountProfile = ref<AccountProfile>();
 const authError = ref<TranslationKey>();
-const confirmLocalReset = ref(false);
+const authNotice = ref<TranslationKey>();
+const hasLocalSave = ref(false);
+const accountLabel = computed(() => {
+  if (account.value) {
+    return accountProfile.value?.callsign
+      || accountProfile.value?.display_name
+      || accountProfile.value?.email
+      || t('onlineSeat');
+  }
+  return t('accountSignInAction');
+});
 
 // Viewport & HUD state
 const mapMode = ref<MapMode>('bubble');
@@ -162,14 +193,40 @@ watch(reducedMotion, val => {
   document.documentElement.dataset.reducedMotion = val ? 'true' : 'false';
 }, { immediate: true });
 
-// Loading quote veil (§11.3) — shows one calm serif quote while 3D initializes
+// Relativistic warp entry handoff from homepage Milky Way (?entry=warp or fresh sessionStorage handoff)
+const detectedWarpEntry = (() => {
+  if (typeof window === 'undefined') return false;
+  let active = false;
+  try {
+    const page = new URL(window.location.href);
+    if (page.searchParams.get('entry') === 'warp') {
+      active = true;
+      page.searchParams.delete('entry');
+      window.history.replaceState(null, '', page.pathname + page.search + page.hash);
+    }
+    const stamp = Number(sessionStorage.getItem('stars.warpEntry') || '0');
+    if (stamp && Date.now() - stamp < 8000) active = true;
+    sessionStorage.removeItem('stars.warpEntry');
+  } catch { /* optional */ }
+  return active;
+})();
+const warpEntry = ref(detectedWarpEntry && !reducedMotion.value);
+const warpHudHidden = ref(warpEntry.value);
+let warpHudTimer: number | undefined;
+
+// Loading quote veil (§11.3) — shows one calm serif quote while 3D initializes (skipped seamlessly on warp entry)
 const loadingQuotes: readonly TranslationKey[] = ['quote1', 'quote2', 'quote3', 'quote4', 'quote5', 'quote6'];
 const loadingQuoteKey = ref<TranslationKey>(loadingQuotes[Math.floor(Math.random() * loadingQuotes.length)] ?? 'quote1');
-const loadingVeilVisible = ref(true);
+const loadingVeilVisible = ref(!warpEntry.value);
 const loadingMountedAt = typeof performance !== 'undefined' ? performance.now() : 0;
 let loadingVeilTimer: number | undefined;
 watch(() => graphicsState.value.graphics, ready => {
-  if (!ready || !loadingVeilVisible.value) return;
+  if (!ready) return;
+  if (warpHudHidden.value) {
+    window.clearTimeout(warpHudTimer);
+    warpHudTimer = window.setTimeout(() => { warpHudHidden.value = false; }, 540);
+  }
+  if (!loadingVeilVisible.value) return;
   const elapsed = typeof performance !== 'undefined' ? performance.now() - loadingMountedAt : 600;
   const delay = reducedMotion.value ? 0 : Math.max(0, 420 - elapsed);
   window.clearTimeout(loadingVeilTimer);
@@ -294,7 +351,6 @@ watch([constructionKey, selected], () => { payloadInput.value = ''; });
 watch(constructionKey, () => {
   selected.value = undefined;
   accepted.value = false;
-  confirmLocalReset.value = false;
   prevActiveWorkDim = undefined;
 });
 watch(view, v => {
@@ -554,29 +610,41 @@ function coordinate(nodeId: string, mode: 'detach_outer_node' | 'sync') {
   if (writable.value) void send({ type: 'set_node_coordination', node_id: nodeId, mode });
 }
 
+async function refreshLocalSaveFlag() {
+  hasLocalSave.value = await hasLocalCivilizationSave();
+}
+
+async function fetchAccountProfile() {
+  try {
+    const res = await readJson('/api/account/me') as { profile?: AccountProfile } | null;
+    accountProfile.value = res?.profile;
+  } catch {
+    // Keep existing profile state if fetch fails transiently.
+  }
+}
+
 async function connectLocalSeat() {
   sessionOrigin.value = 'local';
   account.value = false;
+  accountProfile.value = undefined;
   await session.connect(LOCAL_SEAT_TOKEN);
+  await refreshLocalSaveFlag();
 }
 
 async function handleResetLocalSeat() {
   if (blocked.value) return;
   session.disconnect();
   await resetLocalCivilization();
-  confirmLocalReset.value = false;
   await connectLocalSeat();
 }
 
-async function connect() {
+async function connectDev(devToken: string) {
   if (connecting.value || blocked.value) return;
   accepted.value = false;
   sessionOrigin.value = 'server';
-  if (await session.connect(token.value)) {
-    token.value = '';
+  if (await session.connect(devToken)) {
     selected.value = undefined;
   } else {
-    // Keep error visible while restoring local seat if user wasn't previously connected
     const err = state.value.error;
     if (!err) await connectLocalSeat();
   }
@@ -585,27 +653,89 @@ async function connect() {
 async function disconnect() {
   if (!session.disconnect()) return;
   account.value = false;
+  accountProfile.value = undefined;
   selected.value = undefined;
   await connectLocalSeat();
 }
 
+async function onAuthenticated(profile?: AccountProfile) {
+  authBusy.value = true;
+  authError.value = undefined;
+  authNotice.value = undefined;
+  try {
+    sessionOrigin.value = 'server';
+    const ok = await session.connect();
+    account.value = ok;
+    if (ok) {
+      selected.value = undefined;
+      accountProfile.value = profile;
+      if (!profile) await fetchAccountProfile();
+      await refreshLocalSaveFlag();
+    } else {
+      await connectLocalSeat();
+    }
+  } finally {
+    authBusy.value = false;
+  }
+}
+
+async function onSeatImported() {
+  authBusy.value = true;
+  try {
+    sessionOrigin.value = 'server';
+    const ok = await session.connect();
+    if (ok) {
+      selected.value = undefined;
+      await refreshLocalSaveFlag();
+    }
+  } finally {
+    authBusy.value = false;
+  }
+}
+
+async function onAccountDeleted() {
+  await disconnect();
+  authNotice.value = 'accountDeleteSuccess';
+  jumpTo('system', 'account');
+}
+
 async function bootstrapSession() {
   const page = new URL(window.location.href);
+  let shouldOpenAccount = false;
   if (page.searchParams.get('login') === 'failed') {
     authError.value = 'googleLoginFailed';
-    systemTab.value = 'account';
+    shouldOpenAccount = true;
     page.searchParams.delete('login');
-    window.history.replaceState(null, '', page.href);
   }
+  const linkStatus = page.searchParams.get('link');
+  if (linkStatus) {
+    if (linkStatus === 'ok') authNotice.value = 'accountLinkOk';
+    else if (linkStatus === 'conflict') authError.value = 'accountLinkConflict';
+    else authError.value = 'accountLinkFailed';
+    shouldOpenAccount = true;
+    page.searchParams.delete('link');
+  }
+  if (shouldOpenAccount) {
+    window.history.replaceState(null, '', page.href);
+    jumpTo('system', 'account');
+  }
+  await refreshLocalSaveFlag();
   try {
-    const options = await readJson('/api/auth/options') as { google?: boolean; development?: boolean; resume?: boolean } | null;
+    const options = await readJson('/api/auth/options') as {
+      google?: boolean;
+      password?: boolean;
+      development?: boolean;
+      resume?: boolean;
+    } | null;
     googleEnabled.value = options?.google === true;
+    passwordEnabled.value = options?.password === true;
     developmentEnabled.value = options?.development === true;
-    if (googleEnabled.value && options?.resume === true) {
+    if ((googleEnabled.value || passwordEnabled.value) && options?.resume === true) {
       sessionOrigin.value = 'server';
       account.value = await session.connect();
       if (account.value) {
         selected.value = undefined;
+        await fetchAccountProfile();
         return;
       }
     }
@@ -619,11 +749,34 @@ async function signIn() {
   if (connecting.value || blocked.value) return;
   authBusy.value = true;
   authError.value = undefined;
+  authNotice.value = undefined;
   try {
-    const data = await readJson('/api/auth/google/start', { method: 'POST' }) as { url: string };
+    const data = await readJson('/api/auth/google/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ return_to: '/' }),
+    }) as { url: string };
     window.location.assign(data.url);
   } catch {
     authError.value = 'googleLoginFailed';
+    authBusy.value = false;
+  }
+}
+
+async function linkGoogle() {
+  if (connecting.value || blocked.value) return;
+  authBusy.value = true;
+  authError.value = undefined;
+  authNotice.value = undefined;
+  try {
+    const data = await readJson('/api/auth/google/link/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ return_to: '/' }),
+    }) as { url: string };
+    window.location.assign(data.url);
+  } catch {
+    authError.value = 'accountLinkFailed';
     authBusy.value = false;
   }
 }
@@ -632,6 +785,7 @@ async function signOut() {
   if (blocked.value) return;
   authBusy.value = true;
   authError.value = undefined;
+  authNotice.value = undefined;
   try {
     await readJson('/api/auth/logout', { method: 'POST' });
     await disconnect();
@@ -661,11 +815,15 @@ onMounted(() => {
     if (!document.hidden && !authBusy.value && !inReplayModule.value) void session.refresh();
   }, 1000);
   seenTimer = window.setInterval(persistLastSeen, 15000);
-  // Fallback dismiss for loading veil in case WebGL takes longer
+  // Fallback dismiss for loading veil / warp HUD reveal in case WebGL takes longer
   loadingVeilTimer = window.setTimeout(() => { loadingVeilVisible.value = false; }, 1800);
+  if (warpHudHidden.value) {
+    warpHudTimer = window.setTimeout(() => { warpHudHidden.value = false; }, 1400);
+  }
   document.addEventListener('keydown', onKey);
   window.addEventListener('popstate', onPopState);
   window.addEventListener('beforeunload', persistLastSeen);
+  void syncGameplayDictionary();
   void bootstrapSession();
 });
 onUnmounted(() => {
@@ -676,6 +834,7 @@ onUnmounted(() => {
   window.clearInterval(seenTimer);
   window.clearTimeout(escHintTimer);
   window.clearTimeout(loadingVeilTimer);
+  window.clearTimeout(warpHudTimer);
   window.clearTimeout(orderToastTimer);
   document.removeEventListener('keydown', onKey);
   window.removeEventListener('popstate', onPopState);
@@ -693,7 +852,7 @@ onUnmounted(() => {
   />
 
   <!-- Primary Strategy Game Interface (Art Direction v0.4) -->
-  <div v-else class="game-shell" :class="{ 'is-stargaze': stargaze, 'has-pending-letters': pendingLightLetters.length > 0 }">
+  <div v-else class="game-shell" :class="{ 'is-stargaze': stargaze, 'has-pending-letters': pendingLightLetters.length > 0, 'is-warp-arriving': warpHudHidden }">
     <ObservatoryPanel
       v-model:mode="mapMode"
       v-model:diss-ring="dissRing"
@@ -704,6 +863,7 @@ onUnmounted(() => {
       :now-sim="nowSim"
       :stargaze="stargaze"
       :reduced-motion="reducedMotion"
+      :warp-entry="warpEntry"
       :locale="locale"
       :t="t"
       @select="selectStar"
@@ -844,6 +1004,15 @@ onUnmounted(() => {
         <button type="button" class="mobile-sdi-dot" :class="{ 'is-alert': sdiAlert, 'is-warn': sdiWarn }"
           :aria-label="`SDI ${telemetry ? telemetry.sdi_total.toFixed(0) : 0}%`"
           @click="jumpTo('works', 'stability')"></button>
+
+        <button id="topbar-account-btn" type="button" class="account-topbar-btn"
+          :class="{ 'is-online': account }"
+          :aria-pressed="activeMenu === 'system' && systemTab === 'account'"
+          :title="account ? t('onlineSeat') : t('localSandbox')"
+          @click="jumpTo('system', 'account')">
+          <span class="account-topbar-dot" aria-hidden="true"></span>
+          <span class="account-topbar-text">{{ accountLabel }}</span>
+        </button>
 
         <UiSegmented v-model="mapMode" :options="viewModeOptions" aria-label="View mode" size="sm" />
 
@@ -1006,6 +1175,8 @@ onUnmounted(() => {
               :route="route"
               @extraction="send({ type: 'set_extraction_power', fraction: $event })"
             />
+            <JointProjectPanel v-if="networkTab==='logistics' && view?.['self.network'].station_access" :key="view.civ_gen"
+              :view="view" :writable="writable" :t="t" @propose="send($event)" />
           </div>
         </template>
 
@@ -1166,46 +1337,32 @@ onUnmounted(() => {
               </div>
             </div>
 
-            <div v-else-if="systemTab === 'account'" class="hud-section">
-              <div v-if="!isRemoteOnline" class="subblock stack-form">
-                <div class="subblock-title">{{ t('localSandbox') }}</div>
-                <p class="meta-line">{{ t('localSeatNote') }}</p>
-                <button v-if="!confirmLocalReset" id="reset-local-seat" type="button" class="danger-btn"
-                  :disabled="blocked" @click="confirmLocalReset = true">
-                  {{ t('resetLocalSeat') }}
-                </button>
-                <div v-else class="coordination-actions">
-                  <button type="button" class="danger-btn" :disabled="blocked" @click="handleResetLocalSeat">{{ t('resetLocalConfirm') }}</button>
-                  <button type="button" :disabled="blocked" @click="confirmLocalReset = false">{{ t('cancelRestart') }}</button>
-                </div>
-              </div>
-
-              <div v-if="googleEnabled || account || authError" class="subblock stack-form">
-                <div class="subblock-title">Google OIDC</div>
-                <button v-if="account" id="account-logout" type="button" :disabled="blocked" @click="signOut">{{ t('accountLogout') }}</button>
-                <button v-else-if="googleEnabled" id="google-sign-in" type="button" class="primary" :disabled="connecting || blocked" @click="signIn">{{ t('googleSignIn') }}</button>
-                <p v-if="authError || connecting || account" class="status-line" role="status">
-                  {{ authError ? t(authError) : connecting ? t('connecting') : account ? t('accountConnected') : '' }}
-                </p>
-              </div>
-
-              <div v-if="!account" class="subblock">
-                <div class="subblock-title">{{ t('connection') }}</div>
-                <form id="connection-form" class="stack-form" @submit.prevent="connect">
-                  <UiField :label="t('token')" for-id="token">
-                    <UiInput id="token" v-model="token" type="password" autocomplete="off" :spellcheck="false" required />
-                  </UiField>
-                  <div class="coordination-actions">
-                    <button id="connect" type="submit" class="primary" :disabled="connecting || blocked">{{ t('connect') }}</button>
-                    <button id="disconnect" type="button" :hidden="!isRemoteOnline && !connecting && !state.error" :disabled="blocked" @click="disconnect">{{ t('disconnect') }}</button>
-                  </div>
-                </form>
-                <p class="meta-line">{{ t('connectionHint') }}</p>
-                <p v-if="connecting || isRemoteOnline || requestError" id="connection-status" class="status-line" role="status">
-                  {{ connecting ? t('connecting') : isRemoteOnline ? t('connected') : requestError }}
-                </p>
-              </div>
-            </div>
+            <AccountPanel
+              v-else-if="systemTab === 'account'"
+              :account="account"
+              :profile="accountProfile"
+              :is-remote-online="isRemoteOnline"
+              :connecting="connecting"
+              :blocked="blocked"
+              :google-enabled="googleEnabled"
+              :password-enabled="passwordEnabled"
+              :development-enabled="developmentEnabled"
+              :has-local-save="hasLocalSave"
+              :auth-error="authError"
+              :auth-notice="authNotice"
+              :request-error="requestError"
+              :t="t"
+              @authenticated="onAuthenticated"
+              @profile-updated="profile => { accountProfile = profile; }"
+              @seat-imported="onSeatImported"
+              @sign-in-google="signIn"
+              @link-google="linkGoogle"
+              @sign-out="signOut"
+              @account-deleted="onAccountDeleted"
+              @reset-local="handleResetLocalSeat"
+              @connect-dev="connectDev"
+              @disconnect-dev="disconnect"
+            />
 
             <!-- Secondary Module Launcher: Replay Archive -->
             <div v-else class="hud-section">

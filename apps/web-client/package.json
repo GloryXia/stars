@@ -5,16 +5,22 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
-    "build": "vite build",
+    "dev:admin": "vite --config vite.admin.config.ts",
+    "build": "vite build && vite build --config vite.admin.config.ts",
+    "build:game": "vite build",
+    "build:admin": "vite build --config vite.admin.config.ts",
     "typecheck": "vue-tsc -p tsconfig.json",
-    "preview": "vite preview --host 127.0.0.1"
+    "preview": "vite preview --host 127.0.0.1",
+    "preview:admin": "vite preview --config vite.admin.config.ts"
   },
   "dependencies": {
+    "@element-plus/icons-vue": "^2.3.2",
     "@stars/client-core": "workspace:*",
     "@stars/contracts": "workspace:*",
     "@stars/i18n": "workspace:*",
     "@stars/sim-core": "workspace:*",
     "@stars/ui-tokens": "workspace:*",
+    "element-plus": "^2.14.9",
     "three": "^0.180.0",
     "vue": "^3.5.45"
   },

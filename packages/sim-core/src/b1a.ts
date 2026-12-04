@@ -4,17 +4,19 @@ import { SimError } from './errors.js';
 import { hashSeed, uniform, YEAR_MS } from './growth.js';
 import { observationPowerFraction, interruptHomeGrid, shockEvolution, type EvolutionState } from './evolution.js';
 import { stabilityNetwork } from './stability.js';
+import { activeMechanics } from './runtime-config.js';
 
 const simulationMs = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 function warningWindow(evolution:EvolutionState) {
   const information = evolution.capability_points?.information ?? 0;
-  return Math.round(30 * (1 + information / (15 + information)) * YEAR_MS);
+  return Math.round(activeMechanics().hazards.b1_base_warning_years * (1 + information / (15 + information)) * YEAR_MS);
 }
 function poweredWarningWindow(evolution:EvolutionState) {
   return Math.round(warningWindow(evolution)*observationPowerFraction(evolution));
 }
-// Mature G-type cradle reference, 0.20 impacts per 1,000 simulated years.
-const impactRate = 0.0002;
+function currentImpactRate() {
+  return activeMechanics().hazards.b1a_rate_per_1000yr / 1000;
+}
 export const b1aStateSchema = z.object({
   rng_state: z.number().int().min(0).max(0xffffffff), sequence: simulationMs.min(1),
   impact_sim_ms: simulationMs.nullable(), detected_sim_ms: simulationMs.nullable(), last_outcome: b1OutcomeSchema.nullable(),
@@ -22,7 +24,9 @@ export const b1aStateSchema = z.object({
 type B1aState = z.infer<typeof b1aStateSchema>;
 
 function drawImpact(rng: {rng_state:number}, from: number): number | null {
-  const due = from + Math.ceil(-Math.log(uniform(rng)) / impactRate * YEAR_MS);
+  const rate = currentImpactRate();
+  if (rate <= 0) return null;
+  const due = from + Math.ceil(-Math.log(uniform(rng)) / rate * YEAR_MS);
   return Number.isSafeInteger(due) ? due : null;
 }
 
@@ -70,11 +74,12 @@ export function settleB1a(state: B1aState | null, evolution: EvolutionState, now
       const uncovered=evolution.home_facilities?.island_power ? interruptHomeGrid(evolution,now,stars)
         : (stabilityNetwork(evolution, stars).r_persist >= 1.5 ? 0 : 1);
       const protection=capabilityMultiplier(evolution.capability_points?.survival);
+      const hazardCfg = activeMechanics().hazards;
       // The metered grid already reflects the interrupted service until repair.
-      const residualLoss=evolution.power_meter && evolution.grid_repair ? 0 : 0.025*uncovered/protection;
+      const residualLoss=evolution.power_meter && evolution.grid_repair ? 0 : hazardCfg.b1a_damage_k_base*uncovered/protection;
       state.last_outcome = uncovered===0
         ? { ...result, outcome: 'absorbed' }
-        : { ...result, outcome: 'damaged', k_lost: shockEvolution(evolution, now, residualLoss, { pulse: 0.1*uncovered/protection }) };
+        : { ...result, outcome: 'damaged', k_lost: shockEvolution(evolution, now, residualLoss, { pulse: hazardCfg.b1a_sdi_pulse_base*uncovered/protection }) };
     }
     state.sequence++;
     state.impact_sim_ms = drawImpact(state, now);

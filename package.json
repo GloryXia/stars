@@ -19,7 +19,10 @@
     "sim:growth": "pnpm --filter @stars/sim-cli exec node --import tsx src/growth.ts",
     "sim:capabilities": "vitest run apps/sim-cli/src/capability-trial.test.ts packages/sim-core/src/b1a.test.ts --reporter=verbose",
     "fixtures": "pnpm sim:m1 && node scripts/export-web-fixtures.mjs",
-    "dev:web": "pnpm fixtures && pnpm --filter @stars/web-client dev"
+    "dev:web": "pnpm fixtures && pnpm --filter @stars/web-client dev",
+    "dev:admin": "pnpm --filter @stars/web-client dev:admin",
+    "build:admin": "pnpm --filter @stars/web-client build:admin",
+    "admin:gen-origin": "node scripts/generate-admin-domain.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",

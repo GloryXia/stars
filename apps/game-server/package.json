@@ -17,6 +17,7 @@
     "openid-client": "^6.9.0"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.3.14",
     "@stars/client-core": "workspace:*"
   }
 }

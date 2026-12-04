@@ -5,6 +5,7 @@ import {
 } from '@stars/contracts';
 import { SimError } from './errors.js';
 import { hashSeed, uniform, YEAR_MS } from './growth.js';
+import { activeMechanics } from './runtime-config.js';
 
 const finite = z.number().finite();
 const nonnegative = finite.nonnegative();
@@ -219,22 +220,16 @@ export function currentOverlapPct(state: OperationsState | undefined, nowMs: num
   return pct;
 }
 
-export function rayPrerequisites(rayType: RayType): { kind: 'beacon' | 'strike'; minLevel: number; cdYears: number; recoilYears: number } {
-  switch (rayType) {
-    case 'ping': return { kind: 'beacon', minLevel: 1, cdYears: 5, recoilYears: 0 };
-    case 'laser': return { kind: 'beacon', minLevel: 2, cdYears: 15, recoilYears: 5 };
-    case 'decoy_probe': return { kind: 'beacon', minLevel: 3, cdYears: 45, recoilYears: 5 };
-    case 'kinetic_pulse': return { kind: 'strike', minLevel: 1, cdYears: 15, recoilYears: 10 };
-    case 'rkv': return { kind: 'strike', minLevel: 2, cdYears: 45, recoilYears: 15 };
-    case 'berserker': return { kind: 'strike', minLevel: 3, cdYears: 90, recoilYears: 15 };
-    case 'dyson_beam': return { kind: 'strike', minLevel: 4, cdYears: 120, recoilYears: 20 };
-    case 'induce_grb': return { kind: 'strike', minLevel: 4, cdYears: 180, recoilYears: 15 };
-  }
+export function rayPrerequisites(rayType: RayType): { kind: 'beacon' | 'strike'; minLevel: number; cdYears: number; recoilYears: number; enabled: boolean } {
+  const kind: 'beacon' | 'strike' = rayType === 'ping' || rayType === 'laser' || rayType === 'decoy_probe' ? 'beacon' : 'strike';
+  const cfg = activeMechanics().operations.rays[rayType];
+  return { kind, minLevel: cfg.min_level, cdYears: cfg.cd_years, recoilYears: cfg.recoil_years, enabled: cfg.enabled };
 }
 
 export function isMigrationPlumeActive(migration: OperationsState['migration'], nowMs: number): boolean {
   if (!migration) return false;
-  return nowMs < migration.launch_sim_ms + 10 * YEAR_MS || nowMs >= migration.arrive_sim_ms - 10 * YEAR_MS;
+  const plumeMs = activeMechanics().operations.migration_plume_years * YEAR_MS;
+  return nowMs < migration.launch_sim_ms + plumeMs || nowMs >= migration.arrive_sim_ms - plumeMs;
 }
 
 export function projectOperations(state: OperationsState | undefined, haltedSimMs: number | null, nowMs: number) {
@@ -257,8 +252,9 @@ export function nextOperationsTime(state: OperationsState | undefined, haltedSim
   let next = Infinity;
   if (state.recoil_until_sim_ms > nowMs) next = Math.min(next, state.recoil_until_sim_ms);
   if (state.migration) {
-    const accelEnd = state.migration.launch_sim_ms + 10 * YEAR_MS;
-    const decelStart = state.migration.arrive_sim_ms - 10 * YEAR_MS;
+    const plumeMs = activeMechanics().operations.migration_plume_years * YEAR_MS;
+    const accelEnd = state.migration.launch_sim_ms + plumeMs;
+    const decelStart = state.migration.arrive_sim_ms - plumeMs;
     if (accelEnd > nowMs) next = Math.min(next, accelEnd);
     if (decelStart > nowMs) next = Math.min(next, decelStart);
     if (state.migration.arrive_sim_ms > nowMs) next = Math.min(next, state.migration.arrive_sim_ms);
@@ -275,7 +271,7 @@ export function nextOperationsTime(state: OperationsState | undefined, haltedSim
     if (shell.end_sim_ms > nowMs) next = Math.min(next, shell.end_sim_ms);
   }
   if (stealthActive && state.lurk_anchor_sim_ms !== null) {
-    const lurkGoal = state.lurk_anchor_sim_ms + 20 * YEAR_MS;
+    const lurkGoal = state.lurk_anchor_sim_ms + activeMechanics().operations.lurk_achievement_years * YEAR_MS;
     if (lurkGoal > nowMs) next = Math.min(next, lurkGoal);
   }
   for (const ov of state.overlaps) {

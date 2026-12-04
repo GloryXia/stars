@@ -57,7 +57,9 @@ export function expeditionRoute(view: SeatViewProjection | undefined, catalog: P
 export function coordinationControls(view:SeatViewProjection|undefined,nodeId:string|undefined):{canDetach:boolean;canSync:boolean}{
   if(!view||view['extinction.report'].extinct||!nodeId||nodeId==='A')return {canDetach:false,canSync:false};
   const network=view['self.network'];
-  const status=network.nodes.find(node=>node.node_id===nodeId)?.last_confirmed_status;
+  const node=network.nodes.find(n=>n.node_id===nodeId);
+  if (node?.local_government) return {canDetach:false,canSync:false};
+  const status=node?.last_confirmed_status;
   const pending=network.pending_frontier_requests.some(request=>request.target_node_id===nodeId&&request.status==='pending');
   return {canDetach:status==='confirmed',canSync:status==='detached_autonomous'&&!pending};
 }

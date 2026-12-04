@@ -134,6 +134,8 @@ export class Observatory {
   private emconActive = false;
   private selectedAtMs = 0;
   private modeTransition: ModeTransition | undefined;
+  private warpArrival: ModeTransition | undefined;
+  private warpArrivalRippleFired = false;
   private focusGlide: FocusGlide | undefined;
   private modeFadeTimer: number | undefined;
   private projVec = new THREE.Vector3();
@@ -193,6 +195,42 @@ export class Observatory {
     this.sky.syncToCamera(this.camera.position, this.renderer.getPixelRatio());
     this.renderer.render(this.scene, this.camera);
     this.projectOverlayLabels();
+  }
+
+  playWarpEntry(): void {
+    if (this.disposed || this.reducedMotion || !this.profile.animateEffects || this.mode !== 'bubble') return;
+    this.modeTransition = undefined;
+    this.focusGlide = undefined;
+    this.warpArrivalRippleFired = false;
+    this.controls.enabled = false;
+    const startPos = new THREE.Vector3(30, 22, 42);
+    const startLook = new THREE.Vector3(0, 0, 0);
+    this.warpArrival = {
+      targetMode: 'bubble',
+      startMs: performance.now(),
+      durationMs: 1120,
+      startPos,
+      endPos: this.bubblePosition.clone(),
+      startLook,
+      endLook: this.bubbleTarget.clone(),
+      startFov: 104,
+      endFov: 50,
+    };
+    this.camera.position.copy(startPos);
+    this.camera.fov = 104;
+    this.camera.lookAt(startLook);
+    this.camera.updateProjectionMatrix();
+    this.grid.scale.setScalar(0.16);
+  }
+
+  private cancelWarpArrival(): void {
+    if (!this.warpArrival) return;
+    this.warpArrival = undefined;
+    this.grid.scale.setScalar(1);
+    this.camera.fov = 50;
+    this.camera.updateProjectionMatrix();
+    this.controls.enabled = true;
+    this.controls.update();
   }
 
   applyProfile(profile: PresentationProfile): void {
@@ -274,6 +312,7 @@ export class Observatory {
       this.onInteract?.();
       this.focusGlide = undefined;
       this.modeTransition = undefined;
+      this.cancelWarpArrival();
       if (this.mode === 'celestial') {
         e.preventDefault();
         this.zoom(Math.exp(Math.max(-200, Math.min(200, e.deltaY)) * 0.002));
@@ -283,6 +322,7 @@ export class Observatory {
     this.renderer.domElement.addEventListener('pointerdown', e => {
       this.focusGlide = undefined;
       this.modeTransition = undefined;
+      this.cancelWarpArrival();
       this.activePointers.add(e.pointerId);
       if (this.mode === 'celestial') {
         this.skyPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -416,8 +456,33 @@ export class Observatory {
       const nowMs = begin;
       const allowMotion = this.profile.animateEffects && !this.reducedMotion;
 
-      // 1. 900 ms camera transition between Network Map <-> Celestial Sphere
-      if (this.modeTransition) {
+      // 0. Relativistic warp deceleration arrival from homepage Milky Way -> home cradle
+      if (this.warpArrival) {
+        const tr = this.warpArrival;
+        const u = Math.min(1, Math.max(0, (nowMs - tr.startMs) / tr.durationMs));
+        const ease = 1 - Math.pow(1 - u, 4);
+        this.camera.position.lerpVectors(tr.startPos, tr.endPos, ease);
+        this.tempVec.lerpVectors(tr.startLook, tr.endLook, ease);
+        this.camera.fov = THREE.MathUtils.lerp(tr.startFov, tr.endFov, ease);
+        this.camera.lookAt(this.tempVec);
+        this.camera.updateProjectionMatrix();
+        this.grid.scale.setScalar(0.16 + 0.84 * ease);
+        if (!this.warpArrivalRippleFired && u >= 0.72) {
+          this.warpArrivalRippleFired = true;
+          this.spawnArrivalFx(new THREE.Vector3(0, 0, 0), color.self);
+        }
+        if (u >= 1) {
+          this.warpArrival = undefined;
+          this.grid.scale.setScalar(1);
+          this.camera.fov = tr.endFov;
+          this.camera.position.copy(this.bubblePosition);
+          this.controls.target.copy(this.bubbleTarget);
+          this.controls.enabled = true;
+          this.camera.updateProjectionMatrix();
+          this.controls.update();
+        }
+      } else if (this.modeTransition) {
+        // 1. 900 ms camera transition between Network Map <-> Celestial Sphere
         const tr = this.modeTransition;
         const u = Math.min(1, (nowMs - tr.startMs) / tr.durationMs);
         const ease = 1 - Math.pow(1 - u, 3);

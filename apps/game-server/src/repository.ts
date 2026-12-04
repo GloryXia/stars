@@ -1,6 +1,6 @@
 import type { StellarNeighborhood } from './stellar-survey.js';
-import { readSurveyRelease } from './gameplay-config.js';
-import { archivedExtinctionSchema, type SurveyRelease, type ArchivedExtinction, type SeatContext, type SeatViewProjection } from '@stars/contracts';
+import { readMechanicsRelease, readSurveyRelease } from './gameplay-config.js';
+import { archivedExtinctionSchema, type MechanicsRelease, type SurveyRelease, type ArchivedExtinction, type SeatContext, type SeatViewProjection } from '@stars/contracts';
 import { withLockedSeat, type DatabasePool, type SeatSelection } from '@stars/database';
 export interface Receipt {payload_hash:string;http_status:number;result:Record<string,unknown>}
 export interface StoredState {simulation:unknown; anchor_real_ms:number}
@@ -9,6 +9,7 @@ export interface SeatTransaction {
   context: SeatContext;
   isCurrent: boolean;
   surveyRelease?(): Promise<SurveyRelease>;
+  mechanicsRelease?(): Promise<MechanicsRelease>;
   stellarNeighborhoods?(center:[number,number,number]):Promise<StellarNeighborhood[]>;
   stellarSource?(source:SeatContext):Promise<StoredState | undefined>;
   snapshot: unknown;
@@ -27,6 +28,7 @@ export interface SeatRepository {
 export class RepositoryError extends Error {constructor(public code:string,public statusCode:number){super(code);}}
 export class PostgresSeatRepository implements SeatRepository {
   private latestSurvey?: SurveyRelease;
+  private latestMechanics?: MechanicsRelease;
   constructor(private pool:DatabasePool) {}
   async ready(){await this.pool.query('SELECT 1 FROM schema_migrations LIMIT 1');}
   async transaction<T>(selection:SeatSelection, accountId:string,fn:(tx:SeatTransaction)=>Promise<T>):Promise<T>{
@@ -55,6 +57,11 @@ export class PostgresSeatRepository implements SeatRepository {
         surveyRelease: async () => {
           const release = await readSurveyRelease(client,this.latestSurvey);
           this.latestSurvey = release;
+          return release;
+        },
+        mechanicsRelease: async () => {
+          const release = await readMechanicsRelease(client,this.latestMechanics);
+          this.latestMechanics = release;
           return release;
         },
         async stellarNeighborhoods(center){

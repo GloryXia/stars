@@ -4,6 +4,7 @@ import { SimError } from './errors.js';
 import { hashSeed, uniform, YEAR_MS } from './growth.js';
 import { observationPowerFraction, type EvolutionState } from './evolution.js';
 import { galacticEnvironmentSchema, type GalacticEnvironment } from './galaxy.js';
+import { activeMechanics } from './runtime-config.js';
 
 const finite = z.number().finite();
 const nonnegative = finite.nonnegative();
@@ -44,7 +45,7 @@ export type CataclysmState = z.infer<typeof cataclysmStateSchema>;
 
 function warningWindowMs(evolution: EvolutionState): number {
   const info = evolution.capability_points?.information ?? 0;
-  return Math.round(30 * (1 + info / (15 + info)) * YEAR_MS * observationPowerFraction(evolution));
+  return Math.round(activeMechanics().hazards.b1_base_warning_years * (1 + info / (15 + info)) * YEAR_MS * observationPowerFraction(evolution));
 }
 
 function drawNextMs(rng: { rng_state: number }, fromMs: number, ratePer1000Yr: number, minLeadYears = 0): number | null {
@@ -115,7 +116,7 @@ export function b4FluenceAtNode(burst: Pick<B4Burst, 'xyz' | 'd_ref_ly' | 'is_be
     beamMult = cosAng >= Math.cos(24 * Math.PI / 180) ? 3.2 : 0.22;
   }
   const fluxRatio = ((burst.d_ref_ly / dist_ly) ** 2) * beamMult * Math.exp(-KAPPA_LASER * dist_ly);
-  const phi_j_m2 = PHI_REF_B4_J_M2 * fluxRatio;
+  const phi_j_m2 = activeMechanics().hazards.b4_fluence_ref_j_m2 * fluxRatio;
   return { dist_ly, phi_j_m2, lambda_b4: Math.sqrt(Math.max(0, fluxRatio)) };
 }
 

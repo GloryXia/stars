@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { KAPPA_T, SIM_SECONDS_PER_YEAR, stealthModeSchema, type SeatCommandEnvelope, type StealthMode } from '@stars/contracts';
 import { SimError } from './errors.js';
 import { generatingCapacity, type EvolutionState } from './evolution.js';
+import { activeMechanics } from './runtime-config.js';
 
 const finite = z.number().finite();
 const nonnegative = finite.nonnegative();
@@ -144,17 +145,18 @@ export function stealthHeatMultiplierAt(
     mode = state.mode;
     axis = state.axis_vec3;
   }
+  const vis = activeMechanics().stealth.em_visibility;
   if (mode === 'none') return { mid: 1, far: 1 };
-  if (mode === 'emcon') return { mid: 0.50, far: 0.50 };
+  if (mode === 'emcon') return { mid: vis.emcon, far: vis.emcon };
   if (mode === 'hemisphere') {
     const align = axis ? sight[0] * axis[0] + sight[1] * axis[1] + sight[2] * axis[2] : 1;
-    const mult = align >= 0 ? 0.04 : 2.25;
+    const mult = align >= 0 ? vis.hemisphere_front : vis.hemisphere_back;
     return { mid: mult, far: mult };
   }
-  if (mode === 'heat_sink') return { mid: 0.006, far: 0.006 };
-  if (mode === 'vent_sink') return { mid: 5.0, far: 5.0 };
+  if (mode === 'heat_sink') return { mid: vis.heat_sink, far: vis.heat_sink };
+  if (mode === 'vent_sink') return { mid: vis.vent_sink, far: vis.vent_sink };
   // Lv.4 blackbody mimic shifts mid-IR waste heat down to 5-11 K cold far-IR radiation.
-  return { mid: 1e-4, far: 1.0 };
+  return { mid: vis.blackbody_mimic, far: 1.0 };
 }
 
 export function createStealth(nowMs = 0): StealthState {
@@ -170,14 +172,16 @@ export function currentThermalPower(evolution: EvolutionState): number {
 }
 
 export function heatSinkCapacity(state: StealthState): number {
-  return HEAT_SINK_CAPACITY_YEARS * state.anchor_power;
+  const cfg = activeMechanics().stealth;
+  return cfg.heat_sink_years * cfg.heat_sink_fill_frac * state.anchor_power;
 }
 
 export function evaluateStealth(state: StealthState | undefined, evolution: EvolutionState, nowMs: number) {
+  const cfg = activeMechanics().stealth;
   const effectiveMs = evolution.halted_sim_ms ?? nowMs;
   if (!state) {
     return {
-      mode: 'none' as StealthMode, stored: 0, capacity: HEAT_SINK_CAPACITY_YEARS,
+      mode: 'none' as StealthMode, stored: 0, capacity: cfg.heat_sink_years * cfg.heat_sink_fill_frac,
       heat_sink_pct: 0, overload_pct: 0, heat_vent_rem_real_s: 0, suppressed_rem_sim_s: 0,
       em_visibility_mult: 1,
     };
@@ -190,16 +194,16 @@ export function evaluateStealth(state: StealthState | undefined, evolution: Evol
   let overload_pct = state.overload_pct;
 
   if (mode === 'heat_sink') {
-    const added = HEAT_SINK_FILL_FRAC * power * dtYears;
+    const added = cfg.heat_sink_fill_frac * power * dtYears;
     if (stored + added <= capacity) {
       stored += added;
     } else {
-      const yearsToFull = Math.max(0, (capacity - stored) / (HEAT_SINK_FILL_FRAC * power));
+      const yearsToFull = Math.max(0, (capacity - stored) / (cfg.heat_sink_fill_frac * power));
       stored = capacity;
-      overload_pct += HEAT_OVERLOAD_PCT_PER_YR * Math.max(0, dtYears - yearsToFull);
+      overload_pct += cfg.heat_overload_pct_per_yr * Math.max(0, dtYears - yearsToFull);
     }
   } else if (mode === 'vent_sink') {
-    const drained = HEAT_VENT_NET_FACTOR * power * dtYears;
+    const drained = cfg.heat_vent_net_factor * power * dtYears;
     stored = Math.max(0, stored - drained);
     overload_pct = state.vent_start_stored > 0 ? state.vent_start_overload_pct * (stored / state.vent_start_stored) : 0;
     if (stored <= 0) {
@@ -211,16 +215,17 @@ export function evaluateStealth(state: StealthState | undefined, evolution: Evol
 
   const suppressed_rem_sim_s = Math.max(0, state.suppressed_until_sim_ms - effectiveMs) / 1000;
   const suppressed = suppressed_rem_sim_s > 0;
+  const vis = cfg.em_visibility;
   const em_visibility_mult = suppressed ? 1
     : mode === 'none' ? 1
-    : mode === 'emcon' ? 0.50
-    : mode === 'hemisphere' ? 0.04
-    : mode === 'heat_sink' ? 0.006
-    : mode === 'vent_sink' ? 5.0
-    : 1e-4;
+    : mode === 'emcon' ? vis.emcon
+    : mode === 'hemisphere' ? vis.hemisphere_front
+    : mode === 'heat_sink' ? vis.heat_sink
+    : mode === 'vent_sink' ? vis.vent_sink
+    : vis.blackbody_mimic;
   const heat_sink_pct = capacity > 0 ? Math.min(100, Math.max(0, (stored / capacity) * 100)) : 0;
   const heat_vent_rem_real_s = mode === 'vent_sink' && stored > 0
-    ? (stored / (HEAT_VENT_NET_FACTOR * power)) * SIM_SECONDS_PER_YEAR / KAPPA_T
+    ? (stored / (cfg.heat_vent_net_factor * power)) * SIM_SECONDS_PER_YEAR / KAPPA_T
     : 0;
   return { mode, axis_vec3: state.axis_vec3, stored, capacity, heat_sink_pct, overload_pct, heat_vent_rem_real_s, suppressed_rem_sim_s, em_visibility_mult };
 }
@@ -244,7 +249,8 @@ export function commitStealth(state: StealthState | undefined, evolution: Evolut
   return modeChanged;
 }
 
-export function suppressStealth(state: StealthState | undefined, evolution: EvolutionState, nowMs: number, durationMs = STEALTH_SUPPRESS_SIM_MS): void {
+export function suppressStealth(state: StealthState | undefined, evolution: EvolutionState, nowMs: number, durationMs?: number): void {
+  const effectiveDuration = durationMs ?? activeMechanics().stealth.suppress_duration_years * YEAR_MS;
   if (!state) return;
   const prior = { anchor_sim_ms: state.anchor_sim_ms, mode: state.mode, axis_vec3: state.axis_vec3 };
   commitStealth(state, evolution, nowMs);
@@ -253,7 +259,7 @@ export function suppressStealth(state: StealthState | undefined, evolution: Evol
     delete state.axis_vec3;
     recordStealthHistory(state, nowMs, prior);
   }
-  const endMs = nowMs + durationMs;
+  const endMs = nowMs + effectiveDuration;
   recordSuppressionWindow(state, nowMs, endMs);
   state.suppressed_until_sim_ms = Math.max(state.suppressed_until_sim_ms, endMs);
 }
@@ -311,25 +317,27 @@ export function nextStealthTime(state: StealthState | undefined, evolution: Evol
   const power = currentThermalPower(evolution);
   const capacity = heatSinkCapacity(state);
   const snap = evaluateStealth(state, evolution, nowMs);
+  const cfg = activeMechanics().stealth;
+  const sentinelCfg = activeMechanics().sentinel;
   if (snap.mode === 'heat_sink') {
-    const rate = HEAT_SINK_FILL_FRAC * power;
-    const target98 = 0.98 * capacity;
-    if (snap.stored < target98) {
-      const due98 = nowMs + Math.max(1, Math.ceil(((target98 - snap.stored) / rate) * YEAR_MS));
-      if (Number.isSafeInteger(due98)) next = Math.min(next, due98);
+    const rate = cfg.heat_sink_fill_frac * power;
+    const targetTrigger = (sentinelCfg.heat_sink_trigger_pct / 100) * capacity;
+    if (snap.stored < targetTrigger) {
+      const dueTrigger = nowMs + Math.max(1, Math.ceil(((targetTrigger - snap.stored) / rate) * YEAR_MS));
+      if (Number.isSafeInteger(dueTrigger)) next = Math.min(next, dueTrigger);
     } else if (snap.stored < capacity) {
       const due100 = nowMs + Math.max(1, Math.ceil(((capacity - snap.stored) / rate) * YEAR_MS));
       if (Number.isSafeInteger(due100)) next = Math.min(next, due100);
     } else {
-      // Already at 100%: overload grows at +1.5 pct/yr; wake at 5-yr grid or exact SDI >= 100% crossing.
+      // Already at 100%: overload grows per configured rate; wake at exact SDI >= 100% crossing.
       const margin = 100 - currentBaseSdiRawPct;
-      if (margin > 0) {
-        const dueCollapse = nowMs + Math.max(1, Math.ceil((margin / HEAT_OVERLOAD_PCT_PER_YR) * YEAR_MS));
+      if (margin > 0 && cfg.heat_overload_pct_per_yr > 0) {
+        const dueCollapse = nowMs + Math.max(1, Math.ceil((margin / cfg.heat_overload_pct_per_yr) * YEAR_MS));
         if (Number.isSafeInteger(dueCollapse)) next = Math.min(next, dueCollapse);
       }
     }
   } else if (snap.mode === 'vent_sink' && snap.stored > 0) {
-    const dueEmpty = nowMs + Math.max(1, Math.ceil((snap.stored / (HEAT_VENT_NET_FACTOR * power)) * YEAR_MS));
+    const dueEmpty = nowMs + Math.max(1, Math.ceil((snap.stored / (cfg.heat_vent_net_factor * power)) * YEAR_MS));
     if (Number.isSafeInteger(dueEmpty)) next = Math.min(next, dueEmpty);
   }
   return next;

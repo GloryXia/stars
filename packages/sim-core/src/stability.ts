@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { capabilityMultiplier } from '@stars/contracts';
 import { YEAR_MS } from './growth.js';
 import type { EvolutionState } from './evolution.js';
+import { activeMechanics } from './runtime-config.js';
 
 const finite=z.number().finite();
 export const stabilityStateSchema=z.object({
@@ -75,9 +76,10 @@ export function sampleStability(state:EvolutionState,now:number,stars:number,fix
   const risk=state.stability;
   if(!risk)return;
   const years=(now-risk.sampled_sim_ms)/YEAR_MS;
-  risk.lag_u=risk.lag_target+(risk.lag_u-risk.lag_target)*Math.exp(-years/15);
-  risk.fixed=risk.fixed*Math.exp(-years/40)+fixedDelta;
-  risk.pulse=risk.pulse*Math.exp(-years/40)+pulseDelta;
+  const stabCfg = activeMechanics().stability;
+  risk.lag_u=risk.lag_target+(risk.lag_u-risk.lag_target)*Math.exp(-years/stabCfg.lag_decay_years);
+  risk.fixed=risk.fixed*Math.exp(-years/stabCfg.pulse_decay_years)+fixedDelta;
+  risk.pulse=risk.pulse*Math.exp(-years/stabCfg.pulse_decay_years)+pulseDelta;
   const network=stabilityNetwork(state,stars);
   risk.lag_target=(network.active_sync_span_ly/network.r_sync_ly)**2;
   risk.sampled_sim_ms=now;risk.sampled_k=state.inputs.k_value;

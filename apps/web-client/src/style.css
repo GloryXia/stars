@@ -2539,3 +2539,132 @@ input[type="range"] { flex: 1 1 auto; width: 100%; min-height: 24px; margin: 0; 
     transform: translateY(18px);
   }
 }
+
+/* Warp Entry HUD Staggered Reveal (lets 3D camera deceleration settle before telemetry HUD emerges) */
+.game-shell .hud-topbar,
+.game-shell .hud-dock,
+.game-shell .causality-bar,
+.game-shell .viewport-footer {
+  transition: opacity 520ms cubic-bezier(0.16, 1, 0.3, 1), transform 520ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.game-shell.is-warp-arriving .hud-topbar {
+  opacity: 0;
+  transform: translateY(-8px);
+  pointer-events: none;
+}
+
+.game-shell.is-warp-arriving .hud-dock,
+.game-shell.is-warp-arriving .causality-bar,
+.game-shell.is-warp-arriving .viewport-footer {
+  opacity: 0;
+  transform: translateY(8px);
+  pointer-events: none;
+}
+
+/* Account Topbar Pill & Panel Accents */
+.account-topbar-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  max-width: 156px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline);
+  background: rgba(11, 16, 26, 0.72);
+  color: var(--ink1);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+.account-topbar-btn:hover,
+.account-topbar-btn[aria-pressed="true"] {
+  border-color: rgba(111, 227, 255, 0.55);
+  background: rgba(18, 28, 44, 0.88);
+  color: var(--ink0);
+}
+.account-topbar-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--ink3);
+}
+.account-topbar-btn.is-online .account-topbar-dot {
+  background: var(--self);
+  box-shadow: 0 0 8px rgba(111, 227, 255, 0.7);
+}
+.account-topbar-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 640px) {
+  .account-topbar-btn {
+    max-width: 108px;
+    padding: 0 8px;
+  }
+}
+
+.account-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.account-pill {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline);
+  color: var(--ink2);
+  white-space: nowrap;
+}
+.account-pill.online {
+  border-color: rgba(111, 227, 255, 0.45);
+  color: var(--self);
+  background: rgba(111, 227, 255, 0.08);
+}
+.account-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.account-chip {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--hairline);
+  color: var(--ink3);
+  background: rgba(5, 7, 11, 0.55);
+}
+.account-chip.active {
+  color: var(--ink1);
+  border-color: rgba(111, 227, 255, 0.3);
+}
+.account-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--ink3);
+  margin: 2px 0;
+}
+.account-divider::before,
+.account-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--hairline);
+}
+.account-provider-row {
+  display: grid;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hairline);
+}

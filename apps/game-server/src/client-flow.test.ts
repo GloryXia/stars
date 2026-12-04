@@ -35,6 +35,29 @@ const earlyPlan={type:'configure_allocation_plan',enabled:true,items:[{dimension
 const sendPlan=(session:GameSession,persist=2)=>session.send({...earlyPlan,items:[{dimension:'world_up',target_level:2},{dimension:'persist',target_level:persist}]});
 
 describe('renderer-independent playable foundation',()=>{
+  it('restores one joint construction plan after command retries and an offline commissioning',async()=>{
+    const f=setup(),session=f.client();
+    f.repository.snapshot={simulation:createCivilization({seed:'flight-0',instability:false,evolution:{n_worlds:2,tech_levels_5:{persist:2}}}),anchor_real_ms:0};
+    await session.connect('test-only');
+    expect(await session.send({type:'dispatch_expedition',target_node_id:'B'})).toBe(true);
+    f.year(32); await session.refresh();
+    expect(await session.send({type:'dispatch_expedition',target_node_id:'C'})).toBe(true);
+    f.year(120); await session.refresh();
+    expect(await session.send({type:'propose_joint_project',facility:'workshop',priority:3,term_years:23,
+      sites:[{node_id:'B',target_t:10},{node_id:'C',target_t:10}]})).toBe(true);
+    const submitted=f.sent.at(-1)!;
+    await f.transport.request('/api/commands',{method:'POST',token:'test-only',body:submitted});
+    f.year(128.5); await session.refresh();
+    const network=()=>session.state.view!['self.network'];
+    expect(network().joint_projects).toHaveLength(1);
+    expect(network().joint_projects![0]!.sites.map(site=>site.approved_t)).toEqual([10,undefined]);
+    session.disconnect(); f.year(148); await session.connect('test-only');
+    expect(network().joint_projects).toHaveLength(1);
+    expect(network().joint_projects![0]).toMatchObject({status:'reported',sites:[
+      {committed_t:10,completed_sim_s:143*SIM_SECONDS_PER_YEAR},{committed_t:10,completed_sim_s:143.5*SIM_SECONDS_PER_YEAR}]});
+    for (const id of ['B','C']) expect(network().station_access?.[id]?.facilities?.workshop_t).toBe(10);
+  });
+
   it('equips a species programme once and settles each aim across disconnects',async()=>{
     const f = setup(), session = f.client();
     await session.connect('test-only');
@@ -476,6 +499,29 @@ describe('renderer-independent playable foundation',()=>{
     expect(web.state.view).toEqual(app.state.view);
     expect(web.state.view?.['extinction.report'].extinct).toBe(false);
     expect(f.sent).toHaveLength(3);
+  });
+  it('renegotiates freight with a split settlement from the same seat after reconnecting',async()=>{
+    const f=setup(),session=f.client();
+    const sim=createCivilization({seed:'secede',evolution:{n_worlds:2,tech_levels_5:{persist:1},growth:{seed:'secede',d_self:1.15}}});
+    sim.instability!.fatal_remaining=1000;
+    sim.instability!.crisis_remaining=1000;
+    f.repository.snapshot={simulation:sim,anchor_real_ms:0};
+    await session.connect('test-only');
+    expect(await session.send({type:'dispatch_expedition',target_node_id:'B'})).toBe(true);
+    f.year(44);await session.refresh();
+    expect(await session.send({type:'set_node_coordination',node_id:'B',mode:'sync'})).toBe(true);
+    f.year(105);await session.refresh();
+    expect(session.state.view!['self.network'].nodes.find(n=>n.node_id==='B')?.local_government?.repair_reserve_t).toBe(7);
+    expect(session.state.view!['self.network'].nodes.find(n => n.node_id === 'B')?.founding_species_id).toBe(sim.species!.species_id);
+    expect(coordinationControls(session.state.view,'B')).toEqual({canDetach:false,canSync:false});
+    expect(await session.send({type:'request_station_access',node_id:'B',dispatch_t:60,share_survey:false,term_years:50})).toBe(true);
+    session.disconnect();f.year(112.999);await session.connect('test-only');
+    expect(session.state.view!['self.telemetry'].species).toEqual(sim.species);
+    expect(session.state.view!['self.network'].station_access?.B?.dispatch).toBeUndefined();
+    f.year(113);await session.refresh();
+    expect(expeditionRoute(session.state.view,session.state.catalog,'D',23)).toMatchObject({origin:{catalog_id:'B'},load:{consumables:30,payload:23,remainder:7}});
+    expect(await session.send({type:'dispatch_expedition',target_node_id:'D',payload_t:23})).toBe(true);
+    expect(session.state.view!['self.network'].freight_remainders?.B).toBe(7);
   });
   it('lets the player detach and resynchronize using received evidence',async()=>{
     const f=setup(),session=f.client();await session.connect('test-only');await sendPlan(session);

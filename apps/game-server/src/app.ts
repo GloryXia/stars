@@ -1,19 +1,20 @@
 import Fastify, { LogController } from 'fastify';
 import { prepareStellarSurvey } from './stellar-survey.js';
-import { registerGameplayAdmin } from './gameplay-config.js';
+import { readPublicRuntimeDictionary, registerGameplayAdmin } from './gameplay-config.js';
+import { registerAdminOps } from './admin-ops.js';
 import { SeatNotFoundError, type DatabasePool } from '@stars/database';
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { LAUNCH_SURVEY, DEV_CONTEXT, HUMAN_SCOPES, restartCivilizationSchema, seatCommandSchema, type ArchivedExtinction, type SeatContext, type SeatViewProjection, type PublicCatalog } from '@stars/contracts';
-import { acceptCommand, advanceSimulation, createSimulation, createCivilization, projectSeat, publicCatalog, restoreSimulation, SimError } from '@stars/sim-core';
+import { DEFAULT_MECHANICS, LAUNCH_SURVEY, DEV_CONTEXT, HUMAN_SCOPES, restartCivilizationSchema, seatCommandSchema, type ArchivedExtinction, type MechanicsConfig, type SeatContext, type SeatViewProjection, type PublicCatalog } from '@stars/contracts';
+import { acceptCommand, advanceSimulation, createSimulation, createCivilization, projectSeat, publicCatalog, restoreSimulation, SimError, withMechanicsConfig } from '@stars/sim-core';
 import { RepositoryError, type SeatRepository, type SeatTransaction, type StoredState } from './repository.js';
 import { GOOGLE_CALLBACK_PATH } from './google-oidc.js';
 import { registerWebAuth, type WebAuthOptions } from './web-auth.js';
-import type { WebPlayer } from './web-accounts.js';
-export interface AppOptions {admin?:{token:string; db:DatabasePool};repository:SeatRepository; devToken?:string; webAuth?:WebAuthOptions; now?:()=>number; logger?:boolean;newSeatMode?:'civilization'|'m1_fixture';clientOrigins?:string[]}
+import { AccountError, type WebPlayer } from './web-accounts.js';
+export interface AppOptions {admin?:{token:string; db:Pick<DatabasePool,'query'>; origin?:string};configDb?:Pick<DatabasePool,'query'>;repository:SeatRepository; devToken?:string; webAuth?:WebAuthOptions; now?:()=>number; logger?:boolean;newSeatMode?:'civilization'|'m1_fixture';clientOrigins?:string[]}
 export const DEV_ACCOUNT_ID='00000000-0000-4000-8000-000000000003';
 export const DEV_PRINCIPAL={kind:'human' as const,subject_id:DEV_ACCOUNT_ID,granted_scopes:[...HUMAN_SCOPES]};
 const DEV_PLAYER = { accountId: DEV_ACCOUNT_ID, context: DEV_CONTEXT };
-const publicAuthPaths = new Set(['/api/auth/options', '/api/auth/google/start', GOOGLE_CALLBACK_PATH, '/api/auth/logout']);
+const publicAuthPaths = new Set(['/api/auth/options', '/api/auth/register', '/api/auth/login', '/api/auth/google/start', GOOGLE_CALLBACK_PATH, '/api/auth/logout', '/api/gameplay/dictionary']);
 const principalOf = (player: WebPlayer) => ({ ...DEV_PRINCIPAL, subject_id: player.accountId });
 const seatScope = ({epoch_id,seat_id}:SeatContext) => ({epoch_id,seat_id});
 const sameSeat = (a: SeatContext, b: SeatContext) => a.epoch_id === b.epoch_id && a.seat_id === b.seat_id;
@@ -36,25 +37,31 @@ export function createApp(options:AppOptions){
   if (options.admin && (options.admin.token.length < 32 || options.admin.token === options.devToken)) {
     throw new Error('Use a separate GAME_ADMIN_TOKEN of at least 32 characters');
   }
+  const adminUrl = options.admin?.origin ? new URL(options.admin.origin) : undefined;
+  if (options.admin?.origin && adminUrl!.origin !== options.admin.origin) {
+    throw new Error('ADMIN_ORIGIN must be an exact origin without path or trailing slash');
+  }
+  const adminExpectedHost = adminUrl?.host.toLowerCase();
+  const adminExpectedOrigin = adminUrl?.origin;
   const now=options.now??Date.now;
   app.decorateRequest('player', null);
-  const load=async(tx:SeatTransaction, player:WebPlayer)=>{
+  const load=async(tx:SeatTransaction, player:WebPlayer, mechanics:MechanicsConfig)=>{
     const saved=tx.snapshot as Partial<StoredState>;
     if(saved.simulation===undefined){
       if(Object.keys(saved).length)throw new Error('Unsupported persisted snapshot');
       const create = player === DEV_PLAYER && options.newSeatMode === 'm1_fixture' ? createSimulation : createCivilization;
-      return {state:create({context:tx.context}),anchor_real_ms:now()};
+      return {state:withMechanicsConfig(mechanics, () => create({context:tx.context})),anchor_real_ms:now()};
     }
     if(!Number.isFinite(saved.anchor_real_ms))throw new Error('Invalid snapshot clock');
     const state=restoreSimulation(saved.simulation);
     if (!sameContext(state.context, tx.context)) throw new Error('Persisted snapshot context mismatch');
     const elapsed=Math.max(state.t_real_s,(now()-saved.anchor_real_ms!)/1000);
     const light=await prepareStellarSurvey(tx,state,saved.anchor_real_ms!,elapsed);
-    advanceSimulation(state,elapsed,light);
+    advanceSimulation(state,elapsed,light,undefined,mechanics);
     return {state,anchor_real_ms:saved.anchor_real_ms!};
   };
   app.setErrorHandler((error,_req,reply)=>{
-    if(error instanceof SimError || error instanceof RepositoryError)return reply.code(error.statusCode).send({error:{code:error.code}});
+    if(error instanceof SimError || error instanceof RepositoryError || error instanceof AccountError)return reply.code(error.statusCode).send({error:{code:error.code}});
     if(error instanceof SeatNotFoundError)return reply.code(404).send({error:{code:'SEAT_NOT_FOUND'}});
     const status=error instanceof Error && 'statusCode' in error ? Number(error.statusCode):500;
     if(status>=400 && status<500)return reply.code(status).send({error:{code:'INVALID_REQUEST'}});
@@ -65,15 +72,35 @@ export function createApp(options:AppOptions){
   app.addHook('onRequest',async(req,reply)=>{
     if(!req.url.startsWith('/api/'))return;
     reply.header('Cache-Control','no-store');
-    if (req.routeOptions.url?.startsWith('/api/admin/')) {
-      if (!options.admin || !authorized(req.headers.authorization,options.admin.token))
+    if (req.url.startsWith('/api/admin/')) {
+      if (!options.admin) return reply.code(404).send({error:{code:'NOT_FOUND'}});
+      if (adminExpectedHost && (req.headers.host ?? '').toLowerCase() !== adminExpectedHost) {
+        // Stealth 404 on non-admin hosts (e.g. main game domain) so /api/admin/* is undiscoverable.
+        return reply.code(404).send({error:{code:'NOT_FOUND'}});
+      }
+      reply.header('X-Robots-Tag','noindex, nofollow, noarchive');
+      reply.header('Referrer-Policy','no-referrer');
+      const origin = req.headers.origin;
+      if (adminExpectedOrigin && origin) {
+        if (origin !== adminExpectedOrigin) {
+          return reply.code(403).send({error:{code:'ORIGIN_NOT_ALLOWED'}});
+        }
+        reply.header('Access-Control-Allow-Origin', adminExpectedOrigin).header('Vary','Origin');
+        reply.header('Access-Control-Allow-Methods','GET,POST,PUT,OPTIONS');
+        reply.header('Access-Control-Allow-Headers','Authorization,Content-Type');
+        if (req.method === 'OPTIONS') return reply.code(204).send();
+      } else if (req.method === 'OPTIONS') {
+        return reply.code(403).send({error:{code:'ORIGIN_NOT_ALLOWED'}});
+      }
+      if (!authorized(req.headers.authorization,options.admin.token))
         return reply.code(401).send({error:{code:'ADMIN_AUTH_REQUIRED'}});
       return;
     }
     const origin=req.headers.origin;
-    if(options.devToken&&origin&&options.clientOrigins?.includes(origin)){
+    if(origin && (options.clientOrigins?.includes(origin) || (options.webAuth?.allowedOrigins?.includes(origin)))){
       reply.header('Access-Control-Allow-Origin',origin).header('Vary','Origin');
-      reply.header('Access-Control-Allow-Methods','GET,POST,OPTIONS');
+      reply.header('Access-Control-Allow-Credentials','true');
+      reply.header('Access-Control-Allow-Methods','GET,POST,PATCH,DELETE,OPTIONS');
       reply.header('Access-Control-Allow-Headers','Authorization,Content-Type');
       if(req.method==='OPTIONS')return reply.code(204).send();
     }
@@ -83,23 +110,29 @@ export function createApp(options:AppOptions){
     const player = req.headers.authorization === undefined
       ? await webAuth?.player(req)
       : options.devToken && authorized(req.headers.authorization, options.devToken) ? DEV_PLAYER : undefined;
-    if(!player || path.startsWith('/api/dev/') && player !== DEV_PLAYER || path === '/api/session/bootstrap' && player === DEV_PLAYER) {
+    const webAccountOnly = path === '/api/session/bootstrap' || path.startsWith('/api/account/') || path.startsWith('/api/auth/google/link');
+    if(!player || path.startsWith('/api/dev/') && player !== DEV_PLAYER || webAccountOnly && player === DEV_PLAYER) {
       return reply.code(401).send({error:{code:'UNAUTHENTICATED'}});
     }
-    if (player !== DEV_PLAYER && req.method !== 'GET' && origin !== options.webAuth?.origin) {
+    if (player !== DEV_PLAYER && req.method !== 'GET' && !webAuth?.isOriginAllowed(origin)) {
       return reply.code(403).send({error:{code:'ORIGIN_NOT_ALLOWED'}});
     }
     req.setDecorator('player', player);
   });
-  if (options.admin) registerGameplayAdmin(app, options.admin.db);
-  const webAuth = options.webAuth && registerWebAuth(app, options.webAuth, now);
+  if (options.admin) {
+    registerGameplayAdmin(app, options.admin.db);
+    registerAdminOps(app, options.admin.db);
+  }
+  app.get('/api/gameplay/dictionary', async () => readPublicRuntimeDictionary(options.configDb ?? options.admin?.db));
+  const webAuth = options.webAuth && registerWebAuth(app, options.webAuth, now, options.repository);
   const currentSeat=<T>(player:WebPlayer,fn:(tx:SeatTransaction)=>Promise<T>)=>options.repository.transaction(seatScope(player.context),player.accountId,fn);
-  const describeSeat=(state:ReturnType<typeof createCivilization>,anchor_real_ms:number,surveyRelease = LAUNCH_SURVEY)=>({
-    state:{simulation:state,anchor_real_ms},view:projectSeat(state,surveyRelease),catalog:publicCatalog(state),
+  const describeSeat=(state:ReturnType<typeof createCivilization>,anchor_real_ms:number,surveyRelease = LAUNCH_SURVEY,mechanics:MechanicsConfig = DEFAULT_MECHANICS)=>({
+    state:{simulation:state,anchor_real_ms},view:projectSeat(state,surveyRelease,mechanics),catalog:publicCatalog(state),
   });
   const readSeat=async(tx:SeatTransaction,player:WebPlayer)=>{
-    const runtime=await load(tx,player);
-    const data=describeSeat(runtime.state,runtime.anchor_real_ms,await tx.surveyRelease?.());
+    const mechanics=(await tx.mechanicsRelease?.())?.catalog ?? DEFAULT_MECHANICS;
+    const runtime=await load(tx,player,mechanics);
+    const data=describeSeat(runtime.state,runtime.anchor_real_ms,await tx.surveyRelease?.(),mechanics);
     await tx.save(data.state,data.view);
     return data;
   };
@@ -114,9 +147,18 @@ export function createApp(options:AppOptions){
   const bootstrap=(player:WebPlayer)=>currentSeat(player,tx=>bootstrapInTransaction(tx,player));
   const view=(player:WebPlayer)=>currentSeat(player,async tx=>(await readSeat(tx,player)).view);
   app.options('/api/*',async(_req,reply)=>reply.code(403).send());
-  app.get('/api/auth/options', async req => ({ google: !!webAuth, development: !!options.devToken, resume: webAuth?.canResume(req) ?? false }));
+  app.get('/api/auth/options', async req => ({
+    google: webAuth?.googleEnabled ?? false,
+    password: webAuth?.passwordEnabled ?? false,
+    development: !!options.devToken,
+    resume: webAuth?.canResume(req) ?? false,
+  }));
   app.get('/api/dev/bootstrap',async()=>bootstrap(DEV_PLAYER));
-  app.get('/api/session/bootstrap',async req=>bootstrap(req.getDecorator<WebPlayer>('player')));
+  app.get('/api/session/bootstrap',async req=>{
+    const player = req.getDecorator<WebPlayer>('player');
+    const [payload, account] = await Promise.all([bootstrap(player), webAuth?.profile(player.accountId)]);
+    return account ? { ...payload, account } : payload;
+  });
   app.get<{Params:{seatId:string}}>('/api/seats/:seatId/view',async(req,reply)=>{
     const player = req.getDecorator<WebPlayer>('player');
     if(req.params.seatId!==player.context.seat_id)return reply.code(404).send({error:{code:'SEAT_NOT_FOUND'}});
@@ -133,17 +175,20 @@ export function createApp(options:AppOptions){
       if(source>tx.context.civ_gen)throw new RepositoryError('CIVILIZATION_CHANGED',409);
       // A retry against a generation already archived returns the current civilization.
       if(source<tx.context.civ_gen)return bootstrapInTransaction(tx,player);
-      const runtime=await load(tx,player);
+      const mechanics=(await tx.mechanicsRelease?.())?.catalog ?? DEFAULT_MECHANICS;
+      const runtime=await load(tx,player,mechanics);
       const release=await tx.surveyRelease?.();
-      const ended=describeSeat(runtime.state,runtime.anchor_real_ms,release);
+      const ended=describeSeat(runtime.state,runtime.anchor_real_ms,release,mechanics);
       const report=ended.view['extinction.report'];
       if(!report.extinct)throw new RepositoryError('CIVILIZATION_NOT_EXTINCT',409);
       const nextContext={...tx.context,civ_gen:source+1};
       const hadMonument=report.physical_remnants==='gw_monument_lv4';
-      const next=describeSeat(createCivilization({
+      const accountProfile = player !== DEV_PLAYER ? await webAuth?.profile(player.accountId) : undefined;
+      const next=describeSeat(withMechanicsConfig(mechanics, () => createCivilization({
         context:nextContext,
+        ...(accountProfile ? { birthZone: accountProfile.birth_zone } : {}),
         ...(hadMonument ? {predecessorMonument:{pos_vec3:[1850,-920,310],source_id:`remnant:gw:gen-${source}`}} : {}),
-      }),now(),release);
+      })),now(),release,mechanics);
       await tx.lifecycle.restart(ended,next);
       return bootstrapPayload(player,nextContext,next,true,{civ_gen:source,report});
     });
@@ -162,14 +207,15 @@ export function createApp(options:AppOptions){
       const existing=await tx.receipt(command.principal.kind,command.command_id);
       if(existing){if(existing.payload_hash!==payload_hash)throw new RepositoryError('IDEMPOTENCY_CONFLICT',409);return existing;}
       if(!tx.isCurrent)throw new RepositoryError('CIVILIZATION_CHANGED',409);
-      const runtime=await load(tx, player);
+      const mechanics=(await tx.mechanicsRelease?.())?.catalog ?? DEFAULT_MECHANICS;
+      const runtime=await load(tx, player, mechanics);
       const release=await tx.surveyRelease?.();
       let result:Record<string,unknown>; let http_status=200;
-      try{result={...acceptCommand(runtime.state,command,release)};}catch(error){
+      try{result={...acceptCommand(runtime.state,command,release,mechanics)};}catch(error){
         if(!(error instanceof SimError))throw error;
         http_status=error.statusCode;result={error:{code:error.code}};
       }
-      const projection=projectSeat(runtime.state,release);
+      const projection=projectSeat(runtime.state,release,mechanics);
       await tx.save({simulation:runtime.state,anchor_real_ms:runtime.anchor_real_ms},projection);
       const r={payload_hash,http_status,result}; await tx.record(command.principal.kind,command.command_id,r);return r;
     });

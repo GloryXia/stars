@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { CatalogStar, PublicCatalog } from '@stars/contracts';
+import type { BirthZone, CatalogStar, PublicCatalog } from '@stars/contracts';
 import { hashSeed, uniform } from './growth.js';
 
 function normal(rng: { rng_state: number }): number {
@@ -131,7 +131,10 @@ export const SOLAR_ANALOG_ENV: GalacticEnvironment = computeGalacticEnvironment(
   r_gal_ly: 26_600, theta_rad: 1.80, z_ly: 65, spectral_type: 'G', age_gyr: 4.6, debris_scatter: 1,
 });
 
-export function sampleGalacticEnvironment(seed: string): GalacticEnvironment {
+export function sampleGalacticEnvironment(seed: string, birthZone?: BirthZone): GalacticEnvironment {
+  if (birthZone === 'inner_frontier' || birthZone === 'outer_halo' || birthZone === 'spiral_arm') {
+    return sampleGalacticEnvironmentForZone(seed, birthZone);
+  }
   const rng = { rng_state: hashSeed(JSON.stringify(['galactic-env-v1', seed])) };
   // Rejection-sample over the galactic disk weighted by calibrated birth_weight.
   let r_gal_ly = 26_600, theta_rad = 1.80, z_ly = 0;
@@ -146,6 +149,51 @@ export function sampleGalacticEnvironment(seed: string): GalacticEnvironment {
       break;
     }
   }
+  return buildSampledEnvironment(rng, r_gal_ly, theta_rad, z_ly);
+}
+
+const BIRTH_ZONE_RANGES: Record<BirthZone, { rMin: number; rMax: number; zMax: number; fallbackR: number }> = {
+  inner_frontier: { rMin: 2_200, rMax: 11_500, zMax: 320, fallbackR: 7_500 },
+  spiral_arm: { rMin: 15_000, rMax: 31_000, zMax: 520, fallbackR: 25_000 },
+  outer_halo: { rMin: 34_000, rMax: 48_000, zMax: 750, fallbackR: 40_500 },
+};
+
+export function sampleGalacticEnvironmentForZone(seed: string, birthZone: BirthZone): GalacticEnvironment {
+  const range = BIRTH_ZONE_RANGES[birthZone];
+  const rng = { rng_state: hashSeed(JSON.stringify(['galactic-env-zone-v1', birthZone, seed])) };
+  let r_gal_ly = range.fallbackR;
+  let theta_rad = uniform(rng) * 2 * Math.PI;
+  let z_ly = (uniform(rng) * 2 - 1) * range.zMax * 0.4;
+  let bestWeight = -1;
+  for (let attempt = 0; attempt < 48; attempt++) {
+    const u = uniform(rng);
+    const r = Math.sqrt(range.rMin * range.rMin + u * (range.rMax * range.rMax - range.rMin * range.rMin));
+    const th = uniform(rng) * 2 * Math.PI;
+    const z = (uniform(rng) * 2 - 1) * range.zMax;
+    const f = galacticFieldAt(r, th, z);
+    const weight = birthZone === 'inner_frontier'
+      ? f.rho_star * (0.4 + f.arm_factor)
+      : birthZone === 'outer_halo'
+        ? (1 - f.instability_index) * (0.5 + 0.5 * Math.exp(-Math.abs(z) / 500))
+        : f.birth_weight;
+    if (weight > bestWeight) {
+      bestWeight = weight;
+      r_gal_ly = r; theta_rad = th; z_ly = z;
+    }
+    if (birthZone === 'spiral_arm' && uniform(rng) * 22 <= f.birth_weight) {
+      r_gal_ly = r; theta_rad = th; z_ly = z;
+      break;
+    }
+  }
+  return buildSampledEnvironment(rng, r_gal_ly, theta_rad, z_ly);
+}
+
+function buildSampledEnvironment(
+  rng: { rng_state: number },
+  r_gal_ly: number,
+  theta_rad: number,
+  z_ly: number,
+): GalacticEnvironment {
   const f = galacticFieldAt(r_gal_ly, theta_rad, z_ly);
   const specRoll = uniform(rng);
   const spectral_type: 'F' | 'G' | 'K' | 'M' = specRoll < 0.36 ? 'K' : specRoll < 0.68 ? 'M' : specRoll < 0.94 ? 'G' : 'F';

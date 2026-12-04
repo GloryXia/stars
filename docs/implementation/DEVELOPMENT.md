@@ -27,21 +27,41 @@ pnpm dev
 
 数据库卷保留数据；停止用 `docker compose -f infra/compose.yaml stop`。Redis 当前只是基础设施预留。
 
-## 玩法管理后台
+## 玩法管理后台（独立随机子域名部署）
 
-运行 `pnpm db:migrate`，在服务端环境中设置独立的 `GAME_ADMIN_TOKEN`（至少 32 个字符），启动服务后打开 Web 端的 `/admin/`。管理员输入令牌后可编辑星系调查地点、发现结果、中英文日志，以及母星系和外星系的概率。令牌只在当前页面内存中使用。生产部署使用同源 HTTPS。
+管理端与主游戏客户端在构建产物与域名边界上彻底隔离：
 
-概率输入使用百分数，最小步长为 0.00001%。每处地点的母星系和外星系概率分别合计为 100%。勾选“远古文明遗迹”的发现共享恒星系级判定。在同一版本内，调查全部地点后能发现遗迹的概率，等于各地点遗迹总概率中的最大值。标识使用小写字母、数字和下划线，以字母开头；给已有地点改标识会开放一个新的调查机会。点击“发布调查配置”后，服务端将版本写入 PostgreSQL 的 `gameplay_releases`，玩家刷新席位即可看到新地点。多人同时发布同一版本，只有第一次写入生效。已揭晓的记录在地点下架、文案修改和服务重启后仍可读取。
+- **产物隔离**：`pnpm --filter @stars/web-client build:game` 只产出玩家端 `apps/web-client/dist/`（不包含任何管理端页面与脚本）；`pnpm build:admin` 单独产出管理端静态站点 `apps/web-client/dist-admin/`，部署在其独立子域名的根路径 `/` 下。
+- **服务端按 Host 隐匿隔离**：当配置 `ADMIN_ORIGIN` 后，`game-server` 仅接受 `Host` 严格匹配 `ADMIN_ORIGIN` 的 `/api/admin/*` 请求；从主游戏域名或其他 Host 探测 `/api/admin/*` 会直接返回 `404`（不暴露管理接口存在性），并强制附加 `X-Robots-Tag: noindex, nofollow, noarchive` 与 `Referrer-Policy: no-referrer`。
+- **生产环境强校验（fail-closed）**：`NODE_ENV=production` 且启用 `GAME_ADMIN_TOKEN` 时，必须提供 `ADMIN_ORIGIN`：须为独立 `https://` 子域名（不可与 `WEB_ORIGIN` 同主机名），且禁止 `admin` / `manage` / `ops` 等易猜测前缀，要求不少于 12 位含字母与数字的随机子域名。
+- **防止证书透明度日志（CT Log）泄露**：生产环境建议为根域名签发通配符证书（`*.yourdomain.com`）或使用私有源站证书（如 Cloudflare Origin Cert + Cloudflare Access），避免为随机子域名单独申请公共 ACME 叶子证书导致子域名出现在公开 CT 日志中。
 
-后续玩法可复用按模块保留的发布版本。接入新模块时定义其配置校验、玩家可见信息、存档兼容规则及生效时机。当前后台开放星系调查模块。
+**快速生成随机子域名与管理令牌**：
 
-## Google 登录与独立开局
+```sh
+pnpm admin:gen-origin -- --domain=yourdomain.com
+```
 
-1. 在 Google Cloud Console 创建 Web 应用类型的 OAuth 客户端。将 `http://localhost:5173/api/auth/google/callback` 加入本地授权重定向 URI。浏览器地址、`WEB_ORIGIN`、注册的回调地址必须使用相同的主机名和端口。若同意屏幕处于测试模式，加入参与联调的 Google 账号。 [Google OIDC 文档](https://developers.google.com/identity/openid-connect/openid-connect)
-2. 将 `.env` 的 `WEB_ORIGIN` 设为 `http://localhost:5173`，并填写 `GOOGLE_OIDC_CLIENT_ID` 与 `GOOGLE_OIDC_CLIENT_SECRET`。凭据由后端读取。运行 `pnpm db:migrate` 后启动 `pnpm dev`。仅验证 Google 登录时可以关闭 `DEV_AUTH_ENABLED`，此时无需 `db:seed`。
-3. 点击网页顶部“使用 Google 登录”。首次进入会创建一个独立文明，起点在人类参考值附近随机取样。再次打开网页会尝试恢复 Cookie 会话，退出后重新登录同一 Google 账号会回到原文明，并按服务端时钟补算离线进度。
+**本地启动管理端**：运行 `pnpm db:migrate`，在 `.env` 配置 32 位以上 `GAME_ADMIN_TOKEN` 与 `ADMIN_ORIGIN=http://127.0.0.1:5178`（或使用 `http://ops-dev.localhost:5178`），启动 `game-server` 与 `pnpm dev:admin`，浏览器访问对应独立地址的根路径 `/` 即可进入后台（无需 `/admin` 路径）。生产 Nginx 反向代理参考见 [infra/nginx.admin.example.conf](../../infra/nginx.admin.example.conf)。后台统一复用 PostgreSQL 的 `gameplay_releases` 按模块原子发布版本，当前包含以下五大板块：
 
-部署时将 `apps/web-client/dist` 与 `/api` 放在同一个 HTTPS 源下，向 Google 注册对应的回调，设置 `WEB_ORIGIN` 为该源、`NODE_ENV=production`、`DEV_AUTH_ENABLED=false`，并执行数据库迁移。会话 Cookie 有效期为 7 天，退出会在服务端撤销当前会话。每个账号独立运行自己的四星场景。
+- **控制台总览**：展示全服账号/纪元/活跃与灭绝席位统计、占用星域数、近期指令量及各配置模块的当前线上版本。
+- **机制数值中心（`module = 'mechanics'`）**：覆盖建设与基础设施、远征与货运、稳定度 SDI、天灾 B1–B4、隐匿热沉、定向信标与打击（含单载荷启用开关）、L1 离线哨兵、戴森云热力学 8 大域；发布后实时热生效于服务端仿真核（未发布时自动回退内置默认基线，不破坏旧存档）。
+- **枚举与文案字典（`module = 'enums'`）**：集中管理全游戏 16 类核心枚举及双语名称、说明、标签、徽章色标与启用状态；核心系统枚举受协议保护不可删除，带 `i18n_key` 的条目发布后通过只读公开接口 `GET /api/gameplay/dictionary` 动态覆盖游戏客户端文案。
+- **星系调查目录（`module = 'exploration'`）**：编辑调查地点、发现结果、中英文日志与母星系/外星系概率（最小步长 0.00001%，各地点两项概率须分别合计 100%，支持一键配平）。勾选“远古文明遗迹”的发现共享恒星系级判定；已揭晓日志在地点下架、文案修改和服务重启后仍保留原文。
+- **版本治理与运行监控**：三个配置模块均支持版本历史列表、逐字段 Diff 对比、一键回滚（包含回滚至 `v0` 内置基线，原子递增版本号保留审计链）与 JSON 导入导出；「运行态与监控」面板提供玩家席位筛选与详情检视、星域分布聚合以及指令回执审计流。
+
+## 账号体系、邮箱注册与 Google 登录
+
+完成 `pnpm db:migrate`（应用 `0001`–`0004` 迁移）并启动 `pnpm dev` 后，账号体系默认开启，支持以下能力：
+
+- **邮箱 + 密码注册与登录**：在游戏客户端顶部账号胶囊或「系统 → 账号」面板，以及官网 `/login/`、`/register/` 页面均可注册与登录。密码在服务端使用 `crypto.scrypt` 加盐存储，登录态采用 `HttpOnly; SameSite=Lax` Cookie（默认 7 天，勾选“保持登录状态”为 30 天）。
+- **开局自定义与账号资料**：注册时可设置观星者昵称、文明代号与初始出生星域带（旋臂宜居带 `spiral_arm` / 内盘高密区 `inner_frontier` / 外盘边缘带 `outer_halo`），登录后可随时在「系统 → 账号」修改资料、修改/设置密码或注销账号。
+- **本地游客沙盒转正**：未登录时默认在浏览器本地沙盒游玩；创建新账号时可勾选将当前本地文明直接转正为云端席位，已登录账号也可在「系统 → 账号」手动导入本地沙盒进度。
+- **Google OIDC 登录与账号绑定（可选）**：
+  1. 在 Google Cloud Console 创建 Web 应用类型的 OAuth 客户端，将 `http://localhost:5173/api/auth/google/callback` 加入本地授权重定向 URI。浏览器地址、`WEB_ORIGIN`、注册的回调地址须使用相同的主机名和端口。若同意屏幕处于测试模式，加入参与联调的 Google 账号。[Google OIDC 文档](https://developers.google.com/identity/openid-connect/openid-connect)
+  2. 将 `.env` 的 `WEB_ORIGIN` 设为 `http://localhost:5173`，并填写 `GOOGLE_OIDC_CLIENT_ID` 与 `GOOGLE_OIDC_CLIENT_SECRET`。重启 `game-server` 后，前端和官网会自动显示 Google 登录与绑定入口；已用邮箱注册的账号也可在安全设置中绑定/解绑 Google 账号。
+
+部署时将 `apps/web-client/dist` 与 `/api` 放在同一个 HTTPS 源下，设置 `WEB_ORIGIN` 为该源、`NODE_ENV=production`、`DEV_AUTH_ENABLED=false`，并执行数据库迁移。每个账号独立运行自己的星际文明席位。
 
 ## 验证
 

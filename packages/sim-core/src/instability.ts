@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { instabilityEventSchema } from '@stars/contracts';
 import { hashSeed,uniform,YEAR_MS } from './growth.js';
+import { activeMechanics } from './runtime-config.js';
 
 const finite=z.number().finite();
 export const instabilityStateSchema=z.object({
@@ -16,8 +17,10 @@ export type InstabilityKind='fatal'|'crisis';
 
 /** Per-sim-year rates from GDD §6.1; independent competing Poisson clocks. */
 export function instabilityRates(sdi:number) {
-  const fatal=sdi<=0.38 ? 0.0015*(sdi/0.38)**3 : 0.0015+0.45*((sdi-0.38)/0.62)**2;
-  return {fatal,crisis:sdi>0.50 ? 2.5*fatal : 0};
+  const cfg = activeMechanics().stability;
+  const knee = cfg.fatal_knee_sdi;
+  const fatal=sdi<=knee ? cfg.fatal_low_rate*(sdi/knee)**3 : cfg.fatal_low_rate+cfg.fatal_high_coeff*((sdi-knee)/(1-knee))**2;
+  return {fatal,crisis:sdi>cfg.crisis_threshold_sdi ? cfg.crisis_multiplier*fatal : 0};
 }
 export function createInstability(seed:string,now:number,sdi:number):InstabilityState {
   const rng={rng_state:hashSeed(`${seed}:instability:v1`)};

@@ -89,10 +89,10 @@ watch(candidateTargets, list => {
 
 const migrationCandidates = computed(() => {
   const coreId = telemetry.value?.core_node_id ?? 'A';
-  const dead = new Set((props.view?.['self.network'].nodes ?? [])
-    .filter(n => n.last_confirmed_status === 'destroyed' || n.last_confirmed_status === 'seceded')
+  const unavailable = new Set((props.view?.['self.network'].nodes ?? [])
+    .filter(n => n.local_government || n.last_confirmed_status === 'destroyed' || n.last_confirmed_status === 'seceded')
     .map(n => n.node_id));
-  return props.catalog.filter(s => s.catalog_id !== coreId && !dead.has(s.catalog_id));
+  return props.catalog.filter(s => s.catalog_id !== coreId && !unavailable.has(s.catalog_id));
 });
 watch(migrationCandidates, list => {
   if (list.length && !list.some(s => s.catalog_id === migrateDest.value)) migrateDest.value = list[0]!.catalog_id;

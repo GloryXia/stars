@@ -31,6 +31,13 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{ restart: [] }>();
 const confirmRestart = ref(false);
 const telemetry = computed(() => props.view?.['self.telemetry']);
+const energyBalance = computed(() => telemetry.value?.energy_balance);
+function energyQuantity(amount: number, unit: 'W' | 'Wh') {
+  const prefixes = ['', 'k', 'M', 'G', 'T', 'P', 'E'];
+  const index = Math.min(prefixes.length - 1, Math.max(0, Math.floor(Math.log10(amount || 1) / 3)));
+  return (amount / 1000 ** index).toLocaleString(undefined, {maximumSignificantDigits: 4}) + ' ' + prefixes[index] + unit;
+}
+const species = computed(() => telemetry.value?.species);
 const facilities = computed(() => telemetry.value?.home_facilities);
 const availableDimensions = computed(() => constructionDimensions(facilities.value));
 const dimensionRadioOptions = computed<UiRadioOption<EvolutionDimension>[]>(() =>
@@ -341,7 +348,26 @@ function togglePlan() {
     <!-- Sub-Tab 2: 6 Capabilities, Supply Split, Storage & Repair Spares -->
     <template v-else-if="subTab === 'capabilities'">
       <p id="growth-readout" class="meta-line">{{ telemetry ? `${t('kValue')} ${telemetry.k_value?.toFixed(4) ?? '—'} · ${t(telemetry.stage)}` : '—' }}</p>
-      <p v-if="telemetry?.local_power" class="meta-line">{{ t('localPowerUse') }} {{ telemetry.local_power.used_w.toExponential(3) }} W · {{ t('localPowerAvailable') }} {{ telemetry.local_power.available_w.toExponential(3) }} W</p>
+      <div v-if="energyBalance" class="subblock">
+        <div class="subblock-title">{{ t('energyBalance') }}</div>
+        <dl class="readouts compact-readouts">
+          <div><dt>{{ t('energyGenerated') }}</dt><dd>{{ energyQuantity(energyBalance.generated_w, 'W') }}</dd></div>
+          <template v-if="energyBalance.habitat">
+            <div><dt>{{ t('habitatResidents') }}</dt><dd>{{ energyBalance.habitat.residents.toLocaleString() }}</dd></div>
+            <div><dt>{{ t('habitatAmbient') }}</dt><dd>{{ energyBalance.habitat.ambient_k }} K</dd></div>
+            <div><dt>{{ t('habitatEnergy') }}</dt><dd>{{ energyQuantity(energyBalance.habitat.supplied_w, 'W') }}</dd></div>
+            <div v-if="energyBalance.habitat.supplied_w < energyBalance.habitat.required_w"><dt>{{ t('habitatShortfall') }}</dt><dd>{{ energyQuantity(energyBalance.habitat.required_w - energyBalance.habitat.supplied_w, 'W') }}</dd></div>
+          </template>
+          <div><dt>{{ t('energyProduction') }}</dt><dd>{{ energyQuantity(energyBalance.production_w, 'W') }}</dd></div>
+          <div><dt>{{ t('energyUnused') }}</dt><dd>{{ energyQuantity(energyBalance.unused_w, 'W') }}</dd></div>
+          <template v-if="energyBalance.capacity_wh > 0">
+            <div><dt>{{ t('storedEnergy') }}</dt><dd>{{ energyQuantity(energyBalance.stored_wh, 'Wh') }} / {{ energyQuantity(energyBalance.capacity_wh, 'Wh') }}</dd></div>
+            <div><dt>{{ t(energyBalance.discharging_w > 0 ? 'dischargeRate' : 'chargeRate') }}</dt><dd>{{ energyQuantity(energyBalance.discharging_w || energyBalance.charging_w, 'W') }}</dd></div>
+            <div v-if="energyBalance.discharging_w > 0"><dt>{{ t('storageRuntime') }}</dt><dd>{{ (energyBalance.stored_wh / energyBalance.discharging_w).toLocaleString(undefined, {maximumSignificantDigits: 3}) }} h</dd></div>
+          </template>
+        </dl>
+      </div>
+      <p v-else-if="telemetry?.local_power" class="meta-line">{{ t('localPowerUse') }} {{ telemetry.local_power.used_w.toExponential(3) }} W · {{ t('localPowerAvailable') }} {{ telemetry.local_power.available_w.toExponential(3) }} W</p>
       <p id="tech-levels" class="chip-row">{{ telemetry ? tech.map(key => `${t(dimensionKey(key))} Lv.${telemetry!.tech_levels_5[key]}`).join(' · ') : '—' }}</p>
 
       <div v-if="telemetry?.point_production" class="subblock">
@@ -351,6 +377,18 @@ function togglePlan() {
           <div v-for="factor in (['local', 'stability', 'fluctuation'] as const)" :key="factor">
             <dt>{{ t(`production_${factor}`) }}</dt><dd>×{{ telemetry.point_production[factor].toFixed(3) }}</dd>
           </div>
+        </dl>
+      </div>
+
+      <div v-if="species" class="subblock">
+        <div class="subblock-title">{{ t('speciesProfile') }} · G{{ view?.civ_gen }}</div>
+        <dl class="readouts">
+          <div><dt>{{ t('speciesOrigin') }}</dt><dd>{{ species.origin_node_id }}</dd></div>
+          <div><dt>{{ t('nativeMedium') }}</dt><dd>{{ t(species.native_medium === 'water' ? 'aquaticHabitat' : 'airHabitat') }}</dd></div>
+          <div><dt>{{ t('nativeTemperature') }}</dt><dd>{{ species.habitat_temperature_k }} K</dd></div>
+          <div><dt>{{ t('comfortRange') }}</dt><dd>{{ species.comfort_min_k }}–{{ species.comfort_max_k }} K</dd></div>
+          <div><dt>{{ t('individualMetabolism') }}</dt><dd>{{ species.metabolic_power_w }} W</dd></div>
+          <div><dt>{{ t('generationInterval') }}</dt><dd>{{ species.generation_years }} {{ t('simYearUnit') }}</dd></div>
         </dl>
       </div>
 
@@ -416,7 +454,7 @@ function togglePlan() {
       </div>
 
       <div v-if="storage && storage.capacity_power_years > 0" class="subblock">
-        <div class="subblock-title">{{ t('energy_storage') }} · {{ storage.stored_power_years.toLocaleString() }} / {{ storage.capacity_power_years.toLocaleString() }} {{ t('powerYears') }}</div>
+        <div class="subblock-title">{{ t('energy_storage') }}<template v-if="!energyBalance"> · {{ storage.stored_power_years.toLocaleString() }} / {{ storage.capacity_power_years.toLocaleString() }} {{ t('powerYears') }}</template></div>
         <form class="inline-form" @submit.prevent="applyCharge">
           <label class="field-label"><span>{{ t('chargeBudget') }}</span><input type="number" min="0" max="100" step="any" required :disabled="!writable" :value="chargeInput" @input="chargeInput = numericDraft($event)" /></label>
           <button type="submit" :disabled="!canSetCharge">{{ t('saveCharge') }}</button>

@@ -4,7 +4,7 @@ import type { UiControlSize } from './types.js';
 withDefaults(defineProps<{
   modelValue: string | number;
   id?: string;
-  type?: 'text' | 'number' | 'password';
+  type?: 'text' | 'email' | 'number' | 'password';
   placeholder?: string;
   disabled?: boolean;
   required?: boolean;

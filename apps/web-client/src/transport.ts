@@ -1,4 +1,5 @@
 import { RequestError, type ClientTransport } from '@stars/client-core';
+import type { LocalSeatImport } from '@stars/contracts';
 
 export const LOCAL_SEAT_TOKEN = '__local_civilization_seat__';
 
@@ -6,7 +7,12 @@ export async function readJson(url: string, init?: RequestInit): Promise<unknown
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15_000);
   try {
-    const response = await fetch(url, { ...init, signal: controller.signal });
+    const response = await fetch(url, {
+      credentials: 'include',
+      ...init,
+      signal: controller.signal,
+    });
+    if (response.status === 204) return null;
     const body: unknown = await response.json().catch(() => null);
     if (!response.ok) {
       const code = (body as { error?: { code?: unknown } } | null)?.error?.code;
@@ -38,6 +44,21 @@ function loadLocalModule() {
 export async function resetLocalCivilization(): Promise<void> {
   const mod = await loadLocalModule();
   mod.resetLocalSeat();
+}
+
+export async function exportLocalCivilizationSnapshot(): Promise<LocalSeatImport | undefined> {
+  const mod = await loadLocalModule();
+  return mod.exportLocalSeatSnapshot();
+}
+
+export async function hasLocalCivilizationSave(): Promise<boolean> {
+  const mod = await loadLocalModule();
+  return mod.hasStoredLocalSeat();
+}
+
+export async function clearLocalCivilization(): Promise<void> {
+  const mod = await loadLocalModule();
+  mod.clearLocalSeat();
 }
 
 export const gameTransport: ClientTransport = {

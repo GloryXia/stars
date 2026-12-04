@@ -15,7 +15,6 @@ export default defineConfig({
       input: {
         game: 'index.html',
         replay: 'replay/index.html',
-        admin: 'admin/index.html',
       },
     },
   },

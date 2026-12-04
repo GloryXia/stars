@@ -18,5 +18,11 @@ describe('local civilization seat adapter', () => {
     expect(await session.send(plan!)).toBe(true);
     expect(session.state.view?.['self.telemetry'].allocation_plan.template_id).toBe(STARTER_PLAN_ID);
     expect(session.state.view?.['self.telemetry'].allocation_plan.enabled).toBe(true);
+
+    const previousSpecies = session.state.view!['self.telemetry'].species!.species_id;
+    session.disconnect();
+    resetLocalSeat();
+    expect(await session.connect(LOCAL_SEAT_TOKEN)).toBe(true);
+    expect(session.state.view!['self.telemetry'].species!.species_id).not.toBe(previousSpecies);
   });
 });

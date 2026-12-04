@@ -12,6 +12,7 @@ const props = defineProps<{
   nowSim: number;
   stargaze?: boolean;
   reducedMotion?: boolean;
+  warpEntry?: boolean;
   locale?: Locale;
   t: (key: TranslationKey) => string;
 }>();
@@ -80,6 +81,7 @@ onMounted(() => {
   presentation.setDissipationRing(dissRing.value);
   presentation.setCatalog(props.catalog);
   presentation.update(props.view, props.selected, props.nowSim);
+  if (props.warpEntry) presentation.triggerWarpEntry();
   applyQuality();
 });
 

@@ -1,6 +1,7 @@
 import pg, { type Pool, type PoolClient } from 'pg';
 
 export type DatabasePool = Pool;
+export type DatabaseClient = PoolClient;
 
 export interface SeatContext {
   epoch_id: string;

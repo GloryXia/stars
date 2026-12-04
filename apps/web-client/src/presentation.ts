@@ -35,6 +35,7 @@ export class Presentation {
   private fastStreak = 0;
   private lastDowngradeAt = 0;
   private recoveryAttempts = 0;
+  private pendingWarpEntry = false;
   statusKey: TranslationKey = 'graphicsLoading';
 
   get graphics(): boolean { return !!this.scene; }
@@ -175,6 +176,10 @@ export class Presentation {
       nextScene.setCatalog(this.catalog);
       if (savedCamera) nextScene.restoreCamera(savedCamera);
       if (this.latest) nextScene.update(this.latest.view, this.latest.selected, this.latest.time);
+      if (this.pendingWarpEntry && !prevScene) {
+        this.pendingWarpEntry = false;
+        nextScene.playWarpEntry();
+      }
       // Paint the first frame synchronously before atomically swapping out the previous canvas.
       nextScene.renderNow();
 
@@ -229,6 +234,14 @@ export class Presentation {
   setMode(mode: MapMode): void { this.mode = mode; this.scene?.setMode(mode); }
   setDissipationRing(enabled: boolean): void { this.showDissipation = enabled; this.scene?.setDissipationRing(enabled); }
   setReducedMotion(enabled: boolean): void { this.reducedMotionOverride = enabled; this.scene?.setReducedMotion(enabled); }
+  triggerWarpEntry(): void {
+    if (this.scene) {
+      this.scene.playWarpEntry();
+      this.pendingWarpEntry = false;
+    } else {
+      this.pendingWarpEntry = true;
+    }
+  }
   zoom(multiplier: number): void { this.scene?.zoom(multiplier); }
   update(view: SeatViewProjection | undefined, selected: string | undefined, time: number): void {
     this.latest = { view, selected, time };

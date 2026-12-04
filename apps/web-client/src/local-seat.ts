@@ -1,3 +1,4 @@
+import { uuidv7 } from './transport.js';
 import { RequestError, type ClientTransport } from '@stars/client-core';
 import {
   DEV_CONTEXT, HUMAN_SCOPES, LAUNCH_SURVEY, archivedExtinctionSchema,
@@ -69,7 +70,7 @@ function ensureRuntime(): LocalRuntime {
   }
   runtime = {
     anchor_real_ms: Date.now(),
-    state: createCivilization({ context: { ...DEV_CONTEXT, civ_gen: 1 }, seed: randomSeed() }),
+    state: createCivilization({ context: { ...DEV_CONTEXT, seat_id: uuidv7() }, seed: randomSeed() }),
   };
   persist(runtime, true);
   return runtime;
@@ -96,9 +97,50 @@ export function resetLocalSeat(): void {
   receipts.clear();
   runtime = {
     anchor_real_ms: Date.now(),
-    state: createCivilization({ context: { ...DEV_CONTEXT, civ_gen: 1 }, seed: randomSeed() }),
+    state: createCivilization({ context: { ...DEV_CONTEXT, seat_id: uuidv7() }, seed: randomSeed() }),
   };
   persist(runtime, true);
+}
+
+export function exportLocalSeatSnapshot(): {
+  anchor_real_ms: number;
+  simulation: Record<string, unknown>;
+  previous_extinction?: ArchivedExtinction;
+} | undefined {
+  const current = runtime ?? (() => {
+    try {
+      return localStorage.getItem(STORAGE_KEY) ? ensureRuntime() : undefined;
+    } catch {
+      return undefined;
+    }
+  })();
+  if (!current) return undefined;
+  stepToNow(current);
+  persist(current, true);
+  return {
+    anchor_real_ms: current.anchor_real_ms,
+    simulation: structuredClone(current.state) as unknown as Record<string, unknown>,
+    ...(current.previous_extinction ? { previous_extinction: structuredClone(current.previous_extinction) } : {}),
+  };
+}
+
+export function hasStoredLocalSeat(): boolean {
+  if (runtime) return true;
+  try {
+    return Boolean(localStorage.getItem(STORAGE_KEY));
+  } catch {
+    return false;
+  }
+}
+
+export function clearLocalSeat(): void {
+  receipts.clear();
+  runtime = undefined;
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // ignore
+  }
 }
 
 export const localSeatTransport: ClientTransport = {
