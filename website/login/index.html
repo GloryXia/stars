@@ -13,11 +13,11 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Noto+Serif+SC:wght@400;600&family=Source+Serif+4:ital,wght@0,400;0,600;1,400&display=swap">
-  <link rel="stylesheet" href="../assets/css/tokens.css">
-  <link rel="stylesheet" href="../assets/css/main.css">
-  <script defer src="../assets/js/i18n.js"></script>
-  <script defer src="../assets/js/starfield.js"></script>
-  <script defer src="../assets/js/app.js"></script>
+  <link rel="stylesheet" href="../assets/css/tokens.css?v=2">
+  <link rel="stylesheet" href="../assets/css/main.css?v=7">
+  <script defer src="../assets/js/i18n.js?v=14"></script>
+  <script defer src="../assets/js/starfield.js?v=2"></script>
+  <script defer src="../assets/js/app.js?v=5"></script>
 </head>
 <body class="page-sub">
   <canvas id="ambient-canvas" class="ambient-canvas" aria-hidden="true"></canvas>
@@ -39,20 +39,27 @@
         </svg>
         <span class="brand-text">
           <span class="brand-title" data-i18n="brand.title">光锥之外</span>
-          <span class="brand-sub" data-i18n="brand.sub">BEYOND THE LIGHT CONE</span>
+          <span class="brand-sub" data-i18n="brand.sub">银河系级文明模拟</span>
         </span>
       </a>
 
       <nav class="nav-links" aria-label="主导航">
+        <a class="nav-link" href="../#lightcone" data-i18n="nav.lightcone">光锥与因果</a>
+        <a class="nav-link" href="../#origin" data-i18n="nav.origin">缘起与几何</a>
         <a class="nav-link" href="../#cosmos" data-i18n="nav.cosmos">银河模拟</a>
         <a class="nav-link" href="../#features" data-i18n="nav.features">观测实景</a>
-        <a class="nav-link" href="../guide/" data-i18n="nav.guide">游玩说明</a>
+        <a class="nav-link" href="../guide/" data-i18n="nav.guide">模拟说明</a>
       </nav>
 
       <div class="header-actions">
         <a class="nav-link hide-mobile" href="../login/" aria-current="page" data-i18n="nav.login">登录</a>
-        <a class="btn btn-primary btn-sm" href="../play/" data-i18n="nav.play">进入游戏</a>
+        <a class="btn btn-primary btn-sm" href="../play/" data-i18n="nav.play">加入模拟</a>
         <button type="button" class="lang-text-toggle" data-lang-toggle>中 / EN</button>
+        <a class="github-icon-link hide-mobile" href="https://github.com/GloryXia/stars" target="_blank" rel="noopener noreferrer" aria-label="GitHub · GloryXia/stars" title="GitHub · GloryXia/stars">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 1.5C6.2 1.5 1.5 6.2 1.5 12c0 4.64 3.01 8.58 7.18 9.97.53.1.72-.23.72-.51 0-.25-.01-1.08-.01-1.96-2.92.63-3.54-1.24-3.54-1.24-.48-1.21-1.17-1.53-1.17-1.53-.95-.65.07-.64.07-.64 1.06.07 1.61 1.09 1.61 1.09.94 1.61 2.46 1.14 3.06.87.09-.68.37-1.14.67-1.41-2.33-.26-4.78-1.17-4.78-5.19 0-1.15.41-2.09 1.08-2.82-.11-.26-.47-1.33.1-2.78 0 0 .88-.28 2.89 1.08a10.05 10.05 0 0 1 5.26 0c2.01-1.36 2.89-1.08 2.89-1.08.57 1.45.21 2.52.1 2.78.67.73 1.08 1.67 1.08 2.82 0 4.03-2.46 4.92-4.8 5.18.38.33.71.97.71 1.95 0 1.41-.01 2.55-.01 2.89 0 .28.19.61.73.51A10.51 10.51 0 0 0 22.5 12c0-5.8-4.7-10.5-10.5-10.5Z"/>
+          </svg>
+        </a>
         <button type="button" id="menu-toggle" class="menu-toggle" aria-expanded="false" aria-controls="mobile-drawer" aria-label="菜单">
           <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
             <line x1="2" y1="4.5" x2="16" y2="4.5"/><line x1="2" y1="9" x2="16" y2="9"/><line x1="2" y1="13.5" x2="16" y2="13.5"/>
@@ -64,14 +71,22 @@
     <div id="mobile-drawer" class="mobile-drawer">
       <nav class="mobile-drawer-nav" aria-label="移动端导航">
         <a class="nav-link" href="../" data-i18n="nav.home">首页</a>
+        <a class="nav-link" href="../#lightcone" data-i18n="nav.lightcone">光锥与因果</a>
+        <a class="nav-link" href="../#origin" data-i18n="nav.origin">缘起与几何</a>
         <a class="nav-link" href="../#cosmos" data-i18n="nav.cosmos">银河模拟</a>
         <a class="nav-link" href="../#features" data-i18n="nav.features">观测实景</a>
-        <a class="nav-link" href="../guide/" data-i18n="nav.guide">游玩说明</a>
-        <a class="nav-link" href="../download/" data-i18n="nav.download">下载应用</a>
+        <a class="nav-link" href="../guide/" data-i18n="nav.guide">模拟说明</a>
+        <a class="nav-link" href="../download/" data-i18n="nav.download">下载应用（敬请期待）</a>
+        <a class="nav-link drawer-github-link" href="https://github.com/GloryXia/stars" target="_blank" rel="noopener noreferrer">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 1.5C6.2 1.5 1.5 6.2 1.5 12c0 4.64 3.01 8.58 7.18 9.97.53.1.72-.23.72-.51 0-.25-.01-1.08-.01-1.96-2.92.63-3.54-1.24-3.54-1.24-.48-1.21-1.17-1.53-1.17-1.53-.95-.65.07-.64.07-.64 1.06.07 1.61 1.09 1.61 1.09.94 1.61 2.46 1.14 3.06.87.09-.68.37-1.14.67-1.41-2.33-.26-4.78-1.17-4.78-5.19 0-1.15.41-2.09 1.08-2.82-.11-.26-.47-1.33.1-2.78 0 0 .88-.28 2.89 1.08a10.05 10.05 0 0 1 5.26 0c2.01-1.36 2.89-1.08 2.89-1.08.57 1.45.21 2.52.1 2.78.67.73 1.08 1.67 1.08 2.82 0 4.03-2.46 4.92-4.8 5.18.38.33.71.97.71 1.95 0 1.41-.01 2.55-.01 2.89 0 .28.19.61.73.51A10.51 10.51 0 0 0 22.5 12c0-5.8-4.7-10.5-10.5-10.5Z"/>
+          </svg>
+          <span>GitHub ↗</span>
+        </a>
       </nav>
       <div class="mobile-drawer-actions">
         <a class="btn btn-subtle" href="../login/" aria-current="page" data-i18n="nav.login">登录</a>
-        <a class="btn btn-primary" href="../play/" data-i18n="nav.play">进入游戏</a>
+        <a class="btn btn-primary" href="../play/" data-i18n="nav.play">加入模拟</a>
       </div>
     </div>
   </header>
@@ -84,9 +99,9 @@
           <span>/</span>
           <span data-i18n="login.crumb">登录</span>
         </div>
-        <span class="eyebrow" data-i18n="login.eyebrow">账号登录 · 预留页面</span>
+        <span class="eyebrow" data-i18n="login.eyebrow">账号登录</span>
         <h1 class="section-title" data-i18n="login.title">登录你的观星账号</h1>
-        <p class="section-lead" style="margin-top:10px;" data-i18n="login.lead">网页版、iOS 和安卓将共用同一个账号。目前为官网预留入口，正式服上线后开放登录。</p>
+        <p class="section-lead" style="margin-top:10px;" data-i18n="login.lead">使用邮箱密码或 Google 账号登录，你的文明进度与离线演进将与云端同步。</p>
       </div>
     </section>
 
@@ -100,17 +115,17 @@
               </svg>
               <span data-i18n="login.google">使用 Google 账号登录</span>
             </span>
-            <span class="chip chip-pending" data-i18n="login.reservedTag">即将开放</span>
+            <span class="chip" data-google-chip data-i18n="login.googleTag">OIDC</span>
           </button>
 
-          <button type="button" class="btn oauth-btn" data-oauth-provider="apple">
+          <button type="button" class="btn oauth-btn" data-oauth-provider="apple" disabled aria-disabled="true">
             <span class="oauth-btn-left">
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">
                 <rect x="3" y="4" width="10" height="9" rx="3"/><path d="M8 2.5v1.5"/>
               </svg>
               <span data-i18n="login.apple">使用 Apple 账号登录</span>
             </span>
-            <span class="chip chip-pending" data-i18n="login.reservedTag">即将开放</span>
+            <span class="chip chip-pending" data-i18n="login.reservedTag">敬请期待</span>
           </button>
         </div>
 
@@ -126,13 +141,13 @@
             <input id="login-pass" class="input" type="password" autocomplete="current-password" data-i18n-placeholder="login.pass.ph" placeholder="请输入密码" required>
           </div>
           <label class="checkbox-row">
-            <input type="checkbox" checked>
+            <input id="login-remember" type="checkbox" checked>
             <span data-i18n="login.remember">记住登录状态</span>
           </label>
-          <button type="submit" class="btn btn-primary" data-i18n="login.submit">登录（预留入口）</button>
+          <button type="submit" class="btn btn-primary" data-i18n="login.submit">登录</button>
         </form>
 
-        <div id="login-status" class="status-log" role="status" aria-live="polite" data-i18n="login.status.idle">当前为预留登录页，正式账号服务将在在线服阶段接入。</div>
+        <div id="login-status" class="status-log" role="status" aria-live="polite" data-i18n="login.status.idle">输入账号邮箱和密码，或点击上方 Google 登录。</div>
       </div>
 
       <aside class="panel" style="display:grid;gap:16px;">
@@ -144,8 +159,8 @@
 
         <div style="border-top:1px solid var(--rule);padding-top:16px;display:grid;gap:10px;">
           <p style="font-size:13px;color:var(--ink2);" data-i18n="login.side.noAccount">还没有账号？</p>
-          <a class="btn" href="../register/" data-i18n="login.side.toReg">去注册新账号</a>
-          <a class="btn btn-subtle" href="../play/" data-i18n="login.side.toPlay">免登录 · 先去试玩当前版本</a>
+          <a class="btn" href="../register/" data-i18n="login.side.toReg">注册新账号</a>
+          <a class="btn btn-subtle" href="../play/" data-i18n="login.side.toPlay">查看模拟入口与设备检测</a>
         </div>
       </aside>
     </section>
@@ -154,7 +169,7 @@
   <footer class="site-footer">
     <div class="container footer-bottom" style="margin-top:0;border-top:none;padding-top:0;">
       <span data-i18n="footer.copy">© 2026 光锥之外 · Beyond the Light Cone</span>
-      <span><a href="../" data-i18n="nav.home">首页</a> · <a href="../register/" data-i18n="nav.register">注册</a> · <a href="../play/" data-i18n="nav.play">进入游戏</a> · <a href="../download/" data-i18n="nav.download">下载应用</a></span>
+      <span><a href="../" data-i18n="nav.home">首页</a> · <a href="../register/" data-i18n="nav.register">注册</a> · <a href="../play/" data-i18n="nav.play">加入模拟</a> · <a href="../download/" data-i18n="nav.download">下载应用（敬请期待）</a></span>
     </div>
   </footer>
 </body>

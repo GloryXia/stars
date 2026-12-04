@@ -1,14 +1,19 @@
 /* 《光锥之外》官网交互脚本：双语切换、观测语法演示、预留接口与环境自检 */
 (function () {
-  // Reserved integration hooks for M3/M4 backend & app store release
+  // Integration endpoints (override via window.__STARS_ENDPOINTS__ if deployed across origins)
   window.__STARS_ENDPOINTS__ = window.__STARS_ENDPOINTS__ || {
+    apiBase: '',
+    authOptions: '/api/auth/options',
+    authMe: '/api/account/me',
+    authLogout: '/api/auth/logout',
     authOidcGoogle: '/api/auth/google/start',
     authOidcApple: '/api/auth/apple/start',
-    authLogin: '/auth/login',
-    authRegister: '/auth/register',
+    authLogin: '/api/auth/login',
+    authRegister: '/api/auth/register',
     wsGateway: 'wss://gateway.beyondlightcone.org/ws',
     webClientDev: 'http://localhost:5173',
     webClientDist: '../apps/web-client/dist/',
+    gameReturnPath: '/',
     iosAppStore: null,
     iosTestFlight: null,
     androidPlay: null,
@@ -67,7 +72,7 @@
     const escToast = document.getElementById('pure-sky-toast');
     const hero = document.getElementById('hero-stage');
     if (!btn || !hero || !window.StarsI18n) return;
-    const panels = hero.querySelectorAll('.hero-content, .hero-foot, .galaxy-delay-svg');
+    const panels = document.querySelectorAll('#hero-stage .hero-content, #hero-stage .hero-foot, #galaxy-delay-svg');
     let toastTimer = null;
 
     const syncUi = () => {
@@ -108,6 +113,71 @@
     });
     document.addEventListener('stars:localechange', syncUi);
     syncUi();
+  }
+
+  function initScaleTip() {
+    const wrap = document.getElementById('scale-tip-wrap');
+    const btn = document.getElementById('scale-tip-btn');
+    const pop = document.getElementById('scale-tip-popover');
+    if (!wrap || !btn || !pop) return;
+
+    let pinned = false;
+    let hideTimer = null;
+
+    const show = () => {
+      clearTimeout(hideTimer);
+      pop.hidden = false;
+      btn.setAttribute('aria-expanded', 'true');
+    };
+
+    const hide = (force) => {
+      if (pinned && !force) return;
+      clearTimeout(hideTimer);
+      pinned = false;
+      pop.hidden = true;
+      btn.setAttribute('aria-expanded', 'false');
+    };
+
+    const scheduleHide = () => {
+      if (pinned) return;
+      clearTimeout(hideTimer);
+      hideTimer = setTimeout(() => hide(false), 160);
+    };
+
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (pinned && !pop.hidden) {
+        hide(true);
+      } else {
+        pinned = true;
+        show();
+      }
+    });
+
+    btn.addEventListener('pointerenter', (e) => {
+      if (e.pointerType === 'mouse') show();
+    });
+    btn.addEventListener('pointerleave', (e) => {
+      if (e.pointerType === 'mouse') scheduleHide();
+    });
+    pop.addEventListener('pointerenter', (e) => {
+      if (e.pointerType === 'mouse') clearTimeout(hideTimer);
+    });
+    pop.addEventListener('pointerleave', (e) => {
+      if (e.pointerType === 'mouse') scheduleHide();
+    });
+    btn.addEventListener('focus', show);
+    btn.addEventListener('blur', () => {
+      if (!pinned) scheduleHide();
+    });
+
+    document.addEventListener('click', (e) => {
+      if (!wrap.contains(e.target)) hide(true);
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !pop.hidden) hide(true);
+    });
+    document.addEventListener('stars:skychange', () => hide(true));
   }
 
   function initGrammarExplorer() {
@@ -276,49 +346,188 @@
     if (variant) el.classList.add(variant);
   }
 
+  function resolveApiUrl(path) {
+    const base = (window.__STARS_ENDPOINTS__ && window.__STARS_ENDPOINTS__.apiBase) || '';
+    if (!base) return path;
+    return base.replace(/\/$/, '') + path;
+  }
+
+  function resolveGameEntryUrl() {
+    try {
+      const saved = localStorage.getItem('stars.website.clientUrl');
+      if (saved && /^https?:\/\//i.test(saved)) return saved;
+    } catch (_) {}
+    const ep = window.__STARS_ENDPOINTS__ || {};
+    return ep.gameReturnPath || '/';
+  }
+
+  async function apiJson(path, init) {
+    const response = await fetch(resolveApiUrl(path), {
+      credentials: 'include',
+      ...init,
+    });
+    if (response.status === 204) return null;
+    const body = await response.json().catch(() => null);
+    if (!response.ok) {
+      const code = body && body.error && typeof body.error.code === 'string' ? body.error.code : `HTTP_${response.status}`;
+      const error = new Error(code);
+      error.code = code;
+      error.status = response.status;
+      throw error;
+    }
+    return body;
+  }
+
   function initAuthPages() {
     const loginStatus = document.getElementById('login-status');
     const regStatus = document.getElementById('register-status');
+    if (!loginStatus && !regStatus) return;
 
-    document.querySelectorAll('[data-oauth-provider]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const provider = btn.getAttribute('data-oauth-provider');
-        const target = loginStatus || regStatus;
-        if (target && window.StarsI18n) {
-          setStatus(target, window.StarsI18n.t('login.status.oauth', { provider }), 'is-active');
+    const t = (key, vars) => (window.StarsI18n ? window.StarsI18n.t(key, vars) : key);
+    const ep = window.__STARS_ENDPOINTS__ || {};
+    const statusTarget = loginStatus || regStatus;
+    const googleBtns = Array.from(document.querySelectorAll('[data-oauth-provider="google"]'));
+    let googleAvailable = false;
+
+    const probeAuthOptions = async () => {
+      try {
+        const opts = await apiJson(ep.authOptions || '/api/auth/options', { method: 'GET' });
+        googleAvailable = Boolean(opts && opts.google === true);
+        googleBtns.forEach((btn) => {
+          btn.disabled = !googleAvailable;
+          btn.setAttribute('aria-disabled', String(!googleAvailable));
+          const chip = btn.querySelector('[data-google-chip]');
+          if (chip) {
+            chip.textContent = googleAvailable ? t('login.googleTag') : t('login.googleUnavailable');
+            chip.classList.toggle('chip-pending', !googleAvailable);
+          }
+        });
+        if (opts && opts.resume === true) {
+          try {
+            const me = await apiJson(ep.authMe || '/api/account/me', { method: 'GET' });
+            const p = me && me.profile;
+            const name = (p && (p.callsign || p.display_name || p.email)) || 'Observer';
+            setStatus(statusTarget, t('login.status.signedIn', { name }), 'is-active');
+          } catch (_) {}
+        }
+      } catch (_) {
+        googleAvailable = false;
+        googleBtns.forEach((btn) => {
+          btn.disabled = true;
+          btn.setAttribute('aria-disabled', 'true');
+          const chip = btn.querySelector('[data-google-chip]');
+          if (chip) {
+            chip.textContent = t('login.googleUnavailable');
+            chip.classList.add('chip-pending');
+          }
+        });
+        setStatus(statusTarget, t('login.status.offline'), 'is-warn');
+      }
+    };
+    void probeAuthOptions();
+
+    googleBtns.forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (!googleAvailable) {
+          setStatus(statusTarget, t('login.status.oauthUnavailable'), 'is-warn');
+          return;
+        }
+        btn.disabled = true;
+        setStatus(statusTarget, t('login.status.oauth', { provider: 'Google' }), 'is-active');
+        try {
+          const data = await apiJson(ep.authOidcGoogle || '/api/auth/google/start', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ return_to: ep.gameReturnPath || '/' }),
+          });
+          if (data && data.url) {
+            window.location.assign(data.url);
+            return;
+          }
+          setStatus(statusTarget, t('login.status.form'), 'is-warn');
+        } catch (_) {
+          setStatus(statusTarget, t('login.status.offline'), 'is-warn');
+        } finally {
+          btn.disabled = false;
         }
       });
     });
 
     const loginForm = document.getElementById('login-form');
     if (loginForm && loginStatus) {
-      loginForm.addEventListener('submit', (e) => {
+      loginForm.addEventListener('submit', async (e) => {
         e.preventDefault();
         const email = (document.getElementById('login-email')?.value || '').trim();
-        const pass = (document.getElementById('login-pass')?.value || '').trim();
-        if (!email || !email.includes('@') || pass.length < 4) {
-          setStatus(loginStatus, window.StarsI18n.t('login.status.invalid'), 'is-warn');
+        const password = document.getElementById('login-pass')?.value || '';
+        const remember = Boolean(document.getElementById('login-remember')?.checked);
+        if (!email || !email.includes('@') || password.length < 1) {
+          setStatus(loginStatus, t('login.status.invalid'), 'is-warn');
           return;
         }
-        setStatus(loginStatus, window.StarsI18n.t('login.status.form', { email }), 'is-active');
+        const submitBtn = loginForm.querySelector('button[type="submit"]');
+        if (submitBtn) submitBtn.disabled = true;
+        setStatus(loginStatus, t('login.status.submitting'), 'is-active');
+        try {
+          await apiJson(ep.authLogin || '/api/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email, password, remember }),
+          });
+          setStatus(loginStatus, t('login.status.success'), 'is-active');
+          setTimeout(() => { window.location.assign(resolveGameEntryUrl()); }, 450);
+        } catch (err) {
+          const code = err && err.code;
+          if (code === 'INVALID_CREDENTIALS') setStatus(loginStatus, t('login.status.errCreds'), 'is-warn');
+          else if (code === 'TOO_MANY_REQUESTS') setStatus(loginStatus, t('login.status.errRate'), 'is-warn');
+          else if (!err || !err.status) setStatus(loginStatus, t('login.status.offline'), 'is-warn');
+          else setStatus(loginStatus, t('login.status.form'), 'is-warn');
+        } finally {
+          if (submitBtn) submitBtn.disabled = false;
+        }
       });
     }
 
     const regForm = document.getElementById('register-form');
     if (regForm && regStatus) {
-      regForm.addEventListener('submit', (e) => {
+      regForm.addEventListener('submit', async (e) => {
         e.preventDefault();
         const callsign = (document.getElementById('reg-callsign')?.value || '').trim();
         const email = (document.getElementById('reg-email')?.value || '').trim();
-        const pass = (document.getElementById('reg-pass')?.value || '').trim();
+        const password = document.getElementById('reg-pass')?.value || '';
         const agree = Boolean(document.getElementById('reg-agree')?.checked);
         const zoneInput = regForm.querySelector('input[name="birth_zone"]:checked');
-        const zone = zoneInput ? zoneInput.value : 'spiral_arm';
-        if (!callsign || !email.includes('@') || pass.length < 8 || !agree) {
-          setStatus(regStatus, window.StarsI18n.t('reg.status.err'), 'is-warn');
+        const birth_zone = zoneInput ? zoneInput.value : 'spiral_arm';
+        if (!email.includes('@') || password.length < 8 || !agree) {
+          setStatus(regStatus, t('reg.status.err'), 'is-warn');
           return;
         }
-        setStatus(regStatus, window.StarsI18n.t('reg.status.ok', { callsign, zone }), 'is-active');
+        const submitBtn = regForm.querySelector('button[type="submit"]');
+        if (submitBtn) submitBtn.disabled = true;
+        setStatus(regStatus, t('reg.status.submitting'), 'is-active');
+        try {
+          await apiJson(ep.authRegister || '/api/auth/register', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              email,
+              password,
+              callsign,
+              birth_zone,
+              remember: true,
+            }),
+          });
+          setStatus(regStatus, t('reg.status.ok', { callsign: callsign || email }), 'is-active');
+          setTimeout(() => { window.location.assign(resolveGameEntryUrl()); }, 500);
+        } catch (err) {
+          const code = err && err.code;
+          if (code === 'EMAIL_ALREADY_REGISTERED') setStatus(regStatus, t('reg.status.errEmailTaken'), 'is-warn');
+          else if (code === 'WEAK_PASSWORD') setStatus(regStatus, t('reg.status.errWeakPass'), 'is-warn');
+          else if (code === 'TOO_MANY_REQUESTS') setStatus(regStatus, t('login.status.errRate'), 'is-warn');
+          else if (!err || !err.status) setStatus(regStatus, t('login.status.offline'), 'is-warn');
+          else setStatus(regStatus, t('login.status.form'), 'is-warn');
+        } finally {
+          if (submitBtn) submitBtn.disabled = false;
+        }
       });
     }
   }
@@ -342,7 +551,13 @@
 
       const syncLaunchHref = () => {
         const val = urlInput.value.trim() || window.__STARS_ENDPOINTS__.webClientDev;
-        launchBtn.setAttribute('href', val);
+        let launchHref = val;
+        try {
+          const parsed = new URL(val, window.location.href);
+          parsed.searchParams.set('entry', 'warp');
+          launchHref = parsed.toString();
+        } catch (_) {}
+        launchBtn.setAttribute('href', launchHref);
         try {
           localStorage.setItem('stars.website.clientUrl', val);
         } catch (_) {}
@@ -408,6 +623,8 @@
 
   function initSectionNavSync() {
     const sections = [
+      { hash: '#lightcone', el: document.getElementById('lightcone') },
+      { hash: '#origin', el: document.getElementById('origin') },
       { hash: '#cosmos', el: document.getElementById('cosmos') },
       { hash: '#features', el: document.getElementById('features') }
     ].filter((item) => Boolean(item.el));
@@ -560,13 +777,491 @@
     revealVisible();
   }
 
+  function initWarpNavigation() {
+    // 1. Outgoing relativistic warp dive from homepage CTA links
+    document.querySelectorAll('a[data-warp-enter]').forEach((link) => {
+      link.addEventListener('click', (e) => {
+        if (
+          e.defaultPrevented ||
+          e.button !== 0 ||
+          e.metaKey ||
+          e.ctrlKey ||
+          e.shiftKey ||
+          e.altKey ||
+          link.target === '_blank'
+        ) {
+          return;
+        }
+        const href = link.getAttribute('href');
+        if (!href) return;
+        if (window.StarsGalaxyHero && typeof window.StarsGalaxyHero.triggerWarp === 'function') {
+          e.preventDefault();
+          // Close mobile drawer if open
+          const drawer = document.getElementById('mobile-drawer');
+          if (drawer) drawer.classList.remove('is-open');
+          window.StarsGalaxyHero.triggerWarp(href);
+        }
+      });
+    });
+
+    // 2. Incoming warp deceleration handoff on /play/ (or any subpage receiving ?entry=warp)
+    let isWarpArrival = false;
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.get('entry') === 'warp') {
+        isWarpArrival = true;
+        url.searchParams.delete('entry');
+        window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+      }
+      const stamp = Number(sessionStorage.getItem('stars.warpEntry') || '0');
+      if (stamp && Date.now() - stamp < 8000 && !document.body.classList.contains('page-home')) {
+        isWarpArrival = true;
+      }
+      if (!document.body.classList.contains('page-home')) {
+        sessionStorage.removeItem('stars.warpEntry');
+      }
+    } catch (_) {}
+
+    if (isWarpArrival && !document.body.classList.contains('page-home')) {
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      document.body.classList.add('is-warp-landing');
+      window.__STARS_WARP_ARRIVAL__ = !reduced;
+      document.dispatchEvent(new CustomEvent('stars:warparrival', { detail: { reduced } }));
+      setTimeout(() => {
+        document.body.classList.add('is-warp-settled');
+      }, reduced ? 20 : 120);
+      setTimeout(() => {
+        document.body.classList.remove('is-warp-landing', 'is-warp-settled');
+      }, reduced ? 260 : 950);
+    }
+  }
+
+  function initLiveSvgLengths() {
+    document.querySelectorAll('.live-svg .svg-draw').forEach((el) => {
+      try {
+        if (typeof el.getTotalLength === 'function') {
+          const len = Math.ceil(el.getTotalLength());
+          el.style.setProperty('--stroke-len', String(len));
+        }
+      } catch (_) {}
+    });
+  }
+
+  function initTelemetryCounters() {
+    const figures = Array.from(document.querySelectorAll('[data-count-target]'));
+    if (!figures.length) return;
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    const formatNum = (val, suffix) => {
+      const locale = window.StarsI18n ? window.StarsI18n.getLocale() : 'zh-CN';
+      const sep = locale === 'en' ? ',' : ' ';
+      return String(Math.round(val)).replace(/\B(?=(\d{3})+(?!\d))/g, sep) + (suffix || '');
+    };
+
+    const runCount = (el) => {
+      if (el.dataset.counted === '1') return;
+      el.dataset.counted = '1';
+      const targetVal = Number(el.getAttribute('data-count-target') || '0');
+      const suffix = el.getAttribute('data-count-suffix') || '';
+      if (reduced || !targetVal) {
+        el.textContent = formatNum(targetVal, suffix);
+        return;
+      }
+      const startMs = performance.now();
+      const durationMs = 680;
+      const tick = (now) => {
+        const u = Math.min(1, (now - startMs) / durationMs);
+        const ease = 1 - Math.pow(1 - u, 3);
+        const cur = targetVal * (0.12 + 0.88 * ease);
+        el.textContent = formatNum(cur, suffix);
+        if (u < 1) requestAnimationFrame(tick);
+        else el.textContent = formatNum(targetVal, suffix);
+      };
+      requestAnimationFrame(tick);
+    };
+
+    if (!('IntersectionObserver' in window) || reduced) {
+      figures.forEach(runCount);
+      return;
+    }
+
+    const obs = new IntersectionObserver((entries) => {
+      entries.forEach((entry) => {
+        if (entry.isIntersecting) {
+          runCount(entry.target);
+          obs.unobserve(entry.target);
+        }
+      });
+    }, { threshold: 0.35 });
+
+    figures.forEach((el) => obs.observe(el));
+  }
+
+  function initShowcaseSpotlights() {
+    const showcase = document.getElementById('observatory-showcase');
+    const overlay = document.getElementById('showcase-overlay');
+    const box = document.getElementById('showcase-box');
+    const leader = document.getElementById('showcase-leader');
+    const dot = document.getElementById('showcase-dot');
+    if (!showcase || !overlay || !box || !leader || !dot) return;
+
+    const buttons = Array.from(showcase.querySelectorAll('.callout-item[data-callout]'));
+    if (!buttons.length) return;
+
+    // Exact 1440×900 coordinates mapped to observatory-preview.webp landmarks
+    const TARGETS = {
+      '1': { x: 778, y: 326, w: 162, h: 78, anchorX: 180 },
+      '2': { x: 964, y: 124, w: 256, h: 152, anchorX: 540 },
+      '3': { x: 564, y: 518, w: 230, h: 66, anchorX: 900 },
+      '4': { x: 540, y: 828, w: 360, h: 58, anchorX: 1260 }
+    };
+
+    let pinnedId = null;
+
+    const activate = (id) => {
+      const cfg = id ? TARGETS[id] : null;
+      buttons.forEach((b) => {
+        const match = b.getAttribute('data-callout') === id;
+        b.classList.toggle('is-active', match);
+        b.setAttribute('aria-pressed', String(match));
+      });
+      if (!cfg) {
+        showcase.classList.remove('has-spotlight');
+        return;
+      }
+      showcase.classList.add('has-spotlight');
+      box.setAttribute('x', String(cfg.x));
+      box.setAttribute('y', String(cfg.y));
+      box.setAttribute('width', String(cfg.w));
+      box.setAttribute('height', String(cfg.h));
+
+      const cx = cfg.x + cfg.w * 0.5;
+      const bottomY = cfg.y + cfg.h;
+      leader.setAttribute('x1', String(cx));
+      leader.setAttribute('y1', String(bottomY));
+      leader.setAttribute('x2', String(cfg.anchorX));
+      leader.setAttribute('y2', '900');
+      dot.setAttribute('cx', String(cx));
+      dot.setAttribute('cy', String(bottomY));
+    };
+
+    buttons.forEach((btn) => {
+      const id = btn.getAttribute('data-callout');
+      btn.addEventListener('pointerenter', (e) => {
+        if (e.pointerType === 'mouse' && !pinnedId) activate(id);
+      });
+      btn.addEventListener('pointerleave', (e) => {
+        if (e.pointerType === 'mouse' && !pinnedId) activate(null);
+      });
+      btn.addEventListener('focus', () => {
+        if (!pinnedId) activate(id);
+      });
+      btn.addEventListener('blur', () => {
+        if (!pinnedId) activate(null);
+      });
+      btn.addEventListener('click', () => {
+        pinnedId = pinnedId === id ? null : id;
+        activate(pinnedId);
+      });
+    });
+
+    document.addEventListener('click', (e) => {
+      if (pinnedId && !showcase.contains(e.target)) {
+        pinnedId = null;
+        activate(null);
+      }
+    });
+  }
+
+  function initLightConeExplorer() {
+    const deck = document.getElementById('lightcone-deck');
+    const svg = document.getElementById('lightcone-svg');
+    const eventLine = document.getElementById('lc-event-line');
+    const eventHalo = document.getElementById('lc-event-halo');
+    const eventRing = document.getElementById('lc-event-ring');
+    const eventDot = document.getElementById('lc-event-dot');
+    const eventCoord = document.getElementById('lc-event-coord');
+    const boostPos = document.getElementById('lc-boost-pos');
+    const boostNeg = document.getElementById('lc-boost-neg');
+    const futureRing = document.getElementById('lc-future-ring');
+    const pastRing = document.getElementById('lc-past-ring');
+    const valDxEl = document.getElementById('lc-val-dx');
+    const valDtEl = document.getElementById('lc-val-dt');
+    const valDs2El = document.getElementById('lc-val-ds2');
+    const liveClassEl = document.getElementById('lc-live-class');
+    const liveNoteEl = document.getElementById('lc-live-note');
+    if (!deck || !svg || !eventLine || !eventDot) return;
+
+    const OX = 260;
+    const OY = 210;
+    const SCALE = 16; // 16 px = 1 ly (x) = 1 yr (ct) -> exact 45-deg light cone
+    const buttons = Array.from(deck.querySelectorAll('.lc-region-item[data-lc-region]'));
+
+    const PRESETS = {
+      elsewhere: { dx: 8.5, dt: 2.0 },
+      past: { dx: -0.6, dt: -6.6 },
+      future: { dx: 1.2, dt: 5.4 },
+      now: { dx: 0.0, dt: 0.0 }
+    };
+
+    let selectedRegion = 'elsewhere';
+    let currentPoint = { ...PRESETS.elsewhere };
+    let hovering = false;
+
+    const t = (key, vars) => (window.StarsI18n && typeof window.StarsI18n.t === 'function' ? window.StarsI18n.t(key, vars) : key);
+
+    const fmtSigned = (v) => {
+      const rounded = Math.abs(v) < 0.05 ? 0 : v;
+      return (rounded >= 0 ? '+' : '−') + Math.abs(rounded).toFixed(1);
+    };
+
+    const classifyPoint = (dx, dt) => {
+      if (Math.hypot(dx, dt) < 0.72) return 'now';
+      const absX = Math.abs(dx);
+      const absT = Math.abs(dt);
+      if (Math.abs(absX - absT) < 0.48) return 'null';
+      if (absX > absT) return 'elsewhere';
+      return dt < 0 ? 'past' : 'future';
+    };
+
+    const setRegionHighlight = (regionKey) => {
+      const normalized = regionKey === 'null' ? 'future' : regionKey;
+      deck.dataset.activeRegion = regionKey;
+      buttons.forEach((btn) => {
+        const match = btn.getAttribute('data-lc-region') === normalized;
+        btn.classList.toggle('is-active', match);
+        btn.setAttribute('aria-selected', String(match));
+      });
+    };
+
+    const renderPoint = (dx, dt) => {
+      currentPoint = { dx, dt };
+      const sx = OX + dx * SCALE;
+      const sy = OY - dt * SCALE;
+      const ds2 = dx * dx - dt * dt;
+      const cls = classifyPoint(dx, dt);
+
+      const accent =
+        cls === 'elsewhere' ? '#6FE3FF' :
+        cls === 'past' ? '#6FE3FF' :
+        cls === 'null' ? '#EAF2FF' :
+        '#EAF2FF';
+
+      eventLine.setAttribute('x1', String(OX));
+      eventLine.setAttribute('y1', String(OY));
+      eventLine.setAttribute('x2', sx.toFixed(1));
+      eventLine.setAttribute('y2', sy.toFixed(1));
+      eventLine.setAttribute('stroke', accent);
+      eventLine.setAttribute('stroke-opacity', cls === 'now' ? '0' : '0.58');
+
+      if (eventHalo) {
+        eventHalo.setAttribute('cx', sx.toFixed(1));
+        eventHalo.setAttribute('cy', sy.toFixed(1));
+      }
+      if (eventRing) {
+        eventRing.setAttribute('cx', sx.toFixed(1));
+        eventRing.setAttribute('cy', sy.toFixed(1));
+        eventRing.setAttribute('stroke', accent);
+      }
+      eventDot.setAttribute('cx', sx.toFixed(1));
+      eventDot.setAttribute('cy', sy.toFixed(1));
+      eventDot.setAttribute('fill', accent);
+
+      if (eventCoord) {
+        let tx = sx;
+        let anchor = 'middle';
+        if (sx > 410) {
+          tx = Math.min(502, sx);
+          anchor = 'end';
+        } else if (sx < 110) {
+          tx = Math.max(18, sx);
+          anchor = 'start';
+        }
+        const ty = sy < 62 ? sy + 20 : sy - 14;
+        eventCoord.setAttribute('x', tx.toFixed(1));
+        eventCoord.setAttribute('y', ty.toFixed(1));
+        eventCoord.setAttribute('text-anchor', anchor);
+        eventCoord.setAttribute('fill', accent);
+        eventCoord.setAttribute('opacity', cls === 'now' ? '0' : '1');
+        eventCoord.textContent = `E (${fmtSigned(dx)} ly, ${fmtSigned(dt)} yr)`;
+      }
+
+      // Tilt Lorentz-boosted simultaneity lines cleanly when probing Elsewhere
+      if (boostPos && boostNeg) {
+        const slope = cls === 'elsewhere' && Math.abs(dx) > 1.2
+          ? Math.max(0.26, Math.min(0.52, Math.abs(dt / dx) + 0.16))
+          : 0.41;
+        const spanX = 212;
+        const spanY = spanX * slope;
+        boostPos.setAttribute('x1', String(OX - spanX));
+        boostPos.setAttribute('y1', (OY + spanY).toFixed(1));
+        boostPos.setAttribute('x2', String(OX + spanX));
+        boostPos.setAttribute('y2', (OY - spanY).toFixed(1));
+        boostNeg.setAttribute('x1', String(OX - spanX));
+        boostNeg.setAttribute('y1', (OY - spanY).toFixed(1));
+        boostNeg.setAttribute('x2', String(OX + spanX));
+        boostNeg.setAttribute('y2', (OY + spanY).toFixed(1));
+      }
+
+      const dsSign = Math.abs(ds2) < 0.05 ? '0.0' : (ds2 > 0 ? '+' : '−') + Math.abs(ds2).toFixed(1);
+      if (valDxEl) valDxEl.textContent = `${fmtSigned(dx)} ly`;
+      if (valDtEl) valDtEl.textContent = `${fmtSigned(dt)} yr`;
+      if (valDs2El) valDs2El.textContent = dsSign;
+
+      if (liveClassEl) {
+        const keyMap = {
+          null: 'lc.live.null',
+          past: 'lc.live.past',
+          future: 'lc.live.future',
+          elsewhere: 'lc.live.elsewhere',
+          now: 'lc.live.now'
+        };
+        liveClassEl.textContent = t(keyMap[cls] || 'lc.live.elsewhere');
+      }
+
+      if (liveNoteEl) {
+        const absX = Math.abs(dx);
+        const absT = Math.abs(dt);
+        if (cls === 'elsewhere') {
+          const gap = Math.max(0.1, absX - absT).toFixed(1);
+          const beta = absX > 0.05 ? Math.min(0.99, absT / absX).toFixed(2) : '0.00';
+          liveNoteEl.textContent = t('lc.note.elsewhere', { gap, beta });
+        } else if (cls === 'past') {
+          const tau = Math.sqrt(Math.max(0, dt * dt - dx * dx)).toFixed(1);
+          liveNoteEl.textContent = t('lc.note.past', { tau });
+        } else if (cls === 'future') {
+          const beta = absT > 0.05 ? Math.min(0.99, absX / absT).toFixed(2) : '0.00';
+          liveNoteEl.textContent = t('lc.note.future', { beta });
+        } else if (cls === 'null') {
+          const dist = Math.max(0.1, (absX + absT) * 0.5).toFixed(1);
+          liveNoteEl.textContent = t('lc.note.null', { dist });
+        } else {
+          liveNoteEl.textContent = t('lc.note.now');
+        }
+      }
+
+      setRegionHighlight(cls);
+    };
+
+    const selectPreset = (regionKey) => {
+      if (!PRESETS[regionKey]) return;
+      selectedRegion = regionKey;
+      renderPoint(PRESETS[regionKey].dx, PRESETS[regionKey].dt);
+    };
+
+    buttons.forEach((btn) => {
+      const regionKey = btn.getAttribute('data-lc-region');
+      btn.addEventListener('click', () => selectPreset(regionKey));
+      btn.addEventListener('pointerenter', (e) => {
+        if (e.pointerType === 'mouse' && !hovering) selectPreset(regionKey);
+      });
+    });
+
+    const pointerToSpacetime = (e) => {
+      const rect = svg.getBoundingClientRect();
+      if (!rect.width || !rect.height) return null;
+      const sx = ((e.clientX - rect.left) / rect.width) * 520;
+      const sy = ((e.clientY - rect.top) / rect.height) * 420;
+      const clampedX = Math.max(36, Math.min(484, sx));
+      const clampedY = Math.max(32, Math.min(388, sy));
+      return {
+        dx: (clampedX - OX) / SCALE,
+        dt: (OY - clampedY) / SCALE
+      };
+    };
+
+    svg.addEventListener('pointermove', (e) => {
+      if (e.pointerType !== 'mouse') return;
+      hovering = true;
+      const pt = pointerToSpacetime(e);
+      if (pt) renderPoint(pt.dx, pt.dt);
+    });
+
+    svg.addEventListener('pointerleave', () => {
+      hovering = false;
+      selectPreset(selectedRegion);
+    });
+
+    svg.addEventListener('click', (e) => {
+      const pt = pointerToSpacetime(e);
+      if (!pt) return;
+      const cls = classifyPoint(pt.dx, pt.dt);
+      selectedRegion = cls === 'null' ? 'future' : cls;
+      renderPoint(pt.dx, pt.dt);
+    });
+
+    document.addEventListener('stars:localechange', () => {
+      renderPoint(currentPoint.dx, currentPoint.dt);
+    });
+
+    // Linear 1.00c light-cone wavefront rings (strictly constant slope dx/dt = 1)
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (!reduced && futureRing && pastRing) {
+      let visible = false;
+      let rafId = 0;
+      const periodMs = 5400;
+
+      const step = (nowMs) => {
+        rafId = 0;
+        if (!visible || document.hidden) return;
+        const u = (nowMs % periodMs) / periodMs;
+
+        // Future wave ring expanding linearly from (0,0) up to (rx=164, ry=22) at y=46
+        const fRx = Math.max(2, 164 * u);
+        const fRy = Math.max(0.6, 22 * u);
+        const fY = OY - 164 * u;
+        const fOp = Math.sin(u * Math.PI) * 0.42;
+        futureRing.setAttribute('cy', fY.toFixed(1));
+        futureRing.setAttribute('rx', fRx.toFixed(1));
+        futureRing.setAttribute('ry', fRy.toFixed(1));
+        futureRing.setAttribute('stroke-opacity', fOp.toFixed(3));
+
+        // Past wave ring converging linearly from bottom rim (y=374) into (0,0)
+        const pFrac = 1 - u;
+        const pRx = Math.max(2, 164 * pFrac);
+        const pRy = Math.max(0.6, 22 * pFrac);
+        const pY = OY + 164 * pFrac;
+        const pOp = Math.sin(u * Math.PI) * 0.36;
+        pastRing.setAttribute('cy', pY.toFixed(1));
+        pastRing.setAttribute('rx', pRx.toFixed(1));
+        pastRing.setAttribute('ry', pRy.toFixed(1));
+        pastRing.setAttribute('stroke-opacity', pOp.toFixed(3));
+
+        rafId = requestAnimationFrame(step);
+      };
+
+      const start = () => {
+        if (!rafId && visible && !document.hidden) rafId = requestAnimationFrame(step);
+      };
+
+      if ('IntersectionObserver' in window) {
+        new IntersectionObserver((entries) => {
+          visible = Boolean(entries[0] && entries[0].isIntersecting);
+          if (visible) start();
+        }, { threshold: 0.05 }).observe(deck);
+      } else {
+        visible = true;
+        start();
+      }
+      document.addEventListener('visibilitychange', start);
+    }
+
+    selectPreset('elsewhere');
+  }
+
   document.addEventListener('DOMContentLoaded', () => {
     initCleanRoutes();
     initHeaderAndLang();
     initScrollHeader();
     initSectionNavSync();
     initPureSkyToggle();
+    initScaleTip();
     initScrollReveal();
+    initLiveSvgLengths();
+    initLightConeExplorer();
+    initTelemetryCounters();
+    initShowcaseSpotlights();
+    initWarpNavigation();
     initGrammarExplorer();
     initRelayToggles();
     initAuthPages();

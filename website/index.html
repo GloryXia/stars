@@ -4,30 +4,114 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#05070B">
-  <meta name="description" content="《光锥之外》Beyond the Light Cone — 在一座按光速运行的银河里，让一个文明走完它的一生。">
+  <meta name="description" content="《光锥之外》Beyond the Light Cone — 现实 1 分钟，银河 1 年。以简单几何推演十万光年的银河系级文明演化模拟。">
   <meta property="og:type" content="website">
   <meta property="og:title" content="光锥之外 · Beyond the Light Cone">
-  <meta property="og:description" content="所见皆往昔。在一座按光速运行的银河里，让一个文明走完它的一生。">
+  <meta property="og:description" content="现实 1 分钟，银河 1 年。以简单几何推演十万光年的银河系级文明演化模拟。">
   <meta property="og:image" content="./assets/img/og-share.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="光锥之外 · Beyond the Light Cone">
-  <meta name="twitter:description" content="Everything seen is the past. Guide a civilization across a light-speed Milky Way.">
+  <meta name="twitter:description" content="1 minute here, 1 year in the Milky Way. Start in a home system and simulate a civilization across the galaxy in simple geometry.">
   <meta name="twitter:image" content="./assets/img/og-share.png">
   <title>光锥之外 · Beyond the Light Cone</title>
   <link rel="icon" type="image/svg+xml" href="./assets/img/favicon.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Noto+Serif+SC:wght@400;600&family=Source+Serif+4:ital,wght@0,400;0,600;1,400&display=swap">
-  <link rel="stylesheet" href="./assets/css/tokens.css">
-  <link rel="stylesheet" href="./assets/css/main.css">
-  <script defer src="./assets/js/i18n.js"></script>
+  <link rel="stylesheet" href="./assets/css/tokens.css?v=2">
+  <link rel="stylesheet" href="./assets/css/main.css?v=7">
+  <script defer src="./assets/js/i18n.js?v=14"></script>
   <script defer src="./assets/js/galaxy-geometry.js"></script>
-  <script defer src="./assets/js/galaxy-hero.js"></script>
-  <script defer src="./assets/js/app.js"></script>
+  <script defer src="./assets/js/galaxy-hero.js?v=9"></script>
+  <script defer src="./assets/js/app.js?v=5"></script>
 </head>
 <body class="page-home">
+  <!-- Full-Page Fixed WebGL2 Milky Way Canvas & Light-Delay / Probe SVG Overlay -->
+  <div id="galaxy-backdrop" class="hero-visual hero-visual--fixed" data-galaxy-state="still">
+    <canvas id="hero-canvas" class="hero-canvas" role="img" aria-hidden="true"
+      aria-label="银河系斜俯视图，可用方向键调整视角" data-i18n-aria-label="hero.view.label"></canvas>
+
+    <!-- Sun -> Galactic Center 26,000 ly Light-Delay & Galactic Probe Overlay -->
+    <svg id="galaxy-delay-svg" class="galaxy-delay-svg" aria-hidden="true">
+      <defs>
+        <linearGradient id="delay-beam-grad" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="0">
+          <stop offset="0%" stop-color="#EAF2FF" stop-opacity="0.22" />
+          <stop offset="72%" stop-color="#EAF2FF" stop-opacity="0.86" />
+          <stop offset="100%" stop-color="#FFFFFF" stop-opacity="1" />
+        </linearGradient>
+      </defs>
+      <!-- Subtle Galactocentric Polar Distance Rings (10 / 26 / 48 kly projected onto z=0) -->
+      <g id="delay-polar-group" class="delay-polar-group">
+        <path class="delay-polar-ring" d="" />
+        <path class="delay-polar-ring is-solar" d="" />
+        <path class="delay-polar-ring" d="" />
+      </g>
+      <!-- Transient Ancient Wave Shells during ×10^8 Acceleration -->
+      <g id="delay-accel-shells" style="display:none">
+        <ellipse class="delay-accel-shell" cx="-200" cy="-200" rx="10" ry="6" />
+        <ellipse class="delay-accel-shell is-thermal" cx="-200" cy="-200" rx="10" ry="6" />
+        <ellipse class="delay-accel-shell" cx="-200" cy="-200" rx="10" ry="6" />
+      </g>
+      <!-- Primary Core -> Sol Light Delay Axis & Beam -->
+      <line id="delay-axis" class="delay-axis" x1="0" y1="0" x2="0" y2="0" />
+      <line id="delay-beam" class="delay-beam" x1="0" y1="0" x2="0" y2="0" stroke="url(#delay-beam-grad)" />
+      <g id="delay-gc-group" transform="translate(-100, -100)">
+        <circle cx="0" cy="0" r="2.2" fill="#EAF2FF" opacity="0.75" />
+        <text class="delay-node-label" x="10" y="4" data-i18n="hero.gc.label">银心</text>
+      </g>
+      <g id="delay-front-group" transform="translate(-100, -100)">
+        <circle id="delay-photon" class="delay-photon" cx="0" cy="0" r="2.6" />
+        <text class="delay-front-label" x="10" y="3.5" data-i18n="hero.beam.label">银心星光 · 1.00c</text>
+      </g>
+      <g id="delay-sol-group" transform="translate(-100, -100)">
+        <circle id="delay-sol-ripple" class="delay-sol-ripple" cx="0" cy="0" r="4" style="display:none" />
+        <line x1="-8" y1="0" x2="8" y2="0" stroke="#6FE3FF" stroke-width="1" />
+        <line x1="0" y1="-8" x2="0" y2="8" stroke="#6FE3FF" stroke-width="1" />
+        <circle cx="0" cy="0" r="2.2" fill="#6FE3FF" />
+        <text class="delay-sol-label" x="12" y="4" data-i18n="hero.solar.label">太阳 · 你在这里</text>
+      </g>
+      <g id="delay-caption-group" transform="translate(-200, -200)">
+        <text class="delay-caption" x="0" y="0" text-anchor="middle" data-i18n="hero.delay.line1">26 000 ly</text>
+      </g>
+      <!-- Interactive Galactic Light-Time Hover Probe -->
+      <g id="delay-probe-group" class="delay-probe-group" style="opacity:0">
+        <line id="delay-probe-line" class="delay-probe-line" x1="0" y1="0" x2="0" y2="0" />
+        <g id="delay-probe-cross" transform="translate(-100, -100)">
+          <circle cx="0" cy="0" r="7" fill="none" stroke="#6FE3FF" stroke-opacity="0.55" stroke-width="0.9" stroke-dasharray="2 3" />
+          <line x1="-11" y1="0" x2="-4" y2="0" stroke="#6FE3FF" stroke-width="0.9" />
+          <line x1="4" y1="0" x2="11" y2="0" stroke="#6FE3FF" stroke-width="0.9" />
+          <line x1="0" y1="-11" x2="0" y2="-4" stroke="#6FE3FF" stroke-width="0.9" />
+          <line x1="0" y1="4" x2="0" y2="11" stroke="#6FE3FF" stroke-width="0.9" />
+          <circle cx="0" cy="0" r="1.6" fill="#EAF2FF" />
+        </g>
+        <text id="delay-probe-label1" class="delay-probe-label" x="-200" y="-200"></text>
+        <text id="delay-probe-label2" class="delay-probe-sub" x="-200" y="-200"></text>
+      </g>
+    </svg>
+  </div>
+
+  <!-- Relativistic Spacetime Warp Overlay (activated on Enter Simulation) -->
+  <div id="warp-overlay" class="warp-overlay" hidden aria-hidden="true">
+    <div class="warp-reticle">
+      <svg viewBox="0 0 220 220" width="220" height="220" fill="none">
+        <circle class="warp-ring-outer" cx="110" cy="110" r="88" stroke="#6FE3FF" stroke-opacity="0.28" stroke-width="0.9" stroke-dasharray="3 6" />
+        <circle class="warp-ring-inner" cx="110" cy="110" r="34" stroke="#EAF2FF" stroke-opacity="0.55" stroke-width="1" />
+        <line x1="110" y1="16" x2="110" y2="46" stroke="#6FE3FF" stroke-opacity="0.55" stroke-width="1" />
+        <line x1="110" y1="174" x2="110" y2="204" stroke="#6FE3FF" stroke-opacity="0.55" stroke-width="1" />
+        <line x1="16" y1="110" x2="46" y2="110" stroke="#6FE3FF" stroke-opacity="0.55" stroke-width="1" />
+        <line x1="174" y1="110" x2="204" y2="110" stroke="#6FE3FF" stroke-opacity="0.55" stroke-width="1" />
+      </svg>
+      <div class="warp-telemetry">
+        <span id="warp-status" class="warp-status">锁定母星系 · 尺度跃迁</span>
+        <strong id="warp-scale-val" class="warp-scale-val">100 000 ly</strong>
+      </div>
+    </div>
+    <div id="warp-pinpoint" class="warp-pinpoint"></div>
+    <div id="warp-curtain" class="warp-curtain"></div>
+  </div>
+
   <!-- Pure Sky Ghost Exit Button & Auto-Fading Toast -->
   <button type="button" id="pure-sky-exit" class="pure-sky-ghost" hidden aria-label="恢复界面">
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -55,20 +139,27 @@
         </svg>
         <span class="brand-text">
           <span class="brand-title" data-i18n="brand.title">光锥之外</span>
-          <span class="brand-sub" data-i18n="brand.sub">BEYOND THE LIGHT CONE</span>
+          <span class="brand-sub" data-i18n="brand.sub">银河系级文明模拟</span>
         </span>
       </a>
 
       <nav class="nav-links" aria-label="主导航">
-        <a class="nav-link nav-scroll-only" href="#cosmos" data-i18n="nav.cosmos">银河模拟</a>
-        <a class="nav-link nav-scroll-only" href="#features" data-i18n="nav.features">观测实景</a>
-        <a class="nav-link" href="./guide/" data-i18n="nav.guide">游玩说明</a>
+        <a class="nav-link" href="#lightcone" data-i18n="nav.lightcone">光锥与因果</a>
+        <a class="nav-link" href="#origin" data-i18n="nav.origin">缘起与几何</a>
+        <a class="nav-link" href="#cosmos" data-i18n="nav.cosmos">银河模拟</a>
+        <a class="nav-link" href="#features" data-i18n="nav.features">观测实景</a>
+        <a class="nav-link" href="./guide/" data-i18n="nav.guide">模拟说明</a>
       </nav>
 
       <div class="header-actions">
         <a class="nav-link hide-mobile" href="./login/" data-i18n="nav.login">登录</a>
-        <a class="btn btn-primary btn-sm header-scroll-cta" href="./play/" data-i18n="nav.play">进入游戏</a>
+        <a class="btn btn-primary btn-sm" href="./play/" data-warp-enter data-i18n="nav.play">加入模拟</a>
         <button type="button" class="lang-text-toggle" data-lang-toggle>中 / EN</button>
+        <a class="github-icon-link hide-mobile" href="https://github.com/GloryXia/stars" target="_blank" rel="noopener noreferrer" aria-label="GitHub · GloryXia/stars" title="GitHub · GloryXia/stars">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 1.5C6.2 1.5 1.5 6.2 1.5 12c0 4.64 3.01 8.58 7.18 9.97.53.1.72-.23.72-.51 0-.25-.01-1.08-.01-1.96-2.92.63-3.54-1.24-3.54-1.24-.48-1.21-1.17-1.53-1.17-1.53-.95-.65.07-.64.07-.64 1.06.07 1.61 1.09 1.61 1.09.94 1.61 2.46 1.14 3.06.87.09-.68.37-1.14.67-1.41-2.33-.26-4.78-1.17-4.78-5.19 0-1.15.41-2.09 1.08-2.82-.11-.26-.47-1.33.1-2.78 0 0 .88-.28 2.89 1.08a10.05 10.05 0 0 1 5.26 0c2.01-1.36 2.89-1.08 2.89-1.08.57 1.45.21 2.52.1 2.78.67.73 1.08 1.67 1.08 2.82 0 4.03-2.46 4.92-4.8 5.18.38.33.71.97.71 1.95 0 1.41-.01 2.55-.01 2.89 0 .28.19.61.73.51A10.51 10.51 0 0 0 22.5 12c0-5.8-4.7-10.5-10.5-10.5Z"/>
+          </svg>
+        </a>
         <button type="button" id="menu-toggle" class="menu-toggle" aria-expanded="false" aria-controls="mobile-drawer" aria-label="菜单">
           <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
             <line x1="2" y1="4.5" x2="16" y2="4.5"/><line x1="2" y1="9" x2="16" y2="9"/><line x1="2" y1="13.5" x2="16" y2="13.5"/>
@@ -79,14 +170,22 @@
 
     <div id="mobile-drawer" class="mobile-drawer">
       <nav class="mobile-drawer-nav" aria-label="移动端导航">
+        <a class="nav-link" href="#lightcone" data-i18n="nav.lightcone">光锥与因果</a>
+        <a class="nav-link" href="#origin" data-i18n="nav.origin">缘起与几何</a>
         <a class="nav-link" href="#cosmos" data-i18n="nav.cosmos">银河模拟</a>
         <a class="nav-link" href="#features" data-i18n="nav.features">观测实景</a>
-        <a class="nav-link" href="./guide/" data-i18n="nav.guide">游玩说明</a>
-        <a class="nav-link" href="./download/" data-i18n="nav.download">下载应用</a>
+        <a class="nav-link" href="./guide/" data-i18n="nav.guide">模拟说明</a>
+        <a class="nav-link" href="./download/" data-i18n="nav.download">下载应用（敬请期待）</a>
+        <a class="nav-link drawer-github-link" href="https://github.com/GloryXia/stars" target="_blank" rel="noopener noreferrer">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 1.5C6.2 1.5 1.5 6.2 1.5 12c0 4.64 3.01 8.58 7.18 9.97.53.1.72-.23.72-.51 0-.25-.01-1.08-.01-1.96-2.92.63-3.54-1.24-3.54-1.24-.48-1.21-1.17-1.53-1.17-1.53-.95-.65.07-.64.07-.64 1.06.07 1.61 1.09 1.61 1.09.94 1.61 2.46 1.14 3.06.87.09-.68.37-1.14.67-1.41-2.33-.26-4.78-1.17-4.78-5.19 0-1.15.41-2.09 1.08-2.82-.11-.26-.47-1.33.1-2.78 0 0 .88-.28 2.89 1.08a10.05 10.05 0 0 1 5.26 0c2.01-1.36 2.89-1.08 2.89-1.08.57 1.45.21 2.52.1 2.78.67.73 1.08 1.67 1.08 2.82 0 4.03-2.46 4.92-4.8 5.18.38.33.71.97.71 1.95 0 1.41-.01 2.55-.01 2.89 0 .28.19.61.73.51A10.51 10.51 0 0 0 22.5 12c0-5.8-4.7-10.5-10.5-10.5Z"/>
+          </svg>
+          <span>GitHub ↗</span>
+        </a>
       </nav>
       <div class="mobile-drawer-actions">
         <a class="btn btn-subtle" href="./login/" data-i18n="nav.login">登录</a>
-        <a class="btn btn-primary" href="./play/" data-i18n="nav.play">进入游戏</a>
+        <a class="btn btn-primary" href="./play/" data-warp-enter data-i18n="nav.play">加入模拟</a>
       </div>
     </div>
   </header>
@@ -94,42 +193,41 @@
   <main>
     <!-- Screen 1 · 所见皆往昔（Hero） -->
     <section id="hero-stage" class="hero hero-v4" data-galaxy-state="still">
-      <div class="hero-visual">
-        <canvas id="hero-canvas" class="hero-canvas" role="img" aria-hidden="true"
-          aria-label="银河系斜俯视图，可用方向键调整视角" data-i18n-aria-label="hero.view.label"></canvas>
-
-        <!-- Sun -> Galactic Center 26,000 ly Light-Delay Annotation -->
-        <svg id="galaxy-delay-svg" class="galaxy-delay-svg" aria-hidden="true">
-          <line id="delay-line" class="delay-line" x1="0" y1="0" x2="0" y2="0" />
-          <circle id="delay-photon" class="delay-photon" cx="0" cy="0" r="2.8" opacity="0" />
-          <g id="delay-gc-group" transform="translate(-100, -100)">
-            <circle cx="0" cy="0" r="2.2" fill="#EAF2FF" opacity="0.75" />
-            <text class="delay-node-label" x="10" y="4" data-i18n="hero.gc.label">银心</text>
-          </g>
-          <g id="delay-sol-group" transform="translate(-100, -100)">
-            <line x1="-8" y1="0" x2="8" y2="0" stroke="#6FE3FF" stroke-width="1" />
-            <line x1="0" y1="-8" x2="0" y2="8" stroke="#6FE3FF" stroke-width="1" />
-            <circle cx="0" cy="0" r="2.2" fill="#6FE3FF" />
-            <text class="delay-sol-label" x="12" y="4" data-i18n="hero.solar.label">太阳 · 你在这里</text>
-          </g>
-          <text id="delay-caption" class="delay-caption" x="-200" y="-200" text-anchor="middle" data-i18n="hero.delay.caption">26 000 ly · 你看到的银心，是 2.6 万年前的光</text>
-        </svg>
-      </div>
-
       <div class="container hero-content">
         <div class="hero-copy">
           <h1 class="hero-title" data-i18n="hero.title">所见皆往昔。</h1>
-          <p class="hero-subtitle" data-i18n="hero.subtitle">在一座按光速运行的银河里，让一个文明走完它的一生。</p>
+          <p class="hero-subtitle" data-i18n="hero.subtitle">现实 1 分钟，银河 1 年。
+从母星系起步，推演银河文明。</p>
           <div class="hero-actions">
-            <a class="btn btn-primary hero-primary-cta" href="./play/" data-i18n="hero.cta.play">进入游戏</a>
+            <a class="btn btn-primary hero-primary-cta" href="./play/" data-warp-enter data-i18n="hero.cta.play">加入模拟（敬请期待）</a>
+            <a class="text-link" href="./guide/" data-i18n="hero.cta.guide">模拟说明 →</a>
           </div>
         </div>
       </div>
 
       <div class="container hero-foot">
-        <p class="elapsed-clock" aria-live="off">
-          <span data-i18n="hero.elapsed.prefix">自你打开此页，银河已过去 </span><strong id="hero-elapsed-years">0.00</strong><span data-i18n="hero.elapsed.suffix"> 年</span>
-        </p>
+        <div class="hero-foot-left" id="scale-tip-wrap">
+          <p class="elapsed-clock" aria-live="off">
+            <span data-i18n="hero.elapsed.prefix">开页已过 </span><strong id="hero-elapsed-years">0.00</strong><span id="scale-accel-badge" class="scale-accel-badge" hidden>×10⁸</span><span data-i18n="hero.elapsed.suffix"> 年 · 当前倍率下，银河与光束近乎静止</span>
+          </p>
+          <div class="hero-foot-controls">
+            <button type="button" id="scale-tip-btn" class="scale-tip-trigger" aria-expanded="false" aria-controls="scale-tip-popover">
+              <span class="scale-tip-icon" aria-hidden="true">?</span>
+              <span data-i18n="hero.tip.trigger">为什么静止</span>
+            </button>
+            <button type="button" id="scale-accel-btn" class="scale-accel-trigger" aria-pressed="false">
+              <span class="scale-accel-dot" aria-hidden="true"></span>
+              <span data-i18n="hero.accel.trigger">按住加速 ×10⁸</span>
+            </button>
+          </div>
+          <div id="scale-tip-popover" class="scale-tip-popover" role="tooltip" hidden>
+            <div class="scale-tip-head" data-i18n="hero.tip.head">1 分钟 = 1 年 · 真实尺度</div>
+            <p class="scale-tip-item">
+              <span data-i18n="hero.tip.p1.pre">银心距太阳系 26 000 光年，这束光照到太阳系需现实 18 天（开页至今推进 +</span><strong id="delay-traveled-ly">0.00</strong><span data-i18n="hero.tip.p1.post"> ly），肉眼几乎看不到移动。</span>
+            </p>
+            <p class="scale-tip-item scale-tip-item-second" data-i18n="hero.tip.p2">银盘以 2.3 亿年/圈真实公转（现实 437 年一圈），转动同样不可见——在银河尺度下，光速慢如静止。</p>
+          </div>
+        </div>
 
         <div class="hero-foot-right">
           <span id="galaxy-view-hint" class="hero-orbit-hint" data-i18n="hero.view.hint" hidden>拖动以旋转</span>
@@ -143,94 +241,439 @@
       </div>
     </section>
 
-    <!-- Screen 2 · 三个数字（无边框，竖向细线分隔） -->
-    <section id="scale" class="section-v4 section-numbers reveal">
-      <div class="container">
-        <div class="numbers-strip">
-          <div class="number-col">
-            <div class="number-figure" data-i18n="scale.1.num">100 000</div>
-            <div class="number-unit" data-i18n="scale.1.unit">光年</div>
-            <p class="number-desc" data-i18n="scale.1.label">同一座银河长期运行，不强制删档重置</p>
+    <!-- Screen 2 · 01 光锥与因果（相对论闵可夫斯基光锥仪 + 广义相对论与哲学思辨） -->
+    <section id="lightcone" class="section-v4 reveal">
+      <div class="container editorial-grid">
+        <div class="editorial-inner">
+          <header class="v4-section-head">
+            <span class="eyebrow" data-i18n="lc.eyebrow">01 · 光锥与因果</span>
+            <h2 class="v4-h2" data-i18n="lc.title">光速不是光的速度，<br>而是因果律的速度。</h2>
+            <p class="v4-lead" data-i18n="lc.lead1">在相对论时空中，并不存在全宇宙共享的「此刻」。电磁光、引力波与文明的一切抉择，都必须沿着 45° 光锥以不逾 c 的上限穿越真空。</p>
+            <p class="v4-lead v4-lead-second" data-i18n="lc.lead2">凡在光锥之内，方有前因后果；凡在光锥之外，此刻或许正在燃烧或熄灭，却在物理上既不属于你的过去，也不属于你的未来。</p>
+          </header>
+
+          <div class="lightcone-deck" id="lightcone-deck" data-active-region="elsewhere">
+            <!-- Row 1: Unified Equal-Height Observatory Console (Minkowski SVG + Live Relativistic Telemetry) -->
+            <div class="lightcone-console">
+              <div class="lightcone-stage">
+                <svg id="lightcone-svg" class="lightcone-svg live-svg" viewBox="0 0 520 420" role="img" aria-label="闵可夫斯基时空光锥互动图" data-i18n-aria-label="lc.svg.aria">
+                  <defs>
+                    <linearGradient id="lcFutureFill" x1="260" y1="46" x2="260" y2="210" gradientUnits="userSpaceOnUse">
+                      <stop offset="0%" stop-color="#EAF2FF" stop-opacity="0.14"/>
+                      <stop offset="100%" stop-color="#EAF2FF" stop-opacity="0.03"/>
+                    </linearGradient>
+                    <linearGradient id="lcPastFill" x1="260" y1="210" x2="260" y2="374" gradientUnits="userSpaceOnUse">
+                      <stop offset="0%" stop-color="#6FE3FF" stop-opacity="0.04"/>
+                      <stop offset="100%" stop-color="#6FE3FF" stop-opacity="0.13"/>
+                    </linearGradient>
+                    <radialGradient id="lcElsewhereGlow" cx="50%" cy="50%" r="50%">
+                      <stop offset="0%" stop-color="#6FE3FF" stop-opacity="0.22"/>
+                      <stop offset="100%" stop-color="#6FE3FF" stop-opacity="0"/>
+                    </radialGradient>
+                  </defs>
+
+                  <!-- Faint Spacetime Metric Grid (Δx, cΔt ticks) -->
+                  <g class="lc-grid" stroke="#24344A" stroke-width="0.75" opacity="0.42">
+                    <line x1="132" y1="26" x2="132" y2="394" stroke-dasharray="2 6"/>
+                    <line x1="196" y1="26" x2="196" y2="394" stroke-dasharray="2 6"/>
+                    <line x1="324" y1="26" x2="324" y2="394" stroke-dasharray="2 6"/>
+                    <line x1="388" y1="26" x2="388" y2="394" stroke-dasharray="2 6"/>
+                    <line x1="36" y1="82" x2="484" y2="82" stroke-dasharray="2 6"/>
+                    <line x1="36" y1="146" x2="484" y2="146" stroke-dasharray="2 6"/>
+                    <line x1="36" y1="274" x2="484" y2="274" stroke-dasharray="2 6"/>
+                    <line x1="36" y1="338" x2="484" y2="338" stroke-dasharray="2 6"/>
+                  </g>
+
+                  <!-- Upper Future Light Cone & Lower Past Light Cone Surfaces -->
+                  <path id="lc-cone-future" class="lc-cone-area is-future" d="M 260 210 L 96 46 A 164 22 0 0 1 424 46 Z" fill="url(#lcFutureFill)"/>
+                  <path id="lc-cone-past" class="lc-cone-area is-past" d="M 260 210 L 96 374 A 164 22 0 0 0 424 374 Z" fill="url(#lcPastFill)"/>
+
+                  <!-- Lorentz-Boosted Simultaneity Slices (Relativity of Simultaneity in Elsewhere) -->
+                  <g id="lc-boost-group" class="lc-boost-group">
+                    <line id="lc-boost-pos" x1="48" y1="296" x2="472" y2="124" stroke="#6FE3FF" stroke-opacity="0.34" stroke-width="0.9" stroke-dasharray="3 5"/>
+                    <line id="lc-boost-neg" x1="48" y1="124" x2="472" y2="296" stroke="#9AA9BA" stroke-opacity="0.24" stroke-width="0.9" stroke-dasharray="3 5"/>
+                    <text class="lc-svg-micro is-boost" x="24" y="114" text-anchor="start" data-i18n="lc.svg.boostHint">不同惯性系「同时面」</text>
+                  </g>
+
+                  <!-- Worldline (ct) & Rest-Frame Space Axis (x) -->
+                  <line x1="260" y1="18" x2="260" y2="402" stroke="#5C6B7D" stroke-opacity="0.58" stroke-width="1"/>
+                  <polyline points="256,24 260,17 264,24" fill="none" stroke="#5C6B7D" stroke-opacity="0.72" stroke-width="1"/>
+                  <line x1="26" y1="210" x2="494" y2="210" stroke="#5C6B7D" stroke-opacity="0.48" stroke-width="1" stroke-dasharray="4 5"/>
+
+                  <!-- Perspective Cone Ellipses -->
+                  <ellipse class="svg-draw" cx="260" cy="46" rx="164" ry="22" fill="none" stroke="#EAF2FF" stroke-opacity="0.45" stroke-width="1.1"/>
+                  <ellipse cx="260" cy="374" rx="164" ry="22" fill="none" stroke="#6FE3FF" stroke-opacity="0.34" stroke-width="1.05" stroke-dasharray="3.5 4.5"/>
+
+                  <!-- Continuous Subtle Light-Wave Rings Riding the 45-degree Cone -->
+                  <ellipse id="lc-future-ring" cx="260" cy="128" rx="82" ry="11" fill="none" stroke="#EAF2FF" stroke-opacity="0.36" stroke-width="1"/>
+                  <ellipse id="lc-past-ring" cx="260" cy="292" rx="82" ry="11" fill="none" stroke="#6FE3FF" stroke-opacity="0.34" stroke-width="1"/>
+
+                  <!-- 45-degree Null Geodesics (ds² = 0, speed of causality c) -->
+                  <line class="svg-draw" x1="96" y1="46" x2="424" y2="374" stroke="#EAF2FF" stroke-opacity="0.88" stroke-width="1.4"/>
+                  <line class="svg-draw" x1="424" y1="46" x2="96" y2="374" stroke="#EAF2FF" stroke-opacity="0.88" stroke-width="1.4"/>
+
+                  <!-- Origin: Here & Now (0, 0) -->
+                  <g id="lc-origin-group">
+                    <circle cx="260" cy="210" r="10" fill="none" stroke="#EAF2FF" stroke-opacity="0.32" stroke-width="0.9"/>
+                    <circle cx="260" cy="210" r="3" fill="#EAF2FF"/>
+                  </g>
+
+                  <!-- Static Architectural Labels -->
+                  <text class="lc-svg-axis" x="270" y="23" data-i18n="lc.svg.axisTime">时间 ct</text>
+                  <text class="lc-svg-axis" x="494" y="201" text-anchor="end" data-i18n="lc.svg.axisSpace">空间 x</text>
+                  <text class="lc-svg-zone" x="260" y="92" text-anchor="middle" data-i18n="lc.svg.future">未来光锥</text>
+                  <text class="lc-svg-zone is-past" x="260" y="340" text-anchor="middle" data-i18n="lc.svg.past">过去光锥</text>
+                  <text class="lc-svg-micro" x="24" y="23" data-i18n="lc.svg.nullRay">ds² = 0 · 因果上限 1.00c</text>
+                  <text class="lc-svg-elsewhere" x="494" y="232" text-anchor="end" data-i18n="lc.svg.elsewhere">光锥之外 · ELSEWHERE</text>
+                  <text class="lc-svg-micro is-here" x="242" y="213.5" text-anchor="end" data-i18n="lc.svg.here">此刻 (0, 0)</text>
+
+                  <!-- Interactive Event Marker & Interval Line -->
+                  <g id="lc-event-group">
+                    <line id="lc-event-line" x1="260" y1="210" x2="396" y2="178" stroke="#6FE3FF" stroke-opacity="0.58" stroke-width="1" stroke-dasharray="2.5 3.5"/>
+                    <circle id="lc-event-halo" cx="396" cy="178" r="22" fill="url(#lcElsewhereGlow)"/>
+                    <circle id="lc-event-ring" cx="396" cy="178" r="8.5" fill="none" stroke="#6FE3FF" stroke-width="1.2"/>
+                    <circle id="lc-event-dot" cx="396" cy="178" r="3" fill="#6FE3FF"/>
+                    <text id="lc-event-coord" class="lc-svg-coord" x="396" y="164" text-anchor="middle">E (+8.5 ly, +2.0 yr)</text>
+                  </g>
+                </svg>
+              </div>
+
+              <!-- Right Telemetry Column inside Unified Instrument Frame -->
+              <aside class="lightcone-telemetry" aria-live="polite">
+                <div class="lc-tele-head">
+                  <span class="lc-tele-dot" aria-hidden="true"></span>
+                  <span class="lc-tele-eyebrow" data-i18n="lc.probe.eyebrow">SPACETIME PROBE · 实时因果探针</span>
+                </div>
+
+                <div class="lc-tele-metrics">
+                  <div class="lc-metric-cell">
+                    <span class="lc-metric-label" data-i18n="lc.probe.dx">空间间隔 Δx</span>
+                    <strong id="lc-val-dx" class="lc-metric-val">+8.5 ly</strong>
+                  </div>
+                  <div class="lc-metric-cell">
+                    <span class="lc-metric-label" data-i18n="lc.probe.dt">时间间隔 Δt</span>
+                    <strong id="lc-val-dt" class="lc-metric-val">+2.0 yr</strong>
+                  </div>
+                  <div class="lc-metric-cell is-interval">
+                    <span class="lc-metric-label" data-i18n="lc.probe.ds2">时空间隔 ds²</span>
+                    <strong id="lc-val-ds2" class="lc-metric-val">+68.3</strong>
+                  </div>
+                </div>
+
+                <div class="lc-tele-verdict">
+                  <span id="lc-live-class" class="lc-live-class" data-i18n="lc.live.elsewhere">光锥之外 · 类空无因果</span>
+                  <p id="lc-live-note" class="lc-live-note">距进入你的光锥还差 6.5 年；以 0.24c 运动的观察者认为它与你「严格同时」——先后顺序并无绝对答案。</p>
+                </div>
+
+                <div class="lc-tele-legend">
+                  <div class="lc-legend-head">
+                    <span data-i18n="lc.probe.metricHead">闵可夫斯基度规 · MINKOWSKI METRIC</span>
+                    <code class="lc-legend-eq">ds² = −c²Δt² + Δx²</code>
+                  </div>
+                  <ul class="lc-legend-list">
+                    <li><span class="lc-swatch is-past"></span><span data-i18n="lc.probe.legTimelike">ds² &lt; 0 · 类时 · 锥内因果</span></li>
+                    <li><span class="lc-swatch is-null"></span><span data-i18n="lc.probe.legNull">ds² = 0 · 类光 · 1.00c 上限</span></li>
+                    <li><span class="lc-swatch is-elsewhere"></span><span data-i18n="lc.probe.legSpacelike">ds² &gt; 0 · 类空 · 光锥之外</span></li>
+                  </ul>
+                  <p class="lightcone-hint" data-i18n="lc.svg.hint">悬停或点按时空图任意处，观测事件与你之间的因果间隔</p>
+                </div>
+              </aside>
+            </div>
+
+            <!-- Row 2: Balanced 2x2 Spacetime Region Matrix (All 4 Simultaneously Readable) -->
+            <div class="lightcone-regions" role="tablist" aria-label="光锥时空区域" data-i18n-aria-label="lc.tablist.aria">
+              <button type="button" class="lc-region-item is-active" role="tab" aria-selected="true" data-lc-region="elsewhere">
+                <span class="lc-region-tag is-self" data-i18n="lc.region.elsewhere.tag">光锥之外 · ELSEWHERE · ds² > 0</span>
+                <h3 class="lc-region-title" data-i18n="lc.region.elsewhere.t">存在，却不可知、不可触及</h3>
+                <p class="lc-region-body" data-i18n="lc.region.elsewhere.d">锥外被称为「类空区域」。就在此刻，四光年外可能有舰队启航，两万光年外可能有文明熄灭；但在光锥追上你之前，不同观察者甚至无法就「它是否已经发生」达成一致——它真实存在，却与你无因果。</p>
+                <span class="lc-region-eq" data-i18n="lc.region.elsewhere.eq">ds² = −c²Δt² + Δx² > 0 · 绝对他处 · 无因果序</span>
+              </button>
+
+              <button type="button" class="lc-region-item" role="tab" aria-selected="false" data-lc-region="past">
+                <span class="lc-region-tag is-front" data-i18n="lc.region.past.tag">过去光锥 · PAST CONE · ds² &lt; 0</span>
+                <h3 class="lc-region-title" data-i18n="lc.region.past.t">你所仰望的星海，皆是延迟抵达的史书</h3>
+                <p class="lc-region-body" data-i18n="lc.region.past.d">只有落入下方光锥的历史，其光与引力涟漪才来得及穿过真空抵达眼前。抬头看银河时，你看到的并非同一时刻的宇宙，而是不同纪元沿着 45° 光面切出的叠影。</p>
+                <span class="lc-region-eq" data-i18n="lc.region.past.eq">ds² = −c²Δt² + Δx² &lt; 0 (Δt &lt; 0) · 因果已达</span>
+              </button>
+
+              <button type="button" class="lc-region-item" role="tab" aria-selected="false" data-lc-region="future">
+                <span class="lc-region-tag is-front" data-i18n="lc.region.future.tag">未来光锥 · FUTURE CONE · ds² &lt; 0</span>
+                <h3 class="lc-region-title" data-i18n="lc.region.future.t">一切远征与指令，皆是在向未来寄信</h3>
+                <p class="lc-region-body" data-i18n="lc.region.future.d">你的意志、信标与 0.10c 远征船，最远只能触及上方光锥所笼罩的星域。无法即时挽救十光年外的危机，也无法收回已经寄出的星光——每一次决策，都在提前下注数十年后的因果。</p>
+                <span class="lc-region-eq" data-i18n="lc.region.future.eq">ds² = −c²Δt² + Δx² &lt; 0 (Δt &gt; 0) · 因果可达</span>
+              </button>
+
+              <button type="button" class="lc-region-item" role="tab" aria-selected="false" data-lc-region="now">
+                <span class="lc-region-tag" data-i18n="lc.region.now.tag">此刻原点 · HERE &amp; NOW · (0, 0)</span>
+                <h3 class="lc-region-title" data-i18n="lc.region.now.t">没有全局时钟，「此刻」只缩为一个点</h3>
+                <p class="lc-region-body" data-i18n="lc.region.now.d">牛顿式的全局同步钟在相对论中并不存在。你能确切握在手中的「此刻」，在四维时空中只是一枚零维交点；离开母星系一步之外，所有消息都自带岁月的邮戳。</p>
+                <span class="lc-region-eq" data-i18n="lc.region.now.eq">Δx = 0, Δt = 0 · 世界线交点 · 唯一局部此刻</span>
+              </button>
+            </div>
           </div>
-          <div class="number-col">
-            <div class="number-figure" data-i18n="scale.2.num">1 分钟 = 1 年</div>
-            <div class="number-unit" data-i18n="scale.2.unit">真实光行速率</div>
-            <p class="number-desc" data-i18n="scale.2.label">星光与航程遵循真实距离，匀速推进</p>
-          </div>
-          <div class="number-col">
-            <div class="number-figure" data-i18n="scale.3.num">10 000</div>
-            <div class="number-unit" data-i18n="scale.3.unit">个文明</div>
-            <p class="number-desc" data-i18n="scale.3.label">玩家与生态文明异步演进，各自留存历史</p>
+
+          <!-- Three General Relativity & Philosophical Pillars -->
+          <div class="lc-pillars">
+            <!-- Pillar 1: Speed of Causality -->
+            <article class="lc-pillar">
+              <div class="lc-pillar-glyph" aria-hidden="true">
+                <svg class="live-svg" viewBox="0 0 64 64" width="56" height="56" fill="none">
+                  <line x1="32" y1="8" x2="32" y2="56" stroke="#24344A" stroke-width="1" stroke-dasharray="2 3"/>
+                  <line x1="8" y1="32" x2="56" y2="32" stroke="#24344A" stroke-width="1" stroke-dasharray="2 3"/>
+                  <line class="svg-draw" x1="12" y1="12" x2="52" y2="52" stroke="#EAF2FF" stroke-width="1.3"/>
+                  <line class="svg-draw" x1="52" y1="12" x2="12" y2="52" stroke="#EAF2FF" stroke-width="1.3"/>
+                  <ellipse cx="32" cy="12" rx="20" ry="3.2" stroke="#EAF2FF" stroke-opacity="0.45" stroke-width="1"/>
+                  <circle cx="32" cy="32" r="2.2" fill="#EAF2FF"/>
+                </svg>
+              </div>
+              <span class="axiom-tag is-front" data-i18n="lc.p1.tag">因果之限 · c = 1 ly / yr</span>
+              <h3 class="geometry-title" data-i18n="lc.p1.t">光只是恰好跑到了宇宙上限</h3>
+              <p class="geometry-body" data-i18n="lc.p1.d">光速并非电磁波的特权，而是时空结构允许因果传递的绝对极速。光子、中微子与引力波共同受制于同一道 45° 因果坡面——没有超光速，便没有全知地图。</p>
+            </article>
+
+            <!-- Pillar 2: General Relativity Light-Cone Tipping near Event Horizon -->
+            <article class="lc-pillar">
+              <div class="lc-pillar-glyph" aria-hidden="true">
+                <svg class="live-svg" viewBox="0 0 64 64" width="56" height="56" fill="none">
+                  <!-- Event Horizon vertical line r = r_s -->
+                  <line x1="16" y1="6" x2="16" y2="58" stroke="#A98BFF" stroke-opacity="0.7" stroke-width="1.2" stroke-dasharray="3 3"/>
+                  <rect x="6" y="6" width="10" height="52" fill="#A98BFF" fill-opacity="0.08"/>
+                  <!-- Far upright light cone -->
+                  <path class="svg-draw" d="M 52 38 L 44 22 M 52 38 L 60 22" stroke="#EAF2FF" stroke-opacity="0.82" stroke-width="1.15"/>
+                  <circle cx="52" cy="38" r="1.6" fill="#EAF2FF"/>
+                  <!-- Near-mass tilted light cone -->
+                  <path class="svg-draw" d="M 35 38 L 24 23 M 35 38 L 38 20" stroke="#A98BFF" stroke-opacity="0.88" stroke-width="1.15"/>
+                  <circle cx="35" cy="38" r="1.6" fill="#A98BFF"/>
+                  <!-- On-horizon tangent cone (outer edge vertical) -->
+                  <path class="svg-draw" d="M 16 38 L 6 28 M 16 38 L 16 19" stroke="#6FE3FF" stroke-opacity="0.9" stroke-width="1.2"/>
+                  <circle cx="16" cy="38" r="2" fill="#6FE3FF"/>
+                </svg>
+              </div>
+              <span class="axiom-tag is-gw" data-i18n="lc.p2.tag">广义相对论 · CURVED SPACETIME</span>
+              <h3 class="geometry-title" data-i18n="lc.p2.t">连光锥本身，也会被引力倾折</h3>
+              <p class="geometry-body" data-i18n="lc.p2.d">在广义相对论中，质量弯曲时空，也令光锥朝向引力深井倾斜。越逼近黑洞与致密天体，外部时间越慢；一旦跨过事件视界，整个未来光锥彻底倒向内部，光与信息再也无法逃逸。</p>
+            </article>
+
+            <!-- Pillar 3: Philosophy of Cosmic Solitude -->
+            <article class="lc-pillar">
+              <div class="lc-pillar-glyph" aria-hidden="true">
+                <svg class="live-svg" viewBox="0 0 64 64" width="56" height="56" fill="none">
+                  <!-- Observer A cone -->
+                  <path class="svg-draw" d="M 18 34 L 8 20 M 18 34 L 28 20" stroke="#6FE3FF" stroke-opacity="0.72" stroke-width="1.1"/>
+                  <path d="M 18 34 L 8 48 M 18 34 L 28 48" stroke="#6FE3FF" stroke-opacity="0.34" stroke-width="1" stroke-dasharray="2 3"/>
+                  <circle cx="18" cy="34" r="2.2" fill="#6FE3FF"/>
+                  <!-- Distant Star B (spacelike separated now; only its past reaches A) -->
+                  <line x1="18" y1="34" x2="46" y2="34" stroke="#24344A" stroke-width="1" stroke-dasharray="2 3"/>
+                  <line class="svg-draw" x1="46" y1="54" x2="18" y2="34" stroke="#EAF2FF" stroke-opacity="0.75" stroke-width="1.1"/>
+                  <line x1="46" y1="18" x2="46" y2="54" stroke="#5C6B7D" stroke-opacity="0.42" stroke-width="1" stroke-dasharray="2 3"/>
+                  <circle cx="46" cy="54" r="2.1" fill="#FFF4E8"/>
+                  <circle cx="46" cy="34" r="4.5" stroke="#5C6B7D" stroke-width="1.1" stroke-dasharray="2.5 2.5"/>
+                </svg>
+              </div>
+              <span class="axiom-tag is-self" data-i18n="lc.p3.tag">星际孤岛 · PHILOSOPHY OF DISTANCE</span>
+              <h3 class="geometry-title" data-i18n="lc.p3.t">文明永远活在彼此的过去里</h3>
+              <p class="geometry-body" data-i18n="lc.p3.d">相隔百光年对望的两座文明，每一次凝视与挥手，都是在向百年前的幻影致意。你为之戒备或向往的灯火，或许早已在你的「光锥之外」熄灭——孤独不是距离，而是不可逾越的因果时差。</p>
+            </article>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- Screen 3 · 三条物理公理（左侧尺规仪器线稿 + 右侧叙事正文） -->
+    <!-- Screen 3 · 02 缘起与几何（克制初衷 + 点、线、壳三大几何原语） -->
+    <section id="origin" class="section-v4 reveal">
+      <div class="container editorial-grid">
+        <div class="editorial-inner">
+          <header class="v4-section-head">
+            <span class="eyebrow" data-i18n="origin.eyebrow">02 · 缘起与几何</span>
+            <h2 class="v4-h2" data-i18n="origin.title">把文明还原为点、线与波壳</h2>
+            <p class="v4-lead" data-i18n="origin.lead1">初衷源于刘慈欣在《三体》后记中提过的早期程序：在星际尺度下，文明被简化为一颗几何点与十余项参数。</p>
+            <p class="v4-lead v4-lead-second" data-i18n="origin.lead2">《光锥之外》把这种简单的几何推演放进一座十万光年的银河——不画繁复舰船，只用点、线与波壳记录文明兴衰。</p>
+          </header>
+
+          <div class="geometry-strip">
+            <!-- Primitive 1: Point / Node (self cyan) -->
+            <article class="geometry-col">
+              <div class="geometry-diagram" aria-hidden="true">
+                <svg class="live-svg" viewBox="0 0 96 96" width="96" height="96" fill="none">
+                  <line x1="48" y1="12" x2="48" y2="84" stroke="#24344A" stroke-width="1" stroke-dasharray="2 4"/>
+                  <line x1="12" y1="48" x2="84" y2="48" stroke="#24344A" stroke-width="1" stroke-dasharray="2 4"/>
+                  <line class="svg-draw" x1="28" y1="64" x2="68" y2="64" stroke="#6FE3FF" stroke-opacity="0.65" stroke-width="1.1"/>
+                  <circle class="svg-draw" cx="48" cy="48" r="12" stroke="#6FE3FF" stroke-width="1.3"/>
+                  <circle cx="48" cy="48" r="2.8" fill="#FFF4E8"/>
+                  <circle class="svg-breath" cx="75" cy="27" r="5.5" stroke="#6FE3FF" stroke-opacity="0.7" stroke-width="1.1" stroke-dasharray="2.5 3"/>
+                  <circle cx="75" cy="27" r="1.8" fill="#FFDDB4"/>
+                  <circle cx="22" cy="29" r="1.8" fill="#CAD8FF"/>
+                </svg>
+              </div>
+              <span class="axiom-tag is-self" data-i18n="origin.g1.tag">点 · NODE</span>
+              <h3 class="geometry-title" data-i18n="origin.g1.t">恒星与母系</h3>
+              <p class="geometry-body" data-i18n="origin.g1.d">每颗点都是一座恒星系，内部运行着六项能力与母系工程。</p>
+            </article>
+
+            <!-- Primitive 2: Line / Ray & Vector (front white) -->
+            <article class="geometry-col">
+              <div class="geometry-diagram" aria-hidden="true">
+                <svg class="live-svg" viewBox="0 0 96 96" width="96" height="96" fill="none">
+                  <defs>
+                    <linearGradient id="homeSightRay" x1="20" y1="70" x2="84" y2="18" gradientUnits="userSpaceOnUse">
+                      <stop offset="0" stop-color="#EAF2FF" stop-opacity="0.92"/>
+                      <stop offset="1" stop-color="#EAF2FF" stop-opacity="0"/>
+                    </linearGradient>
+                  </defs>
+                  <line x1="12" y1="70" x2="86" y2="70" stroke="#24344A" stroke-width="1" stroke-dasharray="2 4"/>
+                  <line class="svg-draw" x1="20" y1="70" x2="84" y2="18" stroke="url(#homeSightRay)" stroke-width="1.3"/>
+                  <line class="svg-draw" x1="27" y1="69" x2="52" y2="63" stroke="#6FE3FF" stroke-width="1.3"/>
+                  <line x1="52" y1="63" x2="75" y2="58" stroke="#6FE3FF" stroke-opacity="0.48" stroke-width="1.1" stroke-dasharray="2.5 3.5"/>
+                  <circle class="svg-draw" cx="20" cy="70" r="6.5" stroke="#6FE3FF" stroke-width="1.2"/>
+                  <circle cx="20" cy="70" r="2.2" fill="#6FE3FF"/>
+                  <circle class="svg-photon-ray" cx="20" cy="70" r="2.1" fill="#EAF2FF"/>
+                  <circle class="svg-arrival-ripple" cx="75" cy="58" r="5" stroke="#6FE3FF" stroke-width="1"/>
+                  <circle class="svg-breath" cx="75" cy="58" r="5" stroke="#6FE3FF" stroke-opacity="0.72" stroke-width="1.1" stroke-dasharray="2.5 3"/>
+                </svg>
+              </div>
+              <span class="axiom-tag is-front" data-i18n="origin.g2.tag">线 · RAY &amp; VECTOR</span>
+              <h3 class="geometry-title" data-i18n="origin.g2.t">视线与航迹</h3>
+              <p class="geometry-body" data-i18n="origin.g2.d">没有全图透视。直线串联着单站方位射线、0.10c 远征与光速回执。</p>
+            </article>
+
+            <!-- Primitive 3: Shell / Attenuating Wavefront (thermal amber) -->
+            <article class="geometry-col">
+              <div class="geometry-diagram" aria-hidden="true">
+                <svg class="live-svg" viewBox="0 0 96 96" width="96" height="96" fill="none">
+                  <circle cx="48" cy="48" r="39" stroke="#5C6B7D" stroke-opacity="0.45" stroke-width="1" stroke-dasharray="2.5 4.5"/>
+                  <circle class="svg-shell-expand" cx="48" cy="48" r="27" stroke="#FF8A3D" stroke-opacity="0.84" stroke-width="1.4"/>
+                  <circle class="svg-shell-expand is-lag" cx="48" cy="48" r="27" stroke="#FF8A3D" stroke-opacity="0.42" stroke-width="1" stroke-dasharray="3.5 3.5"/>
+                  <line x1="63" y1="48" x2="75" y2="48" stroke="#FF8A3D" stroke-opacity="0.58" stroke-width="1"/>
+                  <circle cx="48" cy="48" r="2.2" fill="#9AA9BA"/>
+                </svg>
+              </div>
+              <span class="axiom-tag is-thermal" data-i18n="origin.g3.tag">壳 · WAVE SHELL</span>
+              <h3 class="geometry-title" data-i18n="origin.g3.t">衰减的辐射壳</h3>
+              <p class="geometry-body" data-i18n="origin.g3.d">活动激起 1.00c 辐射波前；即便转入隐匿，过去的光仍作空心壳远去。</p>
+            </article>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Screen 4 · 03 银河系级模拟（四大宏观刻度 + 三重演化纵深） -->
     <section id="cosmos" class="section-v4 reveal">
       <div class="container editorial-grid">
         <div class="editorial-inner">
           <header class="v4-section-head">
-            <span class="eyebrow" data-i18n="cosmos.eyebrow">01 · 三条物理公理</span>
-            <h2 class="v4-h2" data-i18n="cosmos.title">同一座银河，按现实物理运行</h2>
-            <p class="v4-lead" data-i18n="cosmos.lead">没有剧本，也没有上帝视角。每个文明都在同一套法则下从一颗行星起步。</p>
+            <span class="eyebrow" data-i18n="cosmos.eyebrow">03 · 银河模拟</span>
+            <h2 class="v4-h2" data-i18n="cosmos.title">从母星系起步，模拟整座银河</h2>
+            <p class="v4-lead" data-i18n="cosmos.lead">无剧本，不清档。万千文明在同一套天体物理下独立演进。</p>
           </header>
 
-          <div class="axiom-list">
-            <!-- Axiom 1: Light-Speed Causality (front white) -->
+          <div class="numbers-strip numbers-strip--four" id="scale">
+            <div class="number-col">
+              <div class="number-figure" data-i18n="scale.1.num" data-count-target="100000">100 000</div>
+              <div class="number-unit" data-i18n="scale.1.unit">光年银盘</div>
+              <p class="number-desc" data-i18n="scale.1.label">四主旋臂与长银棒，长期运行不清零</p>
+            </div>
+            <div class="number-col">
+              <div class="number-figure" data-i18n="scale.2.num" data-count-target="9999">9 999</div>
+              <div class="number-unit" data-i18n="scale.2.unit">物理星域</div>
+              <p class="number-desc" data-i18n="scale.2.label">从银心到外盘，密度与天灾率连续分布</p>
+            </div>
+            <div class="number-col">
+              <div class="number-figure" data-i18n="scale.3.num">1 分钟 = 1 年</div>
+              <div class="number-unit" data-i18n="scale.3.unit">真实光速</div>
+              <p class="number-desc" data-i18n="scale.3.label">1 光年即 1 分钟，星光与公转同速推进</p>
+            </div>
+            <div class="number-col">
+              <div class="number-figure" data-i18n="scale.4.num" data-count-target="10000" data-count-suffix="+">10 000+</div>
+              <div class="number-unit" data-i18n="scale.4.unit">文明席位</div>
+              <p class="number-desc" data-i18n="scale.4.label">玩家与生态文明异步演化，历史永存</p>
+            </div>
+          </div>
+
+          <div class="axiom-list axiom-list--spaced">
+            <!-- Depth 1: Cradle & Dyson Engineering (self cyan) -->
             <article class="axiom-row">
               <div class="axiom-diagram" aria-hidden="true">
-                <svg viewBox="0 0 120 120" width="120" height="120" fill="none">
+                <svg class="live-svg" viewBox="0 0 120 120" width="120" height="120" fill="none">
                   <line x1="60" y1="12" x2="60" y2="108" stroke="#24344A" stroke-width="1" stroke-dasharray="2 4"/>
                   <line x1="12" y1="60" x2="108" y2="60" stroke="#24344A" stroke-width="1" stroke-dasharray="2 4"/>
-                  <ellipse cx="60" cy="22" rx="38" ry="6" stroke="#EAF2FF" stroke-opacity="0.45" stroke-width="1"/>
-                  <ellipse cx="60" cy="98" rx="38" ry="6" stroke="#EAF2FF" stroke-opacity="0.24" stroke-width="1" stroke-dasharray="3 4"/>
-                  <line x1="22" y1="22" x2="98" y2="98" stroke="#EAF2FF" stroke-width="1.2"/>
-                  <line x1="98" y1="22" x2="22" y2="98" stroke="#EAF2FF" stroke-width="1.2"/>
-                  <circle cx="60" cy="60" r="3" fill="#EAF2FF"/>
-                  <circle cx="96" cy="51" r="2.6" fill="#6FE3FF"/>
+                  <circle cx="60" cy="60" r="44" stroke="#24344A" stroke-width="1"/>
+                  <circle cx="60" cy="60" r="30" stroke="#6FE3FF" stroke-opacity="0.32" stroke-width="1" stroke-dasharray="3 4"/>
+                  <ellipse class="svg-draw" cx="60" cy="60" rx="22" ry="8" transform="rotate(-24 60 60)" stroke="#6FE3FF" stroke-opacity="0.86" stroke-width="1.3"/>
+                  <ellipse cx="60" cy="60" rx="22" ry="8" transform="rotate(34 60 60)" stroke="#6FE3FF" stroke-opacity="0.48" stroke-width="1.1" stroke-dasharray="3 3"/>
+                  <circle cx="60" cy="60" r="3.4" fill="#FFF4E8"/>
+                  <g class="svg-orbit-slow">
+                    <circle cx="90" cy="60" r="2.6" fill="#6FE3FF"/>
+                  </g>
+                  <g class="svg-orbit-slower">
+                    <circle cx="29" cy="29" r="2.3" fill="#6FE3FF" fill-opacity="0.78"/>
+                  </g>
                 </svg>
               </div>
               <div class="axiom-copy">
-                <span class="axiom-tag is-front" data-i18n="cosmos.c1.tag">光速因果 · LIGHT CONE</span>
-                <h3 class="axiom-title" data-i18n="cosmos.c1.t">光速决定你能看见什么</h3>
-                <p class="axiom-body" data-i18n="cosmos.c1.d">没有即时刷新的全图透视。无论远方星光还是赴邻星的舰队，都必须跨越漫长真空才能抵达。你看到的每一颗星，都带着它的时间差。</p>
+                <span class="axiom-tag is-self" data-i18n="cosmos.c1.tag">母系深耕 · CRADLE &amp; DYSON</span>
+                <h3 class="axiom-title" data-i18n="cosmos.c1.t">母系建设与戴森云</h3>
+                <p class="axiom-body" data-i18n="cosmos.c1.d">投入六项能力，勘探母系卫星与碎片带，在真实轨道热平衡下分批铺设戴森云。</p>
               </div>
             </article>
 
-            <!-- Axiom 2: Thermal Exposure / Hollow Wave Shell (thermal amber) -->
+            <!-- Depth 2: Interstellar Expedition & Detached Autonomy (front white) -->
             <article class="axiom-row">
               <div class="axiom-diagram" aria-hidden="true">
-                <svg viewBox="0 0 120 120" width="120" height="120" fill="none">
-                  <circle cx="60" cy="60" r="48" stroke="#5C6B7D" stroke-opacity="0.45" stroke-width="1" stroke-dasharray="3 5"/>
-                  <circle cx="60" cy="60" r="34" stroke="#FF8A3D" stroke-opacity="0.82" stroke-width="1.4"/>
-                  <circle cx="60" cy="60" r="20" stroke="#FF8A3D" stroke-opacity="0.4" stroke-width="1" stroke-dasharray="4 4"/>
-                  <line x1="60" y1="60" x2="94" y2="60" stroke="#FF8A3D" stroke-opacity="0.55" stroke-width="1"/>
-                  <circle cx="60" cy="60" r="2.5" fill="#9AA9BA"/>
+                <svg class="live-svg" viewBox="0 0 120 120" width="120" height="120" fill="none">
+                  <line class="svg-draw" x1="34" y1="68" x2="68" y2="28" stroke="#6FE3FF" stroke-width="1.3"/>
+                  <line x1="34" y1="68" x2="92" y2="78" stroke="#24344A" stroke-width="1.1" stroke-dasharray="3 4"/>
+                  <line x1="62" y1="69" x2="64" y2="77" stroke="#5C6B7D" stroke-width="1.1"/>
+                  <circle class="svg-photon-link" cx="34" cy="68" r="2.3" fill="#EAF2FF"/>
+                  <!-- Core Node (solid ring + 4 ticks) -->
+                  <circle class="svg-draw" cx="34" cy="68" r="9.5" stroke="#6FE3FF" stroke-width="1.4"/>
+                  <line x1="34" y1="55" x2="34" y2="58.5" stroke="#6FE3FF" stroke-width="1.2"/>
+                  <line x1="34" y1="77.5" x2="34" y2="81" stroke="#6FE3FF" stroke-width="1.2"/>
+                  <line x1="21" y1="68" x2="24.5" y2="68" stroke="#6FE3FF" stroke-width="1.2"/>
+                  <line x1="43.5" y1="68" x2="47" y2="68" stroke="#6FE3FF" stroke-width="1.2"/>
+                  <circle cx="34" cy="68" r="2.6" fill="#6FE3FF"/>
+                  <!-- Synced Neighbor -->
+                  <circle class="svg-draw" cx="68" cy="28" r="6.5" stroke="#6FE3FF" stroke-width="1.3"/>
+                  <circle cx="68" cy="28" r="2.2" fill="#EAF2FF"/>
+                  <!-- Detached Autonomous Outer Node (70-deg gap ring in self-dim) -->
+                  <path d="M 96.8 70.6 A 8.8 8.8 0 1 1 85.6 72.0" stroke="#2C7F99" stroke-width="1.4" stroke-linecap="butt"/>
+                  <circle cx="92" cy="78" r="2.2" fill="#9AA9BA"/>
                 </svg>
               </div>
               <div class="axiom-copy">
-                <span class="axiom-tag is-thermal" data-i18n="cosmos.c2.tag">亮即暴露 · THERMAL SHELL</span>
-                <h3 class="axiom-title" data-i18n="cosmos.c2.t">发光就会被看见，沉默也有代价</h3>
-                <p class="axiom-body" data-i18n="cosmos.c2.d">扩张与高耗能活动会让废热与电磁波壳传得更远；即使此刻转入隐匿，过去发出的光仍会化作空心波壳继续远去。何时点亮，由你决定。</p>
+                <span class="axiom-tag is-front" data-i18n="cosmos.c2.tag">跨星协同 · EXPEDITION &amp; AUTONOMY</span>
+                <h3 class="axiom-title" data-i18n="cosmos.c2.t">跨星远征与断联自治</h3>
+                <p class="axiom-body" data-i18n="cosmos.c2.d">派出 0.10c 远征舰，并网与调拨皆须等待光速往返；协同超载时，外围据点可独立自治。</p>
               </div>
             </article>
 
-            <!-- Axiom 3: Permanence & GW Remnant (gw purple) -->
+            <!-- Depth 3: Million-Star Survey & Permanent Remnants (gw purple) -->
             <article class="axiom-row">
               <div class="axiom-diagram" aria-hidden="true">
-                <svg viewBox="0 0 120 120" width="120" height="120" fill="none">
-                  <ellipse cx="60" cy="60" rx="44" ry="26" stroke="#A98BFF" stroke-opacity="0.72" stroke-width="1.2"/>
-                  <ellipse cx="60" cy="60" rx="26" ry="44" stroke="#A98BFF" stroke-opacity="0.35" stroke-width="1" stroke-dasharray="3 4"/>
-                  <path d="M47 47 A18 18 0 0 1 73 47" stroke="#5C6B7D" stroke-width="1.2"/>
-                  <path d="M73 73 A18 18 0 0 1 47 73" stroke="#5C6B7D" stroke-width="1.2"/>
-                  <circle cx="60" cy="60" r="2.6" fill="#A98BFF"/>
+                <svg class="live-svg" viewBox="0 0 120 120" width="120" height="120" fill="none">
+                  <!-- 3-Star Non-Collinear Baseline -->
+                  <line class="svg-draw" x1="24" y1="36" x2="20" y2="78" stroke="#2C7F99" stroke-width="1"/>
+                  <line class="svg-draw" x1="20" y1="78" x2="46" y2="96" stroke="#2C7F99" stroke-width="1"/>
+                  <line class="svg-draw" x1="24" y1="36" x2="46" y2="96" stroke="#2C7F99" stroke-width="1"/>
+                  <circle cx="24" cy="36" r="2.6" fill="#6FE3FF"/>
+                  <circle cx="20" cy="78" r="2.6" fill="#6FE3FF"/>
+                  <circle cx="46" cy="96" r="2.6" fill="#6FE3FF"/>
+                  <!-- Triangulation Sightlines to GW Target -->
+                  <line class="svg-gw-ray" x1="24" y1="36" x2="84" y2="42" stroke="#A98BFF" stroke-opacity="0.52" stroke-width="1" stroke-dasharray="3 4"/>
+                  <line class="svg-gw-ray is-d2" x1="20" y1="78" x2="84" y2="42" stroke="#A98BFF" stroke-opacity="0.52" stroke-width="1" stroke-dasharray="3 4"/>
+                  <line class="svg-gw-ray is-d3" x1="46" y1="96" x2="84" y2="42" stroke="#A98BFF" stroke-opacity="0.52" stroke-width="1" stroke-dasharray="3 4"/>
+                  <ellipse class="svg-gw-lock" cx="84" cy="42" rx="16" ry="7" transform="rotate(-20 84 42)" stroke="#A98BFF" stroke-opacity="0.85" stroke-width="1.2"/>
+                  <circle cx="84" cy="42" r="2.4" fill="#EAF2FF"/>
+                  <!-- Permanent Ruins Glyph (4 broken arcs + small x) -->
+                  <circle cx="88" cy="86" r="14" stroke="#A98BFF" stroke-opacity="0.28" stroke-width="1" stroke-dasharray="2.5 4"/>
+                  <circle cx="88" cy="86" r="7.5" stroke="#5C6B7D" stroke-width="1.3" stroke-dasharray="7.8 4"/>
+                  <line x1="85.5" y1="83.5" x2="90.5" y2="88.5" stroke="#5C6B7D" stroke-width="1.2"/>
+                  <line x1="90.5" y1="83.5" x2="85.5" y2="88.5" stroke="#5C6B7D" stroke-width="1.2"/>
                 </svg>
               </div>
               <div class="axiom-copy">
-                <span class="axiom-tag is-gw" data-i18n="cosmos.c3.tag">长期留存 · GW REMNANT</span>
-                <h3 class="axiom-title" data-i18n="cosmos.c3.t">发展与遗迹留在银河里</h3>
-                <p class="axiom-body" data-i18n="cosmos.c3.d">没有付费免死护盾，天灾与失稳人机同律。无论文明延续还是熄灭，建成的引力波星碑、废墟与在途信号都会留在银盘上等待后人发现。</p>
+                <span class="axiom-tag is-gw" data-i18n="cosmos.c3.tag">深空巡天 · SURVEY &amp; REMNANTS</span>
+                <h3 class="axiom-title" data-i18n="cosmos.c3.t">千万星巡天与银盘遗迹</h3>
+                <p class="axiom-body" data-i18n="cosmos.c3.d">在千万恒星中用测光、视差与引力波基线搜寻信号；无论存亡，灯塔与废墟皆留存于银盘。</p>
               </div>
             </article>
           </div>
@@ -238,41 +681,50 @@
       </div>
     </section>
 
-    <!-- Screen 4 · 观测实景（通栏游戏实景图 + 细引线标注） -->
+    <!-- Screen 5 · 04 观测实景（通栏游戏实景图 + 交互尺规引线标注） -->
     <section id="features" class="section-v4 reveal">
       <div class="container">
         <div class="editorial-grid">
           <div class="editorial-inner">
             <header class="v4-section-head">
-              <span class="eyebrow" data-i18n="feat.eyebrow">02 · 观测实景</span>
+              <span class="eyebrow" data-i18n="feat.eyebrow">04 · 观测实景</span>
               <h2 class="v4-h2" data-i18n="feat.title">星图本身就是你的仪器</h2>
-              <p class="v4-lead" data-i18n="feat.lead">在环顾全天的「天球仪」与俯瞰星网的「节点网络」间切换。宇宙时间匀速流淌，支持离线托管与自动守护。</p>
+              <p class="v4-lead" data-i18n="feat.lead">在「天球仪」与「节点网络」间切换。配好离线队列与 3 条防灾哨兵，离开屏幕文明照常演进。</p>
             </header>
           </div>
         </div>
 
-        <figure class="observatory-showcase">
+        <figure class="observatory-showcase" id="observatory-showcase">
           <div class="showcase-frame">
             <img src="./assets/img/observatory-preview.webp" alt="《光锥之外》三维节点网络与遥测界面实景"
               data-i18n-alt="preview.alt" width="1440" height="900">
+            <svg id="showcase-overlay" class="showcase-overlay" viewBox="0 0 1440 900" aria-hidden="true">
+              <!-- Dim mask with crisp spotlight cutout driven by active callout -->
+              <rect id="showcase-scrim" class="showcase-scrim" x="0" y="0" width="1440" height="900" />
+              <g id="showcase-reticle" class="showcase-reticle">
+                <rect id="showcase-box" class="showcase-box" x="0" y="0" width="0" height="0" rx="3" />
+                <line id="showcase-leader" class="showcase-leader" x1="0" y1="0" x2="0" y2="0" />
+                <circle id="showcase-dot" class="showcase-dot" cx="0" cy="0" r="3" />
+              </g>
+            </svg>
           </div>
           <figcaption class="showcase-callouts">
-            <div class="callout-item">
+            <button type="button" class="callout-item" data-callout="1">
               <span class="callout-tag" data-i18n="preview.c1.tag">节点字形</span>
-              <p class="callout-text" data-i18n="preview.c1.text">待确认虚环 · 回执抵达前不妄断归属</p>
-            </div>
-            <div class="callout-item">
+              <p class="callout-text" data-i18n="preview.c1.text">待确认虚环与自治缺口环，未收回执不妄断</p>
+            </button>
+            <button type="button" class="callout-item" data-callout="2">
               <span class="callout-tag" data-i18n="preview.c2.tag">波壳视界</span>
               <p class="callout-text" data-i18n="preview.c2.text">1.00c 衰减波壳与消散边界参考圈</p>
-            </div>
-            <div class="callout-item">
+            </button>
+            <button type="button" class="callout-item" data-callout="3">
               <span class="callout-tag" data-i18n="preview.c3.tag">光信邮戳</span>
-              <p class="callout-text" data-i18n="preview.c3.text">每份观测记录标明采样时刻与情报年龄</p>
-            </div>
-            <div class="callout-item">
-              <span class="callout-tag" data-i18n="preview.c4.tag">因果弧线</span>
-              <p class="callout-text" data-i18n="preview.c4.text">光速授权、航程抵达与回执返抵匀速推移</p>
-            </div>
+              <p class="callout-text" data-i18n="preview.c3.text">每份报告标明采样时刻与情报年龄</p>
+            </button>
+            <button type="button" class="callout-item" data-callout="4">
+              <span class="callout-tag" data-i18n="preview.c4.tag">因果与护航</span>
+              <p class="callout-text" data-i18n="preview.c4.text">光速因果弧线、离线队列与自动哨兵</p>
+            </button>
           </figcaption>
         </figure>
       </div>
@@ -280,12 +732,18 @@
 
     <!-- Screen 5 · 尾声 -->
     <section class="section-v4 section-closing reveal">
+      <svg class="closing-wave-svg" viewBox="0 0 360 360" aria-hidden="true">
+        <circle cx="180" cy="180" r="158" fill="none" stroke="#5C6B7D" stroke-opacity="0.22" stroke-width="0.9" stroke-dasharray="2 5" />
+        <circle id="closing-wave-circle" cx="180" cy="180" r="64" fill="none" stroke="#EAF2FF" stroke-opacity="0.22" stroke-width="1.1" />
+        <circle cx="180" cy="180" r="2" fill="#5C6B7D" opacity="0.5" />
+      </svg>
       <div class="container closing-inner">
+        <span class="closing-eyebrow" data-i18n="closing.eyebrow">BEYOND THE LIGHT CONE · 光锥之外</span>
         <h2 class="closing-quote" data-i18n="closing.quote">灯会熄灭，光会继续走。</h2>
-        <p class="closing-sub" data-i18n="closing.sub">电脑和手机打开网页就能进入星空，iOS 与安卓客户端也在筹备中。</p>
+        <p class="closing-sub" data-i18n="closing.sub">网页版与 iOS / 安卓端筹备中，敬请期待。</p>
         <div class="closing-actions">
-          <a class="btn btn-primary" href="./play/" data-i18n="hero.cta.play">进入游戏</a>
-          <a class="text-link" href="./guide/" data-i18n="hero.cta.guide">游玩说明 →</a>
+          <a class="btn btn-primary" href="./play/" data-warp-enter data-i18n="hero.cta.play">加入模拟（敬请期待）</a>
+          <a class="text-link" href="./guide/" data-i18n="hero.cta.guide">模拟说明 →</a>
         </div>
       </div>
     </section>
@@ -304,43 +762,51 @@
             </svg>
             <span class="brand-text">
               <span class="brand-title" data-i18n="brand.title">光锥之外</span>
-              <span class="brand-sub" data-i18n="brand.sub">BEYOND THE LIGHT CONE</span>
+              <span class="brand-sub" data-i18n="brand.sub">银河系级文明模拟</span>
             </span>
           </a>
-          <p class="footer-desc" data-i18n="footer.desc">银河系尺度文明演化模拟 · 1 分钟 = 1 年。</p>
+          <p class="footer-desc" data-i18n="footer.desc">十万光年银河文明模拟 · 1 分钟 = 1 年。</p>
         </div>
 
         <div class="footer-col">
           <h3 data-i18n="footer.col1">常用入口</h3>
           <ul>
-            <li><a href="./play/" data-i18n="portal.btn.play">进入游戏</a></li>
-            <li><a href="./download/" data-i18n="portal.btn.download">下载应用（iOS / 安卓）</a></li>
+            <li><a href="./play/" data-warp-enter data-i18n="portal.btn.play">加入模拟（敬请期待）</a></li>
+            <li><a href="./download/" data-i18n="portal.btn.download">下载应用（敬请期待）</a></li>
             <li><a href="./login/" data-i18n="portal.btn.login">登录</a></li>
             <li><a href="./register/" data-i18n="portal.btn.register">注册</a></li>
           </ul>
         </div>
 
         <div class="footer-col">
-          <h3 data-i18n="footer.col2">了解游戏</h3>
+          <h3 data-i18n="footer.col2">了解模拟</h3>
           <ul>
+            <li><a href="#lightcone" data-i18n="nav.lightcone">光锥与因果</a></li>
+            <li><a href="#origin" data-i18n="nav.origin">缘起与几何</a></li>
             <li><a href="#cosmos" data-i18n="nav.cosmos">银河模拟</a></li>
             <li><a href="#features" data-i18n="nav.features">观测实景</a></li>
-            <li><a href="./guide/" data-i18n="nav.guide">游玩说明</a></li>
+            <li><a href="./guide/" data-i18n="nav.guide">模拟说明</a></li>
           </ul>
         </div>
 
         <div class="footer-col">
           <h3 data-i18n="footer.col3">支持平台</h3>
           <ul class="footer-muted">
-            <li data-i18n="footer.l.web">电脑 / 手机网页版（免安装）</li>
-            <li data-i18n="footer.l.ios">iOS 应用（即将推出）</li>
-            <li data-i18n="footer.l.android">安卓应用（即将推出）</li>
+            <li data-i18n="footer.l.web">电脑 / 手机网页版（敬请期待）</li>
+            <li data-i18n="footer.l.ios">iOS 应用（敬请期待）</li>
+            <li data-i18n="footer.l.android">安卓应用（敬请期待）</li>
           </ul>
         </div>
       </div>
 
       <div class="footer-bottom">
         <span data-i18n="footer.copy">© 2026 光锥之外 · Beyond the Light Cone</span>
+        <a class="footer-github-link" href="https://github.com/GloryXia/stars" target="_blank" rel="noopener noreferrer">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 1.5C6.2 1.5 1.5 6.2 1.5 12c0 4.64 3.01 8.58 7.18 9.97.53.1.72-.23.72-.51 0-.25-.01-1.08-.01-1.96-2.92.63-3.54-1.24-3.54-1.24-.48-1.21-1.17-1.53-1.17-1.53-.95-.65.07-.64.07-.64 1.06.07 1.61 1.09 1.61 1.09.94 1.61 2.46 1.14 3.06.87.09-.68.37-1.14.67-1.41-2.33-.26-4.78-1.17-4.78-5.19 0-1.15.41-2.09 1.08-2.82-.11-.26-.47-1.33.1-2.78 0 0 .88-.28 2.89 1.08a10.05 10.05 0 0 1 5.26 0c2.01-1.36 2.89-1.08 2.89-1.08.57 1.45.21 2.52.1 2.78.67.73 1.08 1.67 1.08 2.82 0 4.03-2.46 4.92-4.8 5.18.38.33.71.97.71 1.95 0 1.41-.01 2.55-.01 2.89 0 .28.19.61.73.51A10.51 10.51 0 0 0 22.5 12c0-5.8-4.7-10.5-10.5-10.5Z"/>
+          </svg>
+          <span>github.com/GloryXia/stars ↗</span>
+        </a>
       </div>
     </div>
   </footer>
