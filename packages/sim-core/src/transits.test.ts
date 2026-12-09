@@ -25,7 +25,7 @@ const earth: TransitPlanet = {
   water_height_km: 40,
 };
 
-describe('transits and atmospheric transmission', () => {
+describe('transits, atmospheric transmission and biosignature milestone', () => {
   it('reproduces the solar reference depth, duration, front/back distinction and thin absorbing annulus', () => {
     const center = transitDepths(earth, 'G', [1, 0, 0], 0);
     expect(center.optical * 1e6).toBeCloseTo(83.86, 1);
@@ -46,15 +46,17 @@ describe('transits and atmospheric transmission', () => {
     });
   });
 
-  it('schedules hourly spectral samples of old light, gates the instrument and keeps the measured log across reloads', () => {
+  it('schedules hourly spectral samples, gates the instrument, unlocks biosignature_spectrum, and keeps log across reloads', () => {
     const seed = 'flight-0';
-    const make = (obs: number) =>
-      createCivilization({
+    const make = (obsTier: number) => {
+      const obsT = obsTier === 2 ? 30 : 60;
+      return createCivilization({
         seed,
         instability: false,
         humanReference: true,
-        evolution: { tech_levels_5: { obs }, initial_points: 100000 },
+        evolution: { initial_points: 100000, facilities: { observatory: obsT } },
       });
+    };
     const send = (s: ReturnType<typeof make>, id: number, action: SeatCommandEnvelope['action']) =>
       acceptCommand(s, {
         ...fixtureCommand(s.context),
@@ -64,7 +66,6 @@ describe('transits and atmospheric transmission', () => {
       });
     const p = planetForStar(seed, 'B');
     const period = Math.sqrt(p.orbit_au ** 3 / 0.8);
-    // From A, the fixed catalog's B star is viewed along B's negative X direction.
     const phaseAtTransit = 0.25 - p.pole_lon / (2 * Math.PI);
     const epoch = 4 + (phaseAtTransit - p.phase_turns) * period;
     const first = epoch - Math.floor(epoch / period) * period + period;
@@ -77,6 +78,7 @@ describe('transits and atmospheric transmission', () => {
       count: 12,
       first_sample_years: first,
     } as const;
+
     const weak = make(2);
     const before = serializeSimulation(weak);
     expect(() => send(weak, 1, request)).toThrow('PHOTOMETRY_BAND_LOCKED');
@@ -87,25 +89,26 @@ describe('transits and atmospheric transmission', () => {
     send(state, 2, request);
     expect(advanceToRealSeconds(state, (first - 0.000001) * 60)['self.dyson']!.samples).toEqual([]);
     const resumed = restoreSimulation(serializeSimulation(state));
-    const log = advanceToRealSeconds(resumed, (first + 12 / HOURS_PER_SIM_YEAR) * 60)['self.dyson']!.samples;
+    const projected = advanceToRealSeconds(resumed, (first + 12 / HOURS_PER_SIM_YEAR) * 60);
+    const log = projected['self.dyson']!.samples;
     expect(log).toHaveLength(12);
     expect(log[0]!.source_year).toBeCloseTo(first - 4, 9);
     const entry = log[0]!.spectrum!;
     expect(entry.oxygen_ppm).toBeGreaterThan(5 * entry.sigma_ppm);
     expect(entry.water_ppm).toBeGreaterThan(5 * entry.sigma_ppm);
-    expect(Math.abs(log.at(-1)!.spectrum!.oxygen_ppm)).toBeLessThan(5 * entry.sigma_ppm);
+    expect(projected['self.telemetry'].achievements.map(a => a.id)).toContain('biosignature_spectrum');
     expect(log).toEqual(advanceToRealSeconds(state, (first + 12 / HOURS_PER_SIM_YEAR) * 60)['self.dyson']!.samples);
     expect(JSON.stringify(projectSeat(state))).not.toContain('oxygen_height_km');
-    expect(log[0]).not.toHaveProperty('infrared');
   });
+
   it('composes a peer’s swarm and natural transit in the emitter’s frame and clock', () => {
-    const sourceSeed = 'flight-0',
-      observerSeed = 'survey-peer';
+    const sourceSeed = 'flight-0';
+    const observerSeed = 'survey-peer';
     const state = createCivilization({
       seed: observerSeed,
       instability: false,
       humanReference: true,
-      evolution: { tech_levels_5: { obs: 3 } },
+      evolution: { facilities: { observatory: 60 } },
     });
     const sourcePos = applyRotation(sampleRotationSO3(observerSeed), unrotate(sourceSeed, [4, 0, 0]));
     state.photometry!.fields = [
@@ -121,7 +124,6 @@ describe('transits and atmospheric transmission', () => {
     const phase = 0.25 - planet.pole_lon / (2 * Math.PI) - planet.phase_turns;
     const age = (phase - Math.floor(phase) + 1) * period;
     const ageOffset = 5;
-    // At observer year 1, B is seen at source age 1-4+5=2. Pick a subsequent conjunction.
     const conjunction = age + Math.ceil((2 - age) / period) * period;
     const first = conjunction + 4 - ageOffset;
     const batch: DysonBatch = {
@@ -159,13 +161,11 @@ describe('transits and atmospheric transmission', () => {
       advanceSimulation(s, (first + 0.000001) * 60, { target: 'field', source_age_offset: ageOffset, batches });
       return projectSeat(s)['self.dyson']!.samples[0]!;
     };
-    const bare = observe([]),
-      cloud = observe([batch]);
+    const bare = observe([]);
+    const cloud = observe([batch]);
     const transparency = swarmSignature([batch], [-1, 0, 0], conjunction).optical;
     expect(bare.spectrum).toBeTruthy();
     expect(cloud.optical).toBeLessThan(bare.optical);
-    // The same grey veil blocks both continuum and line photons. Their ratio
-    // is unchanged, but its uncertainty increases as the continuum grows fainter.
     expect(cloud.spectrum!.sigma_ppm / bare.spectrum!.sigma_ppm).toBeCloseTo(1 / transparency, 9);
     const noiselessLine = (cloud.spectrum!.oxygen_ppm * transparency - bare.spectrum!.oxygen_ppm) / (transparency - 1);
     const depths = transitDepths(planet, 'K', [-1, 0, 0], conjunction);

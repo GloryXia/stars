@@ -10,23 +10,34 @@ import {
   Key,
   Link,
   Location,
+  Lock,
   Monitor,
   Odometer,
   Operation,
   Setting,
+  Star,
   SwitchButton,
   User,
+  WarnTriangleFilled,
 } from '@element-plus/icons-vue';
 import { AdminApiClient } from './admin/admin-api.js';
 import AdminOverview from './admin/AdminOverview.vue';
 import MechanicsEditor from './admin/MechanicsEditor.vue';
 import EnumRegistryEditor from './admin/EnumRegistryEditor.vue';
 import ExplorationEditor from './admin/ExplorationEditor.vue';
+import HazardsEditor from './admin/HazardsEditor.vue';
+import PhenomenaEditor from './admin/PhenomenaEditor.vue';
+import CrisesEditor from './admin/CrisesEditor.vue';
+import MilkyWayLawsView from './admin/MilkyWayLawsView.vue';
 import OperationsMonitor from './admin/OperationsMonitor.vue';
 
 export type AdminRoute =
   | 'overview'
+  | 'laws'
   | 'mechanics'
+  | 'hazards'
+  | 'phenomena'
+  | 'crises'
   | 'enums'
   | 'exploration'
   | 'ops-seats'
@@ -47,7 +58,11 @@ const api = new AdminApiClient(() => token.value, apiBase);
 const breadcrumbs = computed<string[]>(() => {
   switch (activeRoute.value) {
     case 'overview': return ['控制台总览'];
+    case 'laws': return ['客观宇宙基准', '银河物理法则（只读）'];
     case 'mechanics': return ['玩法配置管理', '机制数值中心'];
+    case 'hazards': return ['玩法配置管理', '天灾与灾后恢复'];
+    case 'phenomena': return ['玩法配置管理', '深空多信使事件'];
+    case 'crises': return ['玩法配置管理', '内源危机与大过滤器'];
     case 'enums': return ['玩法配置管理', '枚举与文案字典'];
     case 'exploration': return ['玩法配置管理', '星系调查目录'];
     case 'ops-seats': return ['运行态与监控', '玩家席位管理'];
@@ -68,7 +83,7 @@ function notify(message: string, tone: 'info' | 'ok' | 'err' = 'info') {
   else ElMessage.info(message);
 }
 
-function handleNavigate(target: 'mechanics' | 'enums' | 'exploration' | 'ops') {
+function handleNavigate(target: 'mechanics' | 'hazards' | 'phenomena' | 'crises' | 'enums' | 'exploration' | 'ops') {
   activeRoute.value = target === 'ops' ? 'ops-seats' : target;
 }
 
@@ -181,6 +196,11 @@ function logout() {
           <template #title>控制台总览</template>
         </el-menu-item>
 
+        <el-menu-item index="laws">
+          <el-icon><Lock /></el-icon>
+          <template #title>银河物理法则（只读）</template>
+        </el-menu-item>
+
         <el-sub-menu index="config">
           <template #title>
             <el-icon><Setting /></el-icon>
@@ -189,6 +209,18 @@ function logout() {
           <el-menu-item index="mechanics">
             <el-icon><Operation /></el-icon>
             <template #title>机制数值中心</template>
+          </el-menu-item>
+          <el-menu-item index="hazards">
+            <el-icon><WarnTriangleFilled /></el-icon>
+            <template #title>天灾与灾后恢复</template>
+          </el-menu-item>
+          <el-menu-item index="phenomena">
+            <el-icon><Star /></el-icon>
+            <template #title>深空多信使事件</template>
+          </el-menu-item>
+          <el-menu-item index="crises">
+            <el-icon><WarnTriangleFilled /></el-icon>
+            <template #title>内源危机与大过滤器</template>
           </el-menu-item>
           <el-menu-item index="enums">
             <el-icon><Collection /></el-icon>
@@ -266,8 +298,26 @@ function logout() {
           @navigate="handleNavigate"
           @notify="notify"
         />
+        <MilkyWayLawsView
+          v-else-if="activeRoute === 'laws'"
+        />
         <MechanicsEditor
           v-else-if="activeRoute === 'mechanics'"
+          :api="api"
+          @notify="notify"
+        />
+        <HazardsEditor
+          v-else-if="activeRoute === 'hazards'"
+          :api="api"
+          @notify="notify"
+        />
+        <PhenomenaEditor
+          v-else-if="activeRoute === 'phenomena'"
+          :api="api"
+          @notify="notify"
+        />
+        <CrisesEditor
+          v-else-if="activeRoute === 'crises'"
           :api="api"
           @notify="notify"
         />

@@ -9,23 +9,41 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  navigate: [section: 'mechanics' | 'enums' | 'exploration' | 'ops'];
+  navigate: [section: 'mechanics' | 'hazards' | 'phenomena' | 'crises' | 'enums' | 'exploration' | 'ops'];
   notify: [message: string, tone?: 'info' | 'ok' | 'err'];
 }>();
 
 const loading = ref(false);
 const overview = ref<AdminOverview | null>(null);
 
-const moduleMeta: Record<GameplayModule, { title: string; desc: string; target: 'mechanics' | 'enums' | 'exploration'; tagType: '' | 'success' | 'warning' | 'primary' }> = {
+const moduleMeta: Record<GameplayModule, { title: string; desc: string; target: 'mechanics' | 'hazards' | 'phenomena' | 'crises' | 'enums' | 'exploration'; tagType: '' | 'success' | 'warning' | 'primary' | 'danger' }> = {
   mechanics: {
     title: '机制数值中心',
-    desc: '热发布调整建设、远征、SDI、天灾、隐匿热沉、定向打击、L1 哨兵与戴森云核心参数。',
+    desc: '热发布调整建设设施、远征货运、亚光速推进阶梯、稳定度 SDI、和平射电信标与戴森云核心参数。',
     target: 'mechanics',
     tagType: 'primary',
   },
+  hazards: {
+    title: '天灾与灾后恢复',
+    desc: '配置外源天体灾害（撞击/风暴/超新星/GRB/磁星/飞掠/分子云）、灾后抢修、指挥核移交及自定义天灾目录。',
+    target: 'hazards',
+    tagType: 'danger',
+  },
+  phenomena: {
+    title: '深空多信使事件',
+    desc: '在固定光锥与望远镜物理法则之上，扩展深空引力波/射电/红外/中微子观测源目录。',
+    target: 'phenomena',
+    tagType: 'primary',
+  },
+  crises: {
+    title: '内源危机与大过滤器',
+    desc: '校准文明社会学分裂阈值、重型护盾门槛与按能级涌现的自定义文明内源危机目录。',
+    target: 'crises',
+    tagType: 'warning',
+  },
   enums: {
     title: '枚举与文案字典',
-    desc: '集中纳管全游戏 16 组核心枚举、中英文名称与说明、启用开关及 i18n 动态覆盖。',
+    desc: '集中纳管全游戏核心枚举、中英文名称与说明、启用开关及 i18n 动态覆盖。',
     target: 'enums',
     tagType: 'success',
   },

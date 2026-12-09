@@ -95,7 +95,7 @@ describe('Account system (email/password, profile, local-seat migration, Google 
     };
   }
 
-  it('registers with email/password & birth_zone, enforces uniqueness, signs in, updates profile, changes password, and deletes account', async () => {
+  it('registers with email/password & full random spawn, enforces uniqueness, signs in, updates profile, changes password, and deletes account', async () => {
     let now = Date.now();
     const { app } = createApp({
       repository: new PostgresSeatRepository(pool),
@@ -129,7 +129,7 @@ describe('Account system (email/password, profile, local-seat migration, Google 
       expect(weak.statusCode).toBe(400);
       expect(weak.json().error.code).toBe('WEAK_PASSWORD');
 
-      // Register in outer_halo with callsign and display name
+      // Register with callsign and display name (any client-supplied birth_zone is ignored in favor of full-galaxy random spawn)
       const reg = await app.inject({
         method: 'POST',
         url: '/api/auth/register',
@@ -148,14 +148,15 @@ describe('Account system (email/password, profile, local-seat migration, Google 
         email: 'pilot@example.com',
         display_name: 'Captain Lin',
         callsign: 'Orion Station IV',
-        birth_zone: 'outer_halo',
         has_password: true,
         providers: [],
       });
+      expect(['spiral_arm', 'inner_frontier', 'outer_halo']).toContain(regBody.profile.birth_zone);
+      const assignedBirthZone = regBody.profile.birth_zone;
       const sessionCookie = extractCookie(reg.headers['set-cookie'], '__Host-stars_session');
       expect(sessionCookie).toBeDefined();
 
-      // Verify outer_halo galactic radius is in the outer rim
+      // Verify randomly sampled galactic radius falls inside the galactic disk and matches stored birth_zone
       const boot = await app.inject({ url: '/api/session/bootstrap', headers: { cookie: sessionCookie! } });
       expect(boot.statusCode).toBe(200);
       const bootJson = boot.json();
@@ -167,8 +168,10 @@ describe('Account system (email/password, profile, local-seat migration, Google 
         [bootJson.context.seat_id],
       );
       const rGal = Number(envRow.rows[0]?.r_gal);
-      expect(rGal).toBeGreaterThanOrEqual(34_000);
-      expect(rGal).toBeLessThanOrEqual(48_000);
+      expect(rGal).toBeGreaterThanOrEqual(1_500);
+      expect(rGal).toBeLessThanOrEqual(49_000);
+      const expectedZone = rGal < 14_000 ? 'inner_frontier' : rGal > 33_000 ? 'outer_halo' : 'spiral_arm';
+      expect(assignedBirthZone).toBe(expectedZone);
 
       // Duplicate email (case-insensitive) rejected
       const dup = await app.inject({
@@ -180,7 +183,7 @@ describe('Account system (email/password, profile, local-seat migration, Google 
       expect(dup.statusCode).toBe(409);
       expect(dup.json().error.code).toBe('EMAIL_ALREADY_REGISTERED');
 
-      // Update profile
+      // Update profile (birth_zone cannot be overridden by client)
       const patched = await app.inject({
         method: 'PATCH',
         url: '/api/account/profile',
@@ -191,7 +194,7 @@ describe('Account system (email/password, profile, local-seat migration, Google 
       expect(patched.json().profile).toMatchObject({
         display_name: 'Commander Lin',
         callsign: 'Cygnus Relay',
-        birth_zone: 'inner_frontier',
+        birth_zone: assignedBirthZone,
       });
 
       // Login from a second session
@@ -262,14 +265,14 @@ describe('Account system (email/password, profile, local-seat migration, Google 
       const reCookie = extractCookie(reReg.headers['set-cookie'], '__Host-stars_session')!;
       const reBoot = (await app.inject({ url: '/api/session/bootstrap', headers: { cookie: reCookie } })).json();
       expect(reBoot.context.seat_id).not.toBe(bootJson.context.seat_id);
-      const innerEnvRow = await pool.query<{ r_gal: string }>(
+      const reEnvRow = await pool.query<{ r_gal: string }>(
         `SELECT state_snapshot #>> '{simulation,sector_env,r_gal_ly}' AS r_gal
          FROM civilization_generations WHERE seat_id = $1 AND civ_gen = 1`,
         [reBoot.context.seat_id],
       );
-      const innerR = Number(innerEnvRow.rows[0]?.r_gal);
-      expect(innerR).toBeGreaterThanOrEqual(2_200);
-      expect(innerR).toBeLessThanOrEqual(11_500);
+      const reR = Number(reEnvRow.rows[0]?.r_gal);
+      expect(reR).toBeGreaterThanOrEqual(1_500);
+      expect(reR).toBeLessThanOrEqual(49_000);
     } finally {
       await app.close();
     }
@@ -298,7 +301,7 @@ describe('Account system (email/password, profile, local-seat migration, Google 
         command_id: '019a8700-0000-7000-8000-000000000101',
         base_view_version: 0,
         principal: { kind: 'human', subject_id: '00000000-0000-4000-8000-000000000099', granted_scopes: [...HUMAN_SCOPES] },
-        action: { type: 'allocate_evolution_point', dimension: 'obs' },
+        action: { type: 'enqueue_construction', dimension: 'observatory' },
       });
 
       const reg = await app.inject({
@@ -322,7 +325,7 @@ describe('Account system (email/password, profile, local-seat migration, Google 
       const boot = bootRes.json();
       expect(boot.context.seat_id).not.toBe(guestState.context.seat_id);
       expect(boot.view.seat_id).toBe(boot.context.seat_id);
-      expect(boot.view['self.telemetry'].active_construction?.dimension ?? boot.view['self.telemetry'].build_queue[0]?.dimension).toBe('obs');
+      expect(boot.view['self.telemetry'].active_construction?.dimension ?? boot.view['self.telemetry'].build_queue[0]?.dimension).toBe('observatory');
 
       // Invalid local seat snapshot is rejected
       const badImport = await app.inject({

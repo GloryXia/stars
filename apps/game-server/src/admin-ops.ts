@@ -1,14 +1,34 @@
 import type { DatabasePool } from '@stars/database';
-import type {
-  AdminOverview,
-  AdminReceiptEntry,
-  AdminSeatDetail,
-  AdminSeatSummary,
-  AdminSectorSummary,
+import {
+  adminCrisisDrillSchema,
+  adminHazardDrillSchema,
+  type AdminOverview,
+  type AdminReceiptEntry,
+  type AdminSeatDetail,
+  type AdminSeatSummary,
+  type AdminSectorSummary,
 } from '@stars/contracts';
+import {
+  advanceSimulation,
+  createCivilization,
+  migrateLegacySnapshotToV12,
+  projectSeat,
+  SimError,
+  triggerCrisisDrill,
+  triggerHazardDrill,
+  withRuntimeConfig,
+} from '@stars/sim-core';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { listModuleSummaries } from './gameplay-config.js';
+import {
+  listModuleSummaries,
+  readCrisesRelease,
+  readHazardsRelease,
+  readMechanicsRelease,
+  readPhenomenaRelease,
+  readSurveyRelease,
+} from './gameplay-config.js';
+import type { StoredState } from './repository.js';
 
 type QueryConnection = Pick<DatabasePool, 'query'>;
 
@@ -61,7 +81,7 @@ function mapReceiptRow(row: Record<string, unknown>): AdminReceiptEntry {
   };
 }
 
-export function registerAdminOps(app: FastifyInstance, db: QueryConnection) {
+export function registerAdminOps(app: FastifyInstance, db: QueryConnection, now: () => number = Date.now) {
   app.get('/api/admin/ops/overview', async (): Promise<AdminOverview> => {
     const [countsResult, modules] = await Promise.all([
       db.query(`
@@ -221,6 +241,196 @@ export function registerAdminOps(app: FastifyInstance, db: QueryConnection) {
           ? seatRow.projection
           : null) as Record<string, unknown> | null,
         recent_receipts: receiptsResult.rows.map(r => mapReceiptRow(r as Record<string, unknown>)),
+      };
+    },
+  );
+
+  app.post<{ Params: { epochId: string; seatId: string } }>(
+    '/api/admin/ops/seats/:epochId/:seatId/trigger-hazard',
+    async (req, reply) => {
+      if (!uuidSchema.safeParse(req.params.epochId).success || !uuidSchema.safeParse(req.params.seatId).success) {
+        return reply.code(400).send({ error: { code: 'INVALID_SEAT_IDENTIFIER' } });
+      }
+      const parsed = adminHazardDrillSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return reply.code(400).send({ error: { code: 'INVALID_REQUEST', issues: parsed.error.issues } });
+      }
+      const { epochId, seatId } = req.params;
+      const seatResult = await db.query(
+        `SELECT cg.epoch_id, cg.seat_id, cg.civ_gen, cg.status, cg.state_snapshot
+         FROM seats s
+         JOIN civilization_generations cg
+           ON cg.epoch_id = s.epoch_id AND cg.seat_id = s.seat_id AND cg.civ_gen = s.current_civ_gen
+         WHERE s.epoch_id = $1 AND s.seat_id = $2
+         LIMIT 1`,
+        [epochId, seatId],
+      );
+      const row = seatResult.rows[0] as {
+        epoch_id: string;
+        seat_id: string;
+        civ_gen: number;
+        status: string;
+        state_snapshot: Partial<StoredState> | null;
+      } | undefined;
+      if (!row) return reply.code(404).send({ error: { code: 'SEAT_NOT_FOUND' } });
+      if (row.status === 'extinct') return reply.code(409).send({ error: { code: 'CIVILIZATION_EXTINCT' } });
+
+      const [surveyRelease, mechanicsRelease, hazardsRelease, phenomenaRelease, crisesRelease] = await Promise.all([
+        readSurveyRelease(db),
+        readMechanicsRelease(db),
+        readHazardsRelease(db),
+        readPhenomenaRelease(db),
+        readCrisesRelease(db),
+      ]);
+      const context = { epoch_id: row.epoch_id, seat_id: row.seat_id, civ_gen: Number(row.civ_gen) };
+      const saved = row.state_snapshot ?? {};
+      let state;
+      let anchorRealMs: number;
+      if (saved.simulation === undefined) {
+        anchorRealMs = now();
+        state = withRuntimeConfig(
+          { mechanics: mechanicsRelease.catalog, hazards: hazardsRelease, phenomena: phenomenaRelease, crises: crisesRelease },
+          () => createCivilization({ context }),
+        );
+      } else {
+        anchorRealMs = Number.isFinite(saved.anchor_real_ms) ? saved.anchor_real_ms! : now();
+        state = migrateLegacySnapshotToV12(saved.simulation, {
+          mechanics: mechanicsRelease.catalog,
+          hazards: hazardsRelease,
+          phenomena: phenomenaRelease,
+          crises: crisesRelease,
+        }).state;
+        const elapsed = Math.max(state.t_real_s, (now() - anchorRealMs) / 1000);
+        advanceSimulation(state, elapsed, undefined, undefined, mechanicsRelease.catalog, hazardsRelease, phenomenaRelease, crisesRelease);
+      }
+
+      let drillResult: { triggered: string; detail: string };
+      try {
+        drillResult = triggerHazardDrill(state, parsed.data, hazardsRelease, mechanicsRelease.catalog);
+      } catch (err) {
+        if (err instanceof SimError) return reply.code(err.statusCode).send({ error: { code: err.code } });
+        throw err;
+      }
+
+      const projection = projectSeat(state, surveyRelease, mechanicsRelease.catalog, hazardsRelease, phenomenaRelease, crisesRelease);
+      const nextStatus = projection['extinction.report'].extinct ? 'extinct' : 'active';
+      await db.query(
+        `UPDATE civilization_generations
+         SET state_snapshot = $4, view_version = $5, status = $6, updated_at = now()
+         WHERE epoch_id = $1 AND seat_id = $2 AND civ_gen = $3`,
+        [context.epoch_id, context.seat_id, context.civ_gen, JSON.stringify({ simulation: state, anchor_real_ms: anchorRealMs }), projection.view_version, nextStatus],
+      );
+      await db.query(
+        `INSERT INTO seat_knowledge_snapshots(epoch_id, seat_id, civ_gen, view_version, observed_sim_ms, projection)
+         VALUES($1, $2, $3, $4, $5, $6)
+         ON CONFLICT(epoch_id, seat_id, civ_gen) DO UPDATE
+         SET view_version = EXCLUDED.view_version, observed_sim_ms = EXCLUDED.observed_sim_ms, projection = EXCLUDED.projection, updated_at = now()`,
+        [context.epoch_id, context.seat_id, context.civ_gen, projection.view_version, Math.ceil(projection.t_sim_s * 1000), JSON.stringify(projection)],
+      );
+
+      return {
+        ...drillResult,
+        view_version: projection.view_version,
+        t_sim_s: projection.t_sim_s,
+        sdi_total: projection['self.telemetry'].sdi_total,
+        main_grid_online: projection['self.telemetry'].home_grid.main_grid_online,
+        repair_remaining_sim_s: projection['self.telemetry'].home_grid.repair_remaining_sim_s,
+        extinct: projection['extinction.report'].extinct,
+      };
+    },
+  );
+
+  app.post<{ Params: { epochId: string; seatId: string } }>(
+    '/api/admin/ops/seats/:epochId/:seatId/trigger-crisis',
+    async (req, reply) => {
+      if (!uuidSchema.safeParse(req.params.epochId).success || !uuidSchema.safeParse(req.params.seatId).success) {
+        return reply.code(400).send({ error: { code: 'INVALID_SEAT_IDENTIFIER' } });
+      }
+      const parsed = adminCrisisDrillSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return reply.code(400).send({ error: { code: 'INVALID_REQUEST', issues: parsed.error.issues } });
+      }
+      const { epochId, seatId } = req.params;
+      const seatResult = await db.query(
+        `SELECT cg.epoch_id, cg.seat_id, cg.civ_gen, cg.status, cg.state_snapshot
+         FROM seats s
+         JOIN civilization_generations cg
+           ON cg.epoch_id = s.epoch_id AND cg.seat_id = s.seat_id AND cg.civ_gen = s.current_civ_gen
+         WHERE s.epoch_id = $1 AND s.seat_id = $2
+         LIMIT 1`,
+        [epochId, seatId],
+      );
+      const row = seatResult.rows[0] as {
+        epoch_id: string;
+        seat_id: string;
+        civ_gen: number;
+        status: string;
+        state_snapshot: Partial<StoredState> | null;
+      } | undefined;
+      if (!row) return reply.code(404).send({ error: { code: 'SEAT_NOT_FOUND' } });
+      if (row.status === 'extinct') return reply.code(409).send({ error: { code: 'CIVILIZATION_EXTINCT' } });
+
+      const [surveyRelease, mechanicsRelease, hazardsRelease, phenomenaRelease, crisesRelease] = await Promise.all([
+        readSurveyRelease(db),
+        readMechanicsRelease(db),
+        readHazardsRelease(db),
+        readPhenomenaRelease(db),
+        readCrisesRelease(db),
+      ]);
+      const context = { epoch_id: row.epoch_id, seat_id: row.seat_id, civ_gen: Number(row.civ_gen) };
+      const saved = row.state_snapshot ?? {};
+      let state;
+      let anchorRealMs: number;
+      if (saved.simulation === undefined) {
+        anchorRealMs = now();
+        state = withRuntimeConfig(
+          { mechanics: mechanicsRelease.catalog, hazards: hazardsRelease, phenomena: phenomenaRelease, crises: crisesRelease },
+          () => createCivilization({ context }),
+        );
+      } else {
+        anchorRealMs = Number.isFinite(saved.anchor_real_ms) ? saved.anchor_real_ms! : now();
+        state = migrateLegacySnapshotToV12(saved.simulation, {
+          mechanics: mechanicsRelease.catalog,
+          hazards: hazardsRelease,
+          phenomena: phenomenaRelease,
+          crises: crisesRelease,
+        }).state;
+        const elapsed = Math.max(state.t_real_s, (now() - anchorRealMs) / 1000);
+        advanceSimulation(state, elapsed, undefined, undefined, mechanicsRelease.catalog, hazardsRelease, phenomenaRelease, crisesRelease);
+      }
+
+      let drillResult: { triggered: string; detail: string };
+      try {
+        drillResult = triggerCrisisDrill(state, parsed.data, crisesRelease, mechanicsRelease.catalog, hazardsRelease);
+      } catch (err) {
+        if (err instanceof SimError) return reply.code(err.statusCode).send({ error: { code: err.code } });
+        throw err;
+      }
+
+      const projection = projectSeat(state, surveyRelease, mechanicsRelease.catalog, hazardsRelease, phenomenaRelease, crisesRelease);
+      const nextStatus = projection['extinction.report'].extinct ? 'extinct' : 'active';
+      await db.query(
+        `UPDATE civilization_generations
+         SET state_snapshot = $4, view_version = $5, status = $6, updated_at = now()
+         WHERE epoch_id = $1 AND seat_id = $2 AND civ_gen = $3`,
+        [context.epoch_id, context.seat_id, context.civ_gen, JSON.stringify({ simulation: state, anchor_real_ms: anchorRealMs }), projection.view_version, nextStatus],
+      );
+      await db.query(
+        `INSERT INTO seat_knowledge_snapshots(epoch_id, seat_id, civ_gen, view_version, observed_sim_ms, projection)
+         VALUES($1, $2, $3, $4, $5, $6)
+         ON CONFLICT(epoch_id, seat_id, civ_gen) DO UPDATE
+         SET view_version = EXCLUDED.view_version, observed_sim_ms = EXCLUDED.observed_sim_ms, projection = EXCLUDED.projection, updated_at = now()`,
+        [context.epoch_id, context.seat_id, context.civ_gen, projection.view_version, Math.ceil(projection.t_sim_s * 1000), JSON.stringify(projection)],
+      );
+
+      return {
+        ...drillResult,
+        view_version: projection.view_version,
+        t_sim_s: projection.t_sim_s,
+        sdi_total: projection['self.telemetry'].sdi_total,
+        main_grid_online: projection['self.telemetry'].home_grid.main_grid_online,
+        repair_remaining_sim_s: projection['self.telemetry'].home_grid.repair_remaining_sim_s,
+        extinct: projection['extinction.report'].extinct,
       };
     },
   );

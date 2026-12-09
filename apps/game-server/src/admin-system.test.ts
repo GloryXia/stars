@@ -2,14 +2,21 @@ import { readFile } from 'node:fs/promises';
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+  DEFAULT_CRISES_CATALOG,
   DEFAULT_ENUM_REGISTRY,
+  DEFAULT_HAZARDS_CATALOG,
   DEFAULT_MECHANICS,
+  DEFAULT_PHENOMENA_CATALOG,
   DEV_CONTEXT,
   LAUNCH_ENUM_REGISTRY,
+  LAUNCH_HAZARDS,
   LAUNCH_MECHANICS,
   LAUNCH_SURVEY,
+  type CrisesRelease,
   type EnumRegistryRelease,
+  type HazardsRelease,
   type MechanicsRelease,
+  type PhenomenaRelease,
 } from '@stars/contracts';
 import type { DatabasePool } from '@stars/database';
 import { createApp, DEV_ACCOUNT_ID } from './app.js';
@@ -60,7 +67,7 @@ describe('multi-module admin config, version governance, and ops monitoring APIs
           JSON.stringify({
             t_sim_s: 31_557_600 * 42,
             'self.telemetry': { k_value: 0.612, sdi_total: 18.5, controlled_node_count: 2, stage: 'multi_star' },
-            'extinction.report': { extinct: false, posthumous_callbacks: [] },
+            'extinction.report': { extinct: false },
           }),
         ],
       );
@@ -95,20 +102,28 @@ describe('multi-module admin config, version governance, and ops monitoring APIs
 
   it('lists modules, publishes mechanics & enums with optimistic locking, and supports history & rollback', async () => {
     const initialMods = (await app.inject({ url: '/api/admin/gameplay/modules', headers: adminHeaders })).json();
-    expect(initialMods.modules.map((m: { module: string }) => m.module)).toEqual(['exploration', 'mechanics', 'enums']);
+    expect(initialMods.modules.map((m: { module: string }) => m.module)).toEqual([
+      'exploration',
+      'mechanics',
+      'enums',
+      'hazards',
+      'phenomena',
+      'crises',
+    ]);
 
     // Default v0 values before any publish.
     expect((await app.inject({ url: '/api/admin/gameplay/mechanics', headers: adminHeaders })).json()).toEqual(LAUNCH_MECHANICS);
     expect((await app.inject({ url: '/api/admin/gameplay/enums', headers: adminHeaders })).json()).toEqual(LAUNCH_ENUM_REGISTRY);
     expect((await app.inject({ url: '/api/admin/gameplay/exploration', headers: adminHeaders })).json()).toEqual(LAUNCH_SURVEY);
+    expect((await app.inject({ url: '/api/admin/gameplay/hazards', headers: adminHeaders })).json()).toEqual(LAUNCH_HAZARDS);
 
     // Publish mechanics v1 and verify concurrent stale write returns 409.
     const mechDraft: MechanicsRelease = {
       revision: 0,
       catalog: structuredClone(DEFAULT_MECHANICS),
     };
-    mechDraft.catalog.sentinel.slot_cooldown_real_s = 90;
-    mechDraft.catalog.operations.rays.induce_grb.enabled = false;
+    mechDraft.catalog.beacon.ping_cooldown_years = 8;
+    mechDraft.catalog.stability.auto_detach_sdi_threshold = 75;
 
     const [r1, r2] = await Promise.all([
       app.inject({ method: 'PUT', url: '/api/admin/gameplay/mechanics', headers: adminHeaders, payload: mechDraft }),
@@ -121,7 +136,7 @@ describe('multi-module admin config, version governance, and ops monitoring APIs
       revision: 1,
       catalog: structuredClone(mechDraft.catalog),
     };
-    mechV2.catalog.sentinel.slot_cooldown_real_s = 120;
+    mechV2.catalog.beacon.ping_cooldown_years = 12;
     const v2Res = await app.inject({ method: 'PUT', url: '/api/admin/gameplay/mechanics', headers: adminHeaders, payload: mechV2 });
     expect(v2Res.statusCode).toBe(200);
     expect(v2Res.json().revision).toBe(2);
@@ -131,7 +146,7 @@ describe('multi-module admin config, version governance, and ops monitoring APIs
     expect(hist.history.map((h: { revision: number }) => h.revision)).toEqual([2, 1]);
 
     const rev0 = (await app.inject({ url: '/api/admin/gameplay/mechanics/revisions/0', headers: adminHeaders })).json();
-    expect(rev0.catalog.sentinel.slot_cooldown_real_s).toBe(60);
+    expect(rev0.catalog.beacon.ping_cooldown_years).toBe(5);
 
     // Roll back v2 -> v1 content (creates v3 preserving audit history).
     const rbRes = await app.inject({
@@ -142,15 +157,15 @@ describe('multi-module admin config, version governance, and ops monitoring APIs
     });
     expect(rbRes.statusCode).toBe(200);
     expect(rbRes.json().revision).toBe(3);
-    expect(rbRes.json().catalog.sentinel.slot_cooldown_real_s).toBe(90);
+    expect(rbRes.json().catalog.beacon.ping_cooldown_years).toBe(8);
 
     // Publish enums v1 and verify public /api/gameplay/dictionary reflects i18n override.
     const enumDraft: EnumRegistryRelease = {
       revision: 0,
       catalog: structuredClone(DEFAULT_ENUM_REGISTRY),
     };
-    const stealthGroup = enumDraft.catalog.groups.find(g => g.id === 'stealth_modes')!;
-    stealthGroup.items.find(i => i.code === 'emcon')!.label['zh-CN'] = '全向电磁静默';
+    const dimGroup = enumDraft.catalog.groups.find(g => g.id === 'construction_dimensions')!;
+    dimGroup.items.find(i => i.code === 'observatory')!.label['zh-CN'] = '全天深空巡天台';
 
     const enumPub = await app.inject({ method: 'PUT', url: '/api/admin/gameplay/enums', headers: adminHeaders, payload: enumDraft });
     expect(enumPub.statusCode).toBe(200);
@@ -161,7 +176,7 @@ describe('multi-module admin config, version governance, and ops monitoring APIs
     const dict = dictRes.json();
     expect(dict.enums.revision).toBe(1);
     expect(dict.mechanics_revision).toBe(3);
-    expect(dict.i18n_overrides['zh-CN'].stealth_emcon).toBe('全向电磁静默');
+    expect(dict.i18n_overrides['zh-CN'].observatory).toBe('全天深空巡天台');
   });
 
   it('serves live ops overview, seat search/detail, sector aggregation, and command receipts', async () => {
@@ -204,5 +219,97 @@ describe('multi-module admin config, version governance, and ops monitoring APIs
     const receipts = (await app.inject({ url: '/api/admin/ops/receipts?principal=human&status_class=ok', headers: adminHeaders })).json();
     expect(receipts.items).toHaveLength(1);
     expect(receipts.items[0].http_status).toBe(200);
+  });
+
+  it('publishes hazards module with custom templates and runs operational hazard drills on an active seat', async () => {
+    const hazDraft: HazardsRelease = {
+      revision: 0,
+      catalog: structuredClone(DEFAULT_HAZARDS_CATALOG),
+    };
+    hazDraft.catalog.recovery.base_repair_years = 8;
+    hazDraft.catalog.custom_events.push({
+      id: 'magnetar_pulse',
+      enabled: true,
+      name: { 'zh-CN': '磁星软伽马脉冲', en: 'Magnetar Soft-Gamma Pulse' },
+      description: { 'zh-CN': '远方磁星耀发扫过母星，主网短时解列抢修。', en: 'A distant magnetar flare trips the main grid.' },
+      severity: 'major',
+      rate_per_1000yr: 0.2,
+      min_interval_years: 30,
+      conditions: {
+        min_k: 0,
+        min_worlds: 1,
+        min_stars: 1,
+        spectral_types: ['O', 'B', 'A', 'F', 'G', 'K', 'M'],
+        immune_r_persist: 0,
+      },
+      effects: {
+        interrupt_grid: true,
+        repair_years: 5,
+        parts_required_t: 2,
+        sdi_pulse: 0.05,
+        k_drop: 0,
+      },
+    });
+    const pub = await app.inject({ method: 'PUT', url: '/api/admin/gameplay/hazards', headers: adminHeaders, payload: hazDraft });
+    expect(pub.statusCode).toBe(200);
+    expect(pub.json().revision).toBe(1);
+
+    const drill = await app.inject({
+      method: 'POST',
+      url: `/api/admin/ops/seats/${DEV_CONTEXT.epoch_id}/${DEV_CONTEXT.seat_id}/trigger-hazard`,
+      headers: adminHeaders,
+      payload: { target: 'custom', custom_id: 'magnetar_pulse' },
+    });
+    expect(drill.statusCode).toBe(200);
+    expect(drill.json()).toMatchObject({
+      triggered: 'custom:magnetar_pulse',
+      main_grid_online: false,
+      extinct: false,
+    });
+
+    const detail = (await app.inject({
+      url: `/api/admin/ops/seats/${DEV_CONTEXT.epoch_id}/${DEV_CONTEXT.seat_id}`,
+      headers: adminHeaders,
+    })).json();
+    const recent = detail.projection['hazards.state'].recent_events;
+    expect(recent.at(-1)).toMatchObject({
+      kind: 'custom_hazard',
+      custom_id: 'magnetar_pulse',
+      edition: { revision: 1, name: { 'zh-CN': '磁星软伽马脉冲', en: 'Magnetar Soft-Gamma Pulse' } },
+    });
+  });
+
+  it('publishes phenomena & crises modules and runs internal crisis drills on an active seat', async () => {
+    const phenDraft: PhenomenaRelease = {
+      revision: 0,
+      catalog: structuredClone(DEFAULT_PHENOMENA_CATALOG),
+    };
+    phenDraft.catalog.events[0]!.enabled = true;
+    const phenPub = await app.inject({ method: 'PUT', url: '/api/admin/gameplay/phenomena', headers: adminHeaders, payload: phenDraft });
+    expect(phenPub.statusCode).toBe(200);
+    expect(phenPub.json().revision).toBe(1);
+
+    const crisesDraft: CrisesRelease = {
+      revision: 0,
+      catalog: structuredClone(DEFAULT_CRISES_CATALOG),
+    };
+    crisesDraft.catalog.sociology.sync_radius_base_ly = 4.0;
+    crisesDraft.catalog.custom_crises[0]!.enabled = true;
+    const crisesPub = await app.inject({ method: 'PUT', url: '/api/admin/gameplay/crises', headers: adminHeaders, payload: crisesDraft });
+    expect(crisesPub.statusCode).toBe(200);
+    expect(crisesPub.json().revision).toBe(1);
+
+    const crisisDrill = await app.inject({
+      method: 'POST',
+      url: `/api/admin/ops/seats/${DEV_CONTEXT.epoch_id}/${DEV_CONTEXT.seat_id}/trigger-crisis`,
+      headers: adminHeaders,
+      payload: { crisis_id: 'planetary_thermal_overshoot' },
+    });
+    expect(crisisDrill.statusCode).toBe(200);
+    expect(crisisDrill.json().triggered).toBe('crisis:planetary_thermal_overshoot');
+
+    const dict = (await app.inject({ url: '/api/gameplay/dictionary' })).json();
+    expect(dict.phenomena_revision).toBe(1);
+    expect(dict.crises_revision).toBe(1);
   });
 });

@@ -209,7 +209,7 @@ onMounted(() => { void load(); });
             <el-tag v-if="liveRelease" type="success" effect="light" size="small" class="mono">线上 v{{ liveRelease.revision }}</el-tag>
             <el-tag v-if="pendingDiffCount > 0" type="warning" effect="dark" size="small">未发布改动 {{ pendingDiffCount }} 项</el-tag>
           </div>
-          <p>统一管理 16 组游戏枚举、双语名称与说明；带 <code>i18n_key</code> 的条目发布后动态覆盖游戏客户端翻译。</p>
+          <p>统一管理 9 组核心枚举、双语名称与说明；带 <code>i18n_key</code> 的条目发布后动态覆盖游戏客户端翻译。</p>
         </div>
         <div class="toolbar-actions">
           <el-button :icon="Clock" :disabled="busy || !liveRelease" @click="historyOpen = true">版本历史 / Diff</el-button>

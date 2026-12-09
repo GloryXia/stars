@@ -2668,6 +2668,16 @@ input[type="range"] { flex: 1 1 auto; width: 100%; min-height: 24px; margin: 0; 
   padding-top: 8px;
   border-top: 1px solid var(--hairline);
 }
+.google-oauth-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.google-oauth-logo {
+  flex-shrink: 0;
+  display: block;
+}
 .account-code-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

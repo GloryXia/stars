@@ -1,13 +1,16 @@
 import { z } from 'zod';
 import { enumRegistryReleaseSchema } from './enums.js';
+import { crisesReleaseSchema } from './crises-config.js';
+import { hazardsReleaseSchema } from './hazards-config.js';
 import { mechanicsReleaseSchema } from './mechanics.js';
+import { phenomenaReleaseSchema } from './phenomena-config.js';
 import { surveyReleaseSchema } from './survey.js';
 
 const nonnegative = z.number().finite().nonnegative();
 const intNonnegative = z.number().int().nonnegative();
 const rev = z.number().int().min(0).max(2_147_483_646);
 
-export const gameplayModules = ['exploration', 'mechanics', 'enums'] as const;
+export const gameplayModules = ['exploration', 'mechanics', 'enums', 'hazards', 'phenomena', 'crises'] as const;
 export const gameplayModuleSchema = z.enum(gameplayModules);
 export type GameplayModule = z.infer<typeof gameplayModuleSchema>;
 
@@ -36,6 +39,9 @@ export const runtimeDictionaryResponseSchema = z.object({
   enums: enumRegistryReleaseSchema,
   mechanics_revision: rev,
   exploration_revision: rev,
+  hazards_revision: rev.default(0),
+  phenomena_revision: rev.default(0),
+  crises_revision: rev.default(0),
   i18n_overrides: z.object({
     'zh-CN': z.record(z.string()),
     en: z.record(z.string()),
@@ -118,4 +124,7 @@ export const adminReleaseSchemas = {
   exploration: surveyReleaseSchema,
   mechanics: mechanicsReleaseSchema,
   enums: enumRegistryReleaseSchema,
+  hazards: hazardsReleaseSchema,
+  phenomena: phenomenaReleaseSchema,
+  crises: crisesReleaseSchema,
 } as const;

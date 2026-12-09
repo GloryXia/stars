@@ -4,7 +4,6 @@ import {
   campaignPlanSchema,
   capabilityMultiplier,
   exposureSchema,
-  MIN_TELESCOPE_OMEGA_DEG2,
   publicCatalogSchema,
   starDistanceLy,
   seatContextSchema,
@@ -15,8 +14,10 @@ import {
   type Exposure,
   type PublicCatalog,
 } from '@stars/contracts';
-import { observationPowerFraction } from './evolution.js';
+import { unlockAchievement } from './beacon.js';
+import { currentObservatoryTier, observationPowerFraction } from './evolution.js';
 import { applyRotation, sampleRotationSO3 } from './galaxy.js';
+import { activeExtinctionDelta } from './hazards.js';
 import {
   galacticStarSignature,
   resolveGalacticStarById,
@@ -24,8 +25,6 @@ import {
   type ResolvedGalacticStar,
 } from './galactic-stars.js';
 import { hashSeed, uniform, YEAR_MS } from './growth.js';
-import { orientTelescope, telescopeStatus } from './observation.js';
-import { stealthHeatMultiplierAt, type StealthState } from './stealth.js';
 import { planetForStar, transitDepths } from './transits.js';
 import { SimError } from './errors.js';
 import type { SimulationState } from './index.js';
@@ -40,12 +39,13 @@ export const sharedFieldSchema = z
   })
   .strict();
 export type SharedField = z.infer<typeof sharedFieldSchema>;
+
 export interface SharedStarlight {
   target: string;
   batches: DysonBatch[];
   source_age_offset: number;
-  stealth?: StealthState;
 }
+
 export const photometrySchema = z
   .object({
     fields: z.array(sharedFieldSchema).optional(),
@@ -66,29 +66,35 @@ export const photometrySchema = z
   })
   .strict();
 type Plan = z.infer<typeof campaignPlanSchema>;
-export function photometryStations(state: SimulationState) {
+
+/** Core star plus all actively synchronized remote stations can serve as photometry stations. */
+export function photometryStations(state: SimulationState): string[] {
   const core = state.core_node_id ?? 'A';
-  const now = state.t_sim_ms / 1000;
-  return state.nodes
-    .filter((n) => {
-      if (n.node_id === core) return true;
-      if (!['confirmed', 'detached_autonomous'].includes(n.last_confirmed_status)) return false;
-      const grant = state.station_access?.[n.node_id]?.observations;
-      return !!grant && grant.granted_source_sim_s <= now && now < grant.valid_until_sim_s;
-    })
-    .map((n) => n.node_id);
+  const activeIds = new Set(
+    state.nodes
+      .filter(n => {
+        if (n.node_id === core) return true;
+        const mode = state.coordination[n.node_id]?.mode;
+        return n.last_confirmed_status === 'confirmed' && mode !== 'detached' && mode !== 'sync_pending';
+      })
+      .map(n => n.node_id),
+  );
+  activeIds.add(core);
+  return [...activeIds];
 }
 
 function direction(from: CatalogStar, to: CatalogStar): [number, number, number] {
   const dist = starDistanceLy(from, to);
-  const a = from.local_pos_vec3,
-    b = to.local_pos_vec3;
+  const a = from.local_pos_vec3;
+  const b = to.local_pos_vec3;
   return [(b[0] - a[0]) / dist, (b[1] - a[1]) / dist, (b[2] - a[2]) / dist];
 }
+
 export function unrotate(seed: string, [x, y, z]: [number, number, number]): [number, number, number] {
   const m = sampleRotationSO3(seed);
   return [m[0] * x + m[3] * y + m[6] * z, m[1] * x + m[4] * y + m[7] * z, m[2] * x + m[5] * y + m[8] * z];
 }
+
 function toCatalogStar(s: ResolvedGalacticStar): CatalogStar {
   return {
     catalog_id: s.catalog_id,
@@ -98,45 +104,46 @@ function toCatalogStar(s: ResolvedGalacticStar): CatalogStar {
     ...(s.progenitor_unstable ? { progenitor_unstable: true } : {}),
   };
 }
-const requiredLevel = { optical: 1, mid: 2, far: 3, spectrum: 3 };
+
+const requiredLevel = { optical: 1, mid: 2, far: 3, spectrum: 3 } as const;
+
 export function startPhotometry(state: SimulationState, catalog: PublicCatalog, plan: Plan) {
   const log = state.photometry;
   if (!log) throw new SimError('OBSERVATION_UNAVAILABLE', 409);
   if (log.campaign) throw new SimError('PHOTOMETRY_BUSY', 409);
-  const core = catalog.find((s) => s.catalog_id === (state.core_node_id ?? 'A'))!;
-  const station = catalog.find((s) => s.catalog_id === plan.station);
-  const lv = state.evolution.tech_levels_5.obs;
+  const core = catalog.find(s => s.catalog_id === (state.core_node_id ?? 'A'))!;
+  const station = catalog.find(s => s.catalog_id === plan.station);
+  const lv = currentObservatoryTier(state.evolution);
+  if (lv < 1) throw new SimError('OBSERVATORY_REQUIRED', 409);
   const screened =
     state.sector_env && lv >= 1
       ? screenGalacticStars(
           state.sector_env,
           lv,
-          state.evolution.capability_points?.information ?? 0,
+          state.evolution.capability_points.information,
           state.evolution.growth?.seed ?? 'reference',
-        )?.resolved.find((s) => s.catalog_id === plan.target)
+        )?.resolved.find(s => s.catalog_id === plan.target)
       : undefined;
   const target =
-    catalog.find((s) => s.catalog_id === plan.target) ??
-    log.fields?.find((f) => f.star.catalog_id === plan.target)?.star ??
+    catalog.find(s => s.catalog_id === plan.target) ??
+    log.fields?.find(f => f.star.catalog_id === plan.target)?.star ??
     (screened ? toCatalogStar(screened) : undefined);
-  if (!station || !target || starDistanceLy(station, target) === 0)
+  if (!station || !target || starDistanceLy(station, target) === 0) {
     throw new SimError('INVALID_PHOTOMETRY_TARGET', 422);
+  }
   if (lv < requiredLevel[plan.band]) throw new SimError('PHOTOMETRY_BAND_LOCKED', 409);
-  if (!photometryStations(state).includes(plan.station)) throw new SimError('OBSERVATION_GRANT_REQUIRED', 409);
+  if (!photometryStations(state).includes(plan.station)) throw new SimError('STATION_NOT_SYNCHRONIZED', 409);
+  if (station === core && observationPowerFraction(state.evolution) <= 0) {
+    throw new SimError('HOME_POWER_UNAVAILABLE', 409);
+  }
+
   const relay = Math.ceil(starDistanceLy(core, station) * YEAR_MS);
   const step = Math.ceil(plan.interval_years * YEAR_MS);
   const first = Math.ceil((plan.first_sample_years ?? plan.interval_years) * YEAR_MS);
-  // Check time range before changing the live pointing.
   const worstEnd = state.t_sim_ms + 2 * relay + first + step * (plan.count - 1) + YEAR_MS;
   if (!Number.isSafeInteger(worstEnd)) throw new SimError('TIME_OUT_OF_RANGE', 422);
-  if (station === core) {
-    orientTelescope(state.observation, state.evolution, state.t_sim_ms, {
-      type: 'orient_telescope',
-      ...anglesFromDirection(direction(station, target)),
-      omega_deg2: MIN_TELESCOPE_OMEGA_DEG2[lv]!,
-    });
-  }
-  const ready = station === core ? state.observation!.slew_ready_sim_ms : state.t_sim_ms + relay;
+
+  const ready = state.t_sim_ms + relay;
   log.campaign = {
     ...plan,
     core: core.catalog_id,
@@ -147,12 +154,14 @@ export function startPhotometry(state: SimulationState, catalog: PublicCatalog, 
     remaining: plan.count,
   };
 }
+
 export function stopPhotometry(state: SimulationState) {
   const log = state.photometry;
   if (!log?.campaign) throw new SimError('NO_PHOTOMETRY_CAMPAIGN', 409);
   if (!log.campaign.relay_ms) log.campaign = null;
   else log.campaign.stop_ms ??= state.t_sim_ms + log.campaign.relay_ms;
 }
+
 export function nextPhotometryTime(state: SimulationState) {
   const log = state.photometry;
   if (!log) return Infinity;
@@ -162,13 +171,12 @@ export function nextPhotometryTime(state: SimulationState) {
 }
 
 // A seeded external array provides a survey target even in a single isolated seat.
-// Its parameters stay inside the simulator. Natural variability also exists on bare stars.
 export function externalArray(seed: string, catalog: PublicCatalog, target: CatalogStar): DysonBatch[] {
-  const others = catalog.filter((s) => s.catalog_id !== 'A');
+  const others = catalog.filter(s => s.catalog_id !== 'A');
   const rng = { rng_state: hashSeed('external-array:' + seed) };
   if (target !== others[Math.floor(uniform(rng) * others.length)]) return [];
   const phase = uniform(rng) * 360;
-  const home = catalog.find((s) => s.catalog_id === 'A')!;
+  const home = catalog.find(s => s.catalog_id === 'A')!;
   const sight = anglesFromDirection(direction(target, home));
   const common = { host: target.catalog_id, spectral_type: target.spectral_type, online_year: 0 };
   const plan = {
@@ -188,6 +196,7 @@ export function externalArray(seed: string, catalog: PublicCatalog, target: Cata
     { ...common, plan: { ...plan, mass_t: 7, phase_deg: (phase + 180) % 360 } },
   ];
 }
+
 function takeSample(
   state: SimulationState,
   catalog: PublicCatalog,
@@ -195,26 +204,30 @@ function takeSample(
   shared?: SharedStarlight,
 ): Exposure | undefined {
   const now = state.t_sim_ms;
-  const seed = state.evolution.growth!.seed;
-  const field = state.photometry?.fields?.find((f) => f.star.catalog_id === job.target);
+  const seed = state.evolution.growth?.seed ?? 'reference';
+  const field = state.photometry?.fields?.find(f => f.star.catalog_id === job.target);
   const galacticStar = !field ? resolveGalacticStarById(job.target, state.sector_env, seed) : undefined;
-  const source = field?.star ?? catalog.find((s) => s.catalog_id === job.target) ?? (galacticStar ? toCatalogStar(galacticStar) : undefined);
+  const source =
+    field?.star ??
+    catalog.find(s => s.catalog_id === job.target) ??
+    (galacticStar ? toCatalogStar(galacticStar) : undefined);
   if (!source || (field && shared?.target !== job.target)) return;
-  const station = catalog.find((s) => s.catalog_id === job.station)!;
+  const station = catalog.find(s => s.catalog_id === job.station)!;
   if (!photometryStations(state).includes(job.station)) return;
   const local = job.station === job.core;
   const power = local ? observationPowerFraction(state.evolution) : 1;
   if (!power) return;
+
   const distance = starDistanceLy(source, station);
-  const sampleYear = now / YEAR_MS,
-    sourceYear = sampleYear - distance;
+  const sampleYear = now / YEAR_MS;
+  const sourceYear = sampleYear - distance;
   const directionLocal = direction(source, station);
   const history = field
     ? shared!.batches
     : galacticStar
       ? []
       : [
-          ...state.evolution.swarm!.batches.filter((b) => b.host === source.catalog_id),
+          ...state.evolution.swarm.batches.filter(b => b.host === source.catalog_id),
           ...externalArray(seed, catalog, source),
         ];
   const sight = field
@@ -224,8 +237,8 @@ function takeSample(
       : directionLocal;
   const emissionAge = field ? sourceYear + shared!.source_age_offset : sourceYear;
   const planet = galacticStar
-    ? (galacticStar.planet ?? planetForStar('galactic-planet-v1', galacticStar.catalog_id))
-    : planetForStar(field?.frame_seed ?? seed, field?.host ?? source.catalog_id);
+    ? (galacticStar.planet ?? planetForStar('galactic-planet-v1', galacticStar.catalog_id, galacticStar.spectral_type))
+    : planetForStar(field?.frame_seed ?? seed, field?.host ?? source.catalog_id, source.spectral_type);
   const transit = transitDepths(planet, source.spectral_type, sight, emissionAge);
   const radiation = galacticStar
     ? galacticStarSignature(galacticStar, emissionAge)
@@ -239,12 +252,24 @@ function takeSample(
   const luminosity = galacticStar ? galacticStar.luminosity_solar : stellarLuminosity(source.spectral_type);
   const nominal = luminosity / distance ** 2;
   const baseline = nominal * (0.8 + 0.4 * uniform(sky));
-  const opticalFlux = baseline * Math.exp(-0.0005 * distance);
+  // Sightline dust extinction: midplane sightlines suffer higher dust column than high-latitude halo sightlines,
+  // and active Giant Molecular Cloud passage adds real wavelength-dependent reddening (optical > mid-IR > far-IR).
+  const gmcExtraExt = activeExtinctionDelta(state.hazards, now);
+  let diskPathFactor = 1;
+  if (galacticStar && distance > 20 && state.sector_env) {
+    const zMid = Math.abs(0.5 * (state.sector_env.z_ly + galacticStar.galactic_pos_vec3[2]));
+    diskPathFactor = 0.25 + 0.75 / (1 + zMid / 750);
+  }
+  const opticalExt = 0.0005 * diskPathFactor + gmcExtraExt;
+  const opticalFlux = baseline * Math.exp(-opticalExt * distance);
   const natural = 1 + 0.004 * Math.cos(2 * Math.PI * (emissionAge / (0.3 + uniform(sky)) + uniform(sky)));
-  const lv = local ? state.evolution.tech_levels_5.obs : job.level;
-  const integration = local ? telescopeStatus(state.observation, state.evolution, now)!.eta_int : 1;
-  const gain = local ? capabilityMultiplier(state.evolution.capability_points?.information) : 1;
-  const sigma = (0.002 * Math.sqrt(nominal)) / (4 ** (lv - 1) * gain * Math.sqrt(power) * (0.5 + integration));
+  const lv = local ? Math.max(1, currentObservatoryTier(state.evolution)) : job.level;
+  const gain = local ? capabilityMultiplier(state.evolution.capability_points.information) : 1;
+  const apertureGain = 4 ** (lv - 1) * gain * Math.sqrt(power);
+  const shotSigma = (0.002 * Math.sqrt(nominal)) / apertureGain;
+  // Physical galactic sky background noise floor in quadrature so ultra-faint targets drown naturally.
+  const bgFloorSigma = 1e-11 / apertureGain;
+  const sigma = Math.hypot(shotSigma, bgFloorSigma);
   const rng = { rng_state: hashSeed(JSON.stringify([seed, job.target, job.station, now])) };
   const noise = () => Math.sqrt(-2 * Math.log(uniform(rng))) * Math.cos(2 * Math.PI * uniform(rng));
   const continuum = opticalFlux * natural * radiation.optical * (1 - transit.optical);
@@ -259,7 +284,6 @@ function takeSample(
   };
   if (job.band === 'spectrum') sample.spectrum = null;
   if (job.band === 'spectrum' && continuum > 5 * sigma) {
-    // Differential depth against adjacent continuum, with independent band-pair errors.
     const sigmaPpm = ((2 * sigma) / continuum) * 1e6;
     const scale = 1e6 / (1 - transit.optical);
     sample.spectrum = {
@@ -271,21 +295,15 @@ function takeSample(
   if (job.band === 'mid' || job.band === 'far') {
     sample.ir_band = job.band;
     sample.ir_sigma = sigma * 1.5;
-    const isOwnCore = !field && !galacticStar && source.catalog_id === job.core;
-    const irMult = field
-      ? stealthHeatMultiplierAt(shared?.stealth, emissionAge, sight)
-      : isOwnCore
-        ? stealthHeatMultiplierAt(state.stealth, emissionAge, sight)
-        : { mid: 1, far: 1 };
-    sample.infrared =
-      baseline *
-        Math.exp(-(job.band === 'mid' ? 0.0002 : 0.00004) * distance) *
-        radiation[job.band] *
-        irMult[job.band] +
-      sample.ir_sigma * noise();
+    const irExt =
+      job.band === 'mid'
+        ? 0.0002 * diskPathFactor + 0.35 * gmcExtraExt
+        : 0.00004 * diskPathFactor + 0.08 * gmcExtraExt;
+    sample.infrared = baseline * Math.exp(-irExt * distance) * radiation[job.band] + sample.ir_sigma * noise();
   }
   return sample;
 }
+
 export function settlePhotometry(state: SimulationState, catalog: PublicCatalog, shared?: SharedStarlight) {
   const log = state.photometry;
   if (!log) return false;
@@ -303,14 +321,23 @@ export function settlePhotometry(state: SimulationState, catalog: PublicCatalog,
     else job.next_ms += job.step_ms;
     changed = true;
   }
-  if (log.pending.some((packet) => packet.due <= now)) {
-    for (const packet of log.pending) if (packet.due <= now && packet.to === core) log.samples.push(packet.sample);
+  if (log.pending.some(packet => packet.due <= now)) {
+    for (const packet of log.pending) {
+      if (packet.due <= now && packet.to === core) {
+        log.samples.push(packet.sample);
+        const spec = packet.sample.spectrum;
+        if (spec && (spec.oxygen_ppm > 3 * spec.sigma_ppm || spec.water_ppm > 3 * spec.sigma_ppm)) {
+          unlockAchievement(state.beacon, 'biosignature_spectrum', now / 1000);
+        }
+      }
+    }
     log.samples = log.samples.slice(-512);
-    log.pending = log.pending.filter((packet) => packet.due > now);
+    log.pending = log.pending.filter(packet => packet.due > now);
     changed = true;
   }
   return changed;
 }
+
 export function projectCampaign(state: SimulationState) {
   const job = state.photometry?.campaign;
   if (!job) return null;

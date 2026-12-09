@@ -7,10 +7,10 @@ import {
 } from '@stars/contracts';
 import {
   SimError, acceptCommand, advanceSimulation, createCivilization,
-  projectSeat, publicCatalog, restoreSimulation,
+  migrateLegacySnapshotToV12, projectSeat, publicCatalog,
 } from '@stars/sim-core';
 
-const STORAGE_KEY = 'stars.local_seat.v1';
+const STORAGE_KEY = 'stars.local_seat.v2';
 const LOCAL_SUBJECT_ID = '00000000-0000-4000-8000-000000000099';
 const LOCAL_PRINCIPAL = {
   kind: 'human' as const,
@@ -59,9 +59,13 @@ function ensureRuntime(): LocalRuntime {
         previous_extinction?: unknown;
       };
       if (typeof parsed.anchor_real_ms === 'number' && Number.isFinite(parsed.anchor_real_ms) && parsed.simulation) {
-        const state = restoreSimulation(parsed.simulation);
-        const previous_extinction = archivedExtinctionSchema.optional().parse(parsed.previous_extinction);
+        const { state, migrated } = migrateLegacySnapshotToV12(parsed.simulation);
+        const parsedExtinction = parsed.previous_extinction !== undefined
+          ? archivedExtinctionSchema.safeParse(parsed.previous_extinction)
+          : undefined;
+        const previous_extinction = parsedExtinction?.success ? parsedExtinction.data : undefined;
         runtime = { anchor_real_ms: parsed.anchor_real_ms, state, ...(previous_extinction ? { previous_extinction } : {}) };
+        if (migrated) persist(runtime, true);
         return runtime;
       }
     }
@@ -196,14 +200,12 @@ export const localSeatTransport: ClientTransport = {
       if (!report.extinct) throw new RequestError('CIVILIZATION_NOT_EXTINCT', 409);
 
       const nextContext = { ...current.state.context, civ_gen: source + 1 };
-      const hadMonument = report.physical_remnants === 'gw_monument_lv4';
       receipts.clear();
       runtime = {
         anchor_real_ms: Date.now(),
         state: createCivilization({
           context: nextContext,
           seed: randomSeed(),
-          ...(hadMonument ? { predecessorMonument: { pos_vec3: [1850, -920, 310], source_id: `remnant:gw:gen-${source}` } } : {}),
         }),
         previous_extinction: { civ_gen: source, report },
       };

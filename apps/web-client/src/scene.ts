@@ -1049,8 +1049,6 @@ export class Observatory {
     const wfSig = (view['lightcone.wavefronts'] ?? []).map(w => `${w.event_id}:${w.kind}:${w.messenger_class}`).join(',');
     return [
       view.epoch_id, view.seat_id, view.civ_gen, coreId,
-      tel.stealth?.mode ?? 'none',
-      tel.operations?.monument_active ? 1 : 0,
       this.selected ?? '', this.mode, this.showDissipation ? 1 : 0, this.gridStep,
       nodeSig, linkSig, reqSig, expSig, wfSig,
     ].join('|');
@@ -1088,12 +1086,6 @@ export class Observatory {
       const cid = view['self.telemetry'].core_node_id ?? 'A';
       const anchor = this.catalog.find(s => s.catalog_id === cid) ?? this.catalog[0];
       if (anchor) this.origin.fromArray(anchor.local_pos_vec3);
-
-      const stealthMode = view['self.telemetry'].stealth?.mode;
-      const nextEmcon = !!stealthMode && stealthMode !== 'none' && stealthMode !== 'vent_sink';
-      if (nextEmcon && !this.emconActive) this.emconStartMs = performance.now();
-      this.emconActive = nextEmcon;
-
       this.detectArrivalEvents(view);
     }
 
@@ -1264,7 +1256,7 @@ export class Observatory {
           this.animatedGlyphs.push({ object: outerTicks, rotSpeed: 0.14, phase });
         }
       }
-    } else if (status === 'detached_autonomous' || status === 'lost') {
+    } else if (status === 'detached_autonomous') {
       hasGlyph = true;
       const gapped = this.arc(radius, 35, 325, 52, isExpired ? color.ink3 : color.selfDim, isExpired, 0.85 * ageOpacity);
       group.add(gapped);
@@ -1272,9 +1264,6 @@ export class Observatory {
     } else if (status === 'destroyed') {
       hasGlyph = true;
       for (let q = 0; q < 4; q++) group.add(this.arc(radius, q * 90 + 12.5, q * 90 + 77.5, 14, color.ink3, false, 0.75 * ageOpacity));
-    } else if (status === 'seceded') {
-      hasGlyph = true;
-      group.add(this.arc(radius, 0, 360, 64, color.ink3, true, 0.65 * ageOpacity));
     } else if (requestStatus && requestStatus !== 'confirmed') {
       hasGlyph = true;
       const isTimeout = requestStatus === 'timeout';
@@ -1516,7 +1505,7 @@ export class Observatory {
       const status = report?.last_confirmed_status;
       const isCore = item.catalog_id === coreId;
       const confirmed = status === 'confirmed';
-      const tint = confirmed ? color.self : status === 'destroyed' || status === 'seceded' ? color.ink3 : color.star[item.spectral_type];
+      const tint = confirmed ? color.self : status === 'destroyed' ? color.ink3 : color.star[item.spectral_type];
       const { opacity: ageOpacity, expired } = this.reportFreshness(item, isCore);
 
       // Fine pinpoint stellar core so stars read as crisp optical points
@@ -1583,14 +1572,6 @@ export class Observatory {
 
       if (this.showDissipation) {
         this.grid.add(this.arc(6.6, 0, 360, 96, color.ink3, true, 0.45));
-      }
-      const stealth = this.view?.['self.telemetry'].stealth;
-      if (stealth && stealth.mode !== 'none' && stealth.mode !== 'vent_sink') {
-        this.route.add(this.arc(1.35, 0, 360, 64, color.ink3, true, 0.55));
-        this.route.add(this.arc(3.8, 0, 360, 80, color.thermal, false, 0.55));
-      }
-      if (this.view?.['self.telemetry'].operations?.monument_active) {
-        this.route.add(this.arc(5.2, 0, 360, 80, color.gw, false, 0.65));
       }
       const activeIds = new Set(network?.nodes.filter(node => node.last_confirmed_status === 'confirmed').map(node => node.node_id));
       let photonIdx = 0;

@@ -7,7 +7,6 @@ import {
   mechanicsReleaseSchema,
   type MechanicsConfig,
   type MechanicsRelease,
-  type RayType,
 } from '@stars/contracts';
 import { diffJsonPaths, type AdminApiClient } from './admin-api.js';
 import ReleaseHistoryDrawer from './ReleaseHistoryDrawer.vue';
@@ -24,25 +23,13 @@ const emit = defineEmits<{
 type DomainKey = keyof MechanicsConfig;
 
 const domains: Array<{ key: DomainKey; label: string; desc: string }> = [
-  { key: 'construction', label: '建设与基础设施', desc: '设施基准吨位、主网抢修备件、4 级科技基础工期与构件消耗。' },
-  { key: 'expedition', label: '远征与货运', desc: '货舱上限、年产能、参考载荷及每光年舰船损毁/建站风险率。' },
-  { key: 'stability', label: '稳定度 SDI', desc: '自毁泊松时钟拐点、危机触发阈值与延迟/冲击指数衰减周期。' },
-  { key: 'hazards', label: '天灾 B1–B4', desc: 'B1a 撞击基准频次、基础预警窗口、撞击损耗与 B4 参考通量。' },
-  { key: 'stealth', label: '隐匿与热沉', desc: '绝热热沉容量、主动排热倍率、过载速率、磁暴压制时长及电磁可见度。' },
-  { key: 'operations', label: '信标与打击', desc: '8 类信标/打击启用开关、解锁等级、冷却年数、热反冲及成就窗口。' },
-  { key: 'sentinel', label: 'L1 哨兵', desc: '离线设防宽限期、槽位冷却、高 SDI 触发线与热沉自动排热触发线。' },
-  { key: 'dyson', label: '戴森云热力学', desc: '恒星光度并网换算、轨道带高、簇角宽及安全轨道/散热下限。' },
-];
-
-const rayRowsMeta: Array<{ key: RayType; name: string; kind: '信标' | '打击' }> = [
-  { key: 'ping', name: '射电 PING (1.00c)', kind: '信标' },
-  { key: 'laser', name: '近红外激光 (1.00c)', kind: '信标' },
-  { key: 'decoy_probe', name: '亚光速诱饵 (0.25c)', kind: '信标' },
-  { key: 'kinetic_pulse', name: '动能脉冲 (0.50c)', kind: '打击' },
-  { key: 'rkv', name: '制导 RKV (0.85c)', kind: '打击' },
-  { key: 'berserker', name: '狂战机群 (0.25c)', kind: '打击' },
-  { key: 'dyson_beam', name: '尼科尔–戴森光束 (1.00c)', kind: '打击' },
-  { key: 'induce_grb', name: '诱导超新星 (1.00c)', kind: '打击' },
+  { key: 'construction', label: '建设与基础设施', desc: '能源/工坊基准吨位、观测台/防卫基准吨位、扩建世界耗材工期与主网抢修速度。' },
+  { key: 'expedition', label: '远征与货运', desc: '单库存上限、空间能力扩容系数、年产构件速率、参考载荷及每光年航行/建站风险率。' },
+  { key: 'stability', label: '稳定度与自治护航', desc: 'SDI 风险拐点（38%）、危机触发阈值、延迟/冲击衰减周期与过载自动转自治阈值。' },
+  { key: 'hazards', label: '宇宙天灾', desc: '小天体撞击频次、基础预警窗口、撞击/磁暴 SDI 冲击及近邻超新星参考通量。' },
+  { key: 'beacon', label: '和平射电信标', desc: '1.00c 光速问候信标发射冷却时间（模拟年）。' },
+  { key: 'dyson', label: '戴森云热力学', desc: '恒星光度并网换算、轨道带高、簇角宽及锁定热力学下限。' },
+  { key: 'propulsion', label: '亚光速推进范式', desc: '随空间与能源能力解锁更高亚光速巡航阶梯（严格 < c），并联动分子云星际介质冲刷损耗。' },
 ];
 
 const liveRelease = ref<MechanicsRelease | null>(null);
@@ -145,12 +132,12 @@ onMounted(() => { void load(); });
             <el-tag v-if="liveRelease" type="primary" effect="light" size="small" class="mono">线上 v{{ liveRelease.revision }}</el-tag>
             <el-tag v-if="pendingDiffCount > 0" type="warning" effect="dark" size="small">未发布改动 {{ pendingDiffCount }} 项</el-tag>
           </div>
-          <p>发布后立即热生效于服务端仿真核与指令校验；未发布时自动回退内置默认基线，兼容旧存档。</p>
+          <p>发布后立即热生效于服务端仿真核与指令校验；未发布时自动回退内置默认基线。</p>
         </div>
         <div class="toolbar-actions">
           <el-button :icon="Clock" :disabled="busy || !liveRelease" @click="historyOpen = true">版本历史 / Diff</el-button>
           <el-button :icon="Refresh" :disabled="busy" @click="load">重新载入</el-button>
-          <el-popconfirm title="确认将全部 8 个分类草稿重置为出厂默认？" @confirm="resetAll">
+          <el-popconfirm title="确认将全部 6 个分类草稿重置为出厂默认？" @confirm="resetAll">
             <template #reference>
               <el-button :icon="RefreshLeft" :disabled="busy">重置全部</el-button>
             </template>
@@ -181,63 +168,71 @@ onMounted(() => { void load(); });
         <!-- 1. Construction -->
         <el-form v-if="d.key === 'construction'" label-position="top">
           <el-row :gutter="18">
-            <el-col :xs="24" :md="12">
+            <el-col :xs="24" :md="8">
               <el-form-item>
                 <template #label>
-                  <span>设施基准吨位 (t) <code class="field-key">facility_reference_t</code></span>
+                  <span>生产设施基准吨位 (t) <code class="field-key">facility_reference_t</code></span>
                   <el-tag v-if="isModified('construction', 'facility_reference_t', draft.construction.facility_reference_t)" size="small" type="warning">已改动</el-tag>
                 </template>
                 <el-input-number v-model="draft.construction.facility_reference_t" :min="1" :max="1000" :step="1" controls-position="right" style="width: 100%" />
-                <div class="field-help">默认 {{ DEFAULT_MECHANICS.construction.facility_reference_t }} t · 能源站/工坊新建默认扩建规模与负载基准</div>
+                <div class="field-help">默认 {{ DEFAULT_MECHANICS.construction.facility_reference_t }} t · 能源站/工坊默认扩建规模</div>
               </el-form-item>
             </el-col>
-            <el-col :xs="24" :md="12">
+            <el-col :xs="24" :md="8">
               <el-form-item>
                 <template #label>
-                  <span>单次撞击主网备件需求 (t) <code class="field-key">grid_parts_per_impact_t</code></span>
-                  <el-tag v-if="isModified('construction', 'grid_parts_per_impact_t', draft.construction.grid_parts_per_impact_t)" size="small" type="warning">已改动</el-tag>
+                  <span>仪器设施基准吨位 (t) <code class="field-key">instrument_reference_t</code></span>
+                  <el-tag v-if="isModified('construction', 'instrument_reference_t', draft.construction.instrument_reference_t)" size="small" type="warning">已改动</el-tag>
                 </template>
+                <el-input-number v-model="draft.construction.instrument_reference_t" :min="1" :max="1000" :step="1" controls-position="right" style="width: 100%" />
+                <div class="field-help">默认 {{ DEFAULT_MECHANICS.construction.instrument_reference_t }} t · 深空观测台/行星防卫阵列启建门槛</div>
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :md="8">
+              <el-form-item>
+                <template #label>
+                  <span>扩建栖居世界耗材 (t) <code class="field-key">world_up_materials_t</code></span>
+                </template>
+                <el-input-number v-model="draft.construction.world_up_materials_t" :min="1" :max="1000" :step="1" controls-position="right" style="width: 100%" />
+                <div class="field-help">默认 {{ DEFAULT_MECHANICS.construction.world_up_materials_t }} t</div>
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :md="8">
+              <el-form-item>
+                <template #label><span>扩建栖居世界工期 (模拟年) <code class="field-key">world_up_years</code></span></template>
+                <el-input-number v-model="draft.construction.world_up_years" :min="1" :max="1000" :step="1" controls-position="right" style="width: 100%" />
+                <div class="field-help">默认 {{ DEFAULT_MECHANICS.construction.world_up_years }} 年</div>
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :md="8">
+              <el-form-item>
+                <template #label><span>撞击主网抢修耗材 (t) <code class="field-key">grid_parts_per_impact_t</code></span></template>
                 <el-input-number v-model="draft.construction.grid_parts_per_impact_t" :min="0" :max="500" :step="0.5" controls-position="right" style="width: 100%" />
-                <div class="field-help">默认 {{ DEFAULT_MECHANICS.construction.grid_parts_per_impact_t }} t · B1a 断电优先动用维修储备</div>
+                <div class="field-help">默认 {{ DEFAULT_MECHANICS.construction.grid_parts_per_impact_t }} t</div>
               </el-form-item>
             </el-col>
             <el-col :xs="24" :md="8">
               <el-form-item>
-                <template #label><span>初始采矿能源占比 <code class="field-key">base_extraction_share</code></span></template>
-                <el-input-number v-model="draft.construction.base_extraction_share" :min="0" :max="1" :step="0.05" :precision="2" controls-position="right" style="width: 100%" />
-                <div class="field-help">默认 {{ DEFAULT_MECHANICS.construction.base_extraction_share }}</div>
-              </el-form-item>
-            </el-col>
-            <el-col :xs="24" :md="8">
-              <el-form-item>
-                <template #label><span>原料仓容量上限 (t) <code class="field-key">raw_capacity_t</code></span></template>
-                <el-input-number v-model="draft.construction.raw_capacity_t" :min="1" :max="10000" :step="5" controls-position="right" style="width: 100%" />
-                <div class="field-help">默认 {{ DEFAULT_MECHANICS.construction.raw_capacity_t }} t</div>
-              </el-form-item>
-            </el-col>
-            <el-col :xs="24" :md="8">
-              <el-form-item>
-                <template #label><span>缺件翻修工期 (年/t) <code class="field-key">rebuild_years_per_t</code></span></template>
+                <template #label><span>缺料抢修折算工期 (年/t) <code class="field-key">rebuild_years_per_t</code></span></template>
                 <el-input-number v-model="draft.construction.rebuild_years_per_t" :min="0.05" :max="100" :step="0.1" :precision="2" controls-position="right" style="width: 100%" />
                 <div class="field-help">默认 {{ DEFAULT_MECHANICS.construction.rebuild_years_per_t }} 年/吨</div>
               </el-form-item>
             </el-col>
-          </el-row>
-
-          <el-divider content-position="left">科技 1–4 级工期与耗材曲线</el-divider>
-          <el-row :gutter="14">
-            <el-col v-for="lv in 4" :key="`ty-${lv}`" :xs="12" :md="6">
-              <el-form-item :label="`Lv.${lv} 基础工期（模拟年）`">
-                <el-input-number v-model="draft.construction.tech_years[lv - 1]" :min="1" :max="2000" controls-position="right" style="width: 100%" />
-                <div class="field-help">默认 {{ DEFAULT_MECHANICS.construction.tech_years[lv - 1] }} 年</div>
+            <el-col :xs="24" :md="8">
+              <el-form-item label="启用单行星表壳资源边界">
+                <el-switch v-model="draft.construction.planetary_depletion_enabled" active-text="已启用（扩建轨道工业解锁）" inactive-text="关闭" />
               </el-form-item>
             </el-col>
-          </el-row>
-          <el-row :gutter="14">
-            <el-col v-for="lv in 4" :key="`tm-${lv}`" :xs="12" :md="6">
-              <el-form-item :label="`Lv.${lv} 构件消耗（吨）`">
-                <el-input-number v-model="draft.construction.tech_materials_t[lv - 1]" :min="1" :max="5000" controls-position="right" style="width: 100%" />
-                <div class="field-help">默认 {{ DEFAULT_MECHANICS.construction.tech_materials_t[lv - 1] }} t</div>
+            <el-col :xs="24" :md="8">
+              <el-form-item label="单行星易采表壳储量门槛 (t)">
+                <el-input-number v-model="draft.construction.crustal_reserve_t" :disabled="!draft.construction.planetary_depletion_enabled" :min="20" :max="10000" controls-position="right" style="width: 100%" />
+                <div class="field-help">单世界总装机超此值后开采效率衰减 · 默认 {{ DEFAULT_MECHANICS.construction.crustal_reserve_t }} t</div>
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :md="8">
+              <el-form-item label="单行星开采衰减下限比例">
+                <el-input-number v-model="draft.construction.depletion_floor_ratio" :disabled="!draft.construction.planetary_depletion_enabled" :min="0.1" :max="1" :step="0.05" :precision="2" controls-position="right" style="width: 100%" />
+                <div class="field-help">推进 world_up (≥2 世界) 后立即恢复 100% · 默认 {{ DEFAULT_MECHANICS.construction.depletion_floor_ratio }}</div>
               </el-form-item>
             </el-col>
           </el-row>
@@ -247,13 +242,19 @@ onMounted(() => { void load(); });
         <el-form v-else-if="d.key === 'expedition'" label-position="top">
           <el-row :gutter="18">
             <el-col :xs="24" :md="8">
-              <el-form-item label="货舱最大库存 (t)">
+              <el-form-item label="母星基础构件仓上限 (t)">
                 <el-input-number v-model="draft.expedition.freight_capacity_t" :min="1" :max="10000" controls-position="right" style="width: 100%" />
                 <div class="field-help">freight_capacity_t · 默认 {{ DEFAULT_MECHANICS.expedition.freight_capacity_t }} t</div>
               </el-form-item>
             </el-col>
             <el-col :xs="24" :md="8">
-              <el-form-item label="据点年货运产出 (t/yr)">
+              <el-form-item label="每点「空间」能力扩容 (t)">
+                <el-input-number v-model="draft.expedition.space_capacity_per_point_t" :min="0" :max="500" :step="0.5" controls-position="right" style="width: 100%" />
+                <div class="field-help">space_capacity_per_point_t · 默认 +{{ DEFAULT_MECHANICS.expedition.space_capacity_per_point_t }} t/点</div>
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :md="8">
+              <el-form-item label="标准工坊年产构件 (t/yr)">
                 <el-input-number v-model="draft.expedition.freight_t_per_year" :min="0.01" :max="1000" :step="0.1" :precision="2" controls-position="right" style="width: 100%" />
                 <div class="field-help">freight_t_per_year · 默认 {{ DEFAULT_MECHANICS.expedition.freight_t_per_year }} t/年</div>
               </el-form-item>
@@ -264,14 +265,14 @@ onMounted(() => { void load(); });
                 <div class="field-help">reference_payload_t · 默认 {{ DEFAULT_MECHANICS.expedition.reference_payload_t }} t</div>
               </el-form-item>
             </el-col>
-            <el-col :xs="24" :md="12">
-              <el-form-item label="舰船每光年损毁率">
+            <el-col :xs="24" :md="8">
+              <el-form-item label="舰船每光年损毁基准率">
                 <el-input-number v-model="draft.expedition.ship_loss_rate_per_ly" :min="0" :max="1" :step="0.001" :precision="4" controls-position="right" style="width: 100%" />
                 <div class="field-help">ship_loss_rate_per_ly · 默认 {{ DEFAULT_MECHANICS.expedition.ship_loss_rate_per_ly }}</div>
               </el-form-item>
             </el-col>
-            <el-col :xs="24" :md="12">
-              <el-form-item label="工程每光年失败基准率">
+            <el-col :xs="24" :md="8">
+              <el-form-item label="建站每光年风险基准率">
                 <el-input-number v-model="draft.expedition.work_hazard_rate_per_ly" :min="0" :max="1" :step="0.001" :precision="4" controls-position="right" style="width: 100%" />
                 <div class="field-help">work_hazard_rate_per_ly · 默认 {{ DEFAULT_MECHANICS.expedition.work_hazard_rate_per_ly }}</div>
               </el-form-item>
@@ -282,22 +283,28 @@ onMounted(() => { void load(); });
         <!-- 3. Stability -->
         <el-form v-else-if="d.key === 'stability'" label-position="top">
           <el-row :gutter="18">
-            <el-col :xs="24" :md="8">
-              <el-form-item label="低 SDI 拐点致命年率">
+            <el-col :xs="24" :md="6">
+              <el-form-item label="拐点处致命基准年率">
                 <el-input-number v-model="draft.stability.fatal_low_rate" :min="0" :max="1" :step="0.0001" :precision="5" controls-position="right" style="width: 100%" />
-                <div class="field-help">fatal_low_rate · 默认 {{ DEFAULT_MECHANICS.stability.fatal_low_rate }}</div>
+                <div class="field-help">默认 {{ DEFAULT_MECHANICS.stability.fatal_low_rate }}（拐点以下为 0）</div>
               </el-form-item>
             </el-col>
-            <el-col :xs="24" :md="8">
+            <el-col :xs="24" :md="6">
               <el-form-item label="SDI 风险拐点（0–1）">
                 <el-input-number v-model="draft.stability.fatal_knee_sdi" :min="0.05" :max="0.95" :step="0.01" :precision="2" controls-position="right" style="width: 100%" />
-                <div class="field-help">fatal_knee_sdi · 默认 {{ DEFAULT_MECHANICS.stability.fatal_knee_sdi }}（38% 刻度线）</div>
+                <div class="field-help">默认 {{ DEFAULT_MECHANICS.stability.fatal_knee_sdi }}（38% 刻度线）</div>
               </el-form-item>
             </el-col>
-            <el-col :xs="24" :md="8">
+            <el-col :xs="24" :md="6">
               <el-form-item label="高 SDI 二次加速系数">
                 <el-input-number v-model="draft.stability.fatal_high_coeff" :min="0" :max="10" :step="0.01" :precision="3" controls-position="right" style="width: 100%" />
-                <div class="field-help">fatal_high_coeff · 默认 {{ DEFAULT_MECHANICS.stability.fatal_high_coeff }}</div>
+                <div class="field-help">默认 {{ DEFAULT_MECHANICS.stability.fatal_high_coeff }}</div>
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :md="6">
+              <el-form-item label="过载自动转自治阈值 (%)">
+                <el-input-number v-model="draft.stability.auto_detach_sdi_threshold" :min="10" :max="100" :step="1" controls-position="right" style="width: 100%" />
+                <div class="field-help">默认 {{ DEFAULT_MECHANICS.stability.auto_detach_sdi_threshold }}%</div>
               </el-form-item>
             </el-col>
             <el-col :xs="24" :md="6">
@@ -331,183 +338,52 @@ onMounted(() => { void load(); });
         <el-form v-else-if="d.key === 'hazards'" label-position="top">
           <el-row :gutter="18">
             <el-col :xs="24" :md="8">
-              <el-form-item label="B1a 区域撞击频次 (/千年)">
-                <el-input-number v-model="draft.hazards.b1a_rate_per_1000yr" :min="0" :max="100" :step="0.01" :precision="3" controls-position="right" style="width: 100%" />
-                <div class="field-help">默认 {{ DEFAULT_MECHANICS.hazards.b1a_rate_per_1000yr }} 次/千年</div>
+              <el-form-item label="小天体撞击基准频次 (/千年)">
+                <el-input-number v-model="draft.hazards.impact_rate_per_1000yr" :min="0" :max="100" :step="0.01" :precision="3" controls-position="right" style="width: 100%" />
+                <div class="field-help">默认 {{ DEFAULT_MECHANICS.hazards.impact_rate_per_1000yr }} 次/千年</div>
               </el-form-item>
             </el-col>
             <el-col :xs="24" :md="8">
-              <el-form-item label="B1 基础预警窗口 (模拟年)">
-                <el-input-number v-model="draft.hazards.b1_base_warning_years" :min="1" :max="500" controls-position="right" style="width: 100%" />
-                <div class="field-help">默认 {{ DEFAULT_MECHANICS.hazards.b1_base_warning_years }} 年</div>
+              <el-form-item label="撞击基础预警窗口 (模拟年)">
+                <el-input-number v-model="draft.hazards.impact_base_warning_years" :min="1" :max="500" controls-position="right" style="width: 100%" />
+                <div class="field-help">默认 {{ DEFAULT_MECHANICS.hazards.impact_base_warning_years }} 年</div>
               </el-form-item>
             </el-col>
             <el-col :xs="24" :md="8">
-              <el-form-item label="B4 参考致死通量 (J/m²)">
-                <el-input-number v-model="draft.hazards.b4_fluence_ref_j_m2" :min="1000" :max="1e15" :step="1000000" controls-position="right" style="width: 100%" />
-                <div class="field-help">默认 {{ DEFAULT_MECHANICS.hazards.b4_fluence_ref_j_m2.toExponential(1) }}</div>
+              <el-form-item label="近邻超新星参考电离通量 (J/m²) [客观物理只读]">
+                <el-input-number :model-value="DEFAULT_MECHANICS.hazards.supernova_fluence_ref_j_m2" disabled controls-position="right" style="width: 100%" />
+                <div class="field-help">客观天体物理常量（1.0e5 J/m² @ 25 ly），已锁定不可修改</div>
               </el-form-item>
             </el-col>
             <el-col :xs="24" :md="12">
-              <el-form-item label="B1a 基准 K 值损伤">
-                <el-input-number v-model="draft.hazards.b1a_damage_k_base" :min="0" :max="1" :step="0.005" :precision="4" controls-position="right" style="width: 100%" />
-                <div class="field-help">默认 {{ DEFAULT_MECHANICS.hazards.b1a_damage_k_base }}</div>
+              <el-form-item label="撞击基准 SDI 冲击脉冲">
+                <el-input-number v-model="draft.hazards.impact_sdi_pulse_base" :min="0" :max="1" :step="0.01" :precision="3" controls-position="right" style="width: 100%" />
+                <div class="field-help">默认 {{ DEFAULT_MECHANICS.hazards.impact_sdi_pulse_base }}</div>
               </el-form-item>
             </el-col>
             <el-col :xs="24" :md="12">
-              <el-form-item label="B1a 基准 SDI 冲击脉冲">
-                <el-input-number v-model="draft.hazards.b1a_sdi_pulse_base" :min="0" :max="1" :step="0.01" :precision="3" controls-position="right" style="width: 100%" />
-                <div class="field-help">默认 {{ DEFAULT_MECHANICS.hazards.b1a_sdi_pulse_base }}</div>
+              <el-form-item label="恒星磁暴基准 SDI 冲击脉冲">
+                <el-input-number v-model="draft.hazards.storm_sdi_pulse_base" :min="0" :max="1" :step="0.01" :precision="3" controls-position="right" style="width: 100%" />
+                <div class="field-help">默认 {{ DEFAULT_MECHANICS.hazards.storm_sdi_pulse_base }}</div>
               </el-form-item>
             </el-col>
           </el-row>
         </el-form>
 
-        <!-- 5. Stealth -->
-        <el-form v-else-if="d.key === 'stealth'" label-position="top">
-          <el-row :gutter="18">
-            <el-col :xs="24" :md="8">
-              <el-form-item label="热沉满蓄标称年限 (年)">
-                <el-input-number v-model="draft.stealth.heat_sink_years" :min="1" :max="5000" controls-position="right" style="width: 100%" />
-                <div class="field-help">默认 {{ DEFAULT_MECHANICS.stealth.heat_sink_years }} 年</div>
-              </el-form-item>
-            </el-col>
-            <el-col :xs="24" :md="8">
-              <el-form-item label="热沉捕获比例">
-                <el-input-number v-model="draft.stealth.heat_sink_fill_frac" :min="0.05" :max="1" :step="0.001" :precision="4" controls-position="right" style="width: 100%" />
-                <div class="field-help">默认 {{ DEFAULT_MECHANICS.stealth.heat_sink_fill_frac }}</div>
-              </el-form-item>
-            </el-col>
-            <el-col :xs="24" :md="8">
-              <el-form-item label="主动排热净倍率">
-                <el-input-number v-model="draft.stealth.heat_vent_net_factor" :min="0.1" :max="100" :step="0.1" :precision="2" controls-position="right" style="width: 100%" />
-                <div class="field-help">默认 {{ DEFAULT_MECHANICS.stealth.heat_vent_net_factor }}×（44.73 年净排）</div>
-              </el-form-item>
-            </el-col>
-            <el-col :xs="24" :md="12">
-              <el-form-item label="满蓄后过载增速 (百分点/年)">
-                <el-input-number v-model="draft.stealth.heat_overload_pct_per_yr" :min="0" :max="100" :step="0.1" :precision="2" controls-position="right" style="width: 100%" />
-                <div class="field-help">默认 +{{ DEFAULT_MECHANICS.stealth.heat_overload_pct_per_yr }}%/年</div>
-              </el-form-item>
-            </el-col>
-            <el-col :xs="24" :md="12">
-              <el-form-item label="B3 磁暴压制隐匿时长 (年)">
-                <el-input-number v-model="draft.stealth.suppress_duration_years" :min="0" :max="1000" controls-position="right" style="width: 100%" />
-                <div class="field-help">默认 {{ DEFAULT_MECHANICS.stealth.suppress_duration_years }} 模拟年</div>
-              </el-form-item>
-            </el-col>
-          </el-row>
-
-          <el-divider content-position="left">各姿态电磁 / 红外可见度倍率</el-divider>
-          <el-row :gutter="14">
-            <el-col :xs="12" :md="8">
-              <el-form-item label="EMCON (Lv.1)"><el-input-number v-model="draft.stealth.em_visibility.emcon" :min="0.00001" :max="10" :step="0.01" :precision="4" controls-position="right" style="width: 100%" /></el-form-item>
-            </el-col>
-            <el-col :xs="12" :md="8">
-              <el-form-item label="半球前向 (Lv.2)"><el-input-number v-model="draft.stealth.em_visibility.hemisphere_front" :min="0.00001" :max="10" :step="0.01" :precision="4" controls-position="right" style="width: 100%" /></el-form-item>
-            </el-col>
-            <el-col :xs="12" :md="8">
-              <el-form-item label="半球背向 (Lv.2)"><el-input-number v-model="draft.stealth.em_visibility.hemisphere_back" :min="0.00001" :max="20" :step="0.05" :precision="3" controls-position="right" style="width: 100%" /></el-form-item>
-            </el-col>
-            <el-col :xs="12" :md="8">
-              <el-form-item label="绝热热沉 (Lv.3)"><el-input-number v-model="draft.stealth.em_visibility.heat_sink" :min="0.00001" :max="10" :step="0.001" :precision="4" controls-position="right" style="width: 100%" /></el-form-item>
-            </el-col>
-            <el-col :xs="12" :md="8">
-              <el-form-item label="主动排热 (Lv.3)"><el-input-number v-model="draft.stealth.em_visibility.vent_sink" :min="0.00001" :max="50" :step="0.1" :precision="2" controls-position="right" style="width: 100%" /></el-form-item>
-            </el-col>
-            <el-col :xs="12" :md="8">
-              <el-form-item label="冷尘拟态 (Lv.4)"><el-input-number v-model="draft.stealth.em_visibility.blackbody_mimic" :min="0.000001" :max="10" :step="0.0001" :precision="5" controls-position="right" style="width: 100%" /></el-form-item>
-            </el-col>
-          </el-row>
-        </el-form>
-
-        <!-- 6. Operations -->
-        <div v-else-if="d.key === 'operations'">
-          <el-form label-position="top">
-            <el-row :gutter="18">
-              <el-col :xs="24" :md="12">
-                <el-form-item label="波壳潜伏者达标时长 (模拟年)">
-                  <el-input-number v-model="draft.operations.lurk_achievement_years" :min="1" :max="500" controls-position="right" style="width: 100%" />
-                  <div class="field-help">默认 {{ DEFAULT_MECHANICS.operations.lurk_achievement_years }} 年</div>
-                </el-form-item>
-              </el-col>
-              <el-col :xs="24" :md="12">
-                <el-form-item label="方舟加减速羽流暴露期 (模拟年)">
-                  <el-input-number v-model="draft.operations.migration_plume_years" :min="1" :max="200" controls-position="right" style="width: 100%" />
-                  <div class="field-help">默认 {{ DEFAULT_MECHANICS.operations.migration_plume_years }} 年</div>
-                </el-form-item>
-              </el-col>
-            </el-row>
-          </el-form>
-
-          <el-divider content-position="left">8 类定向信标与相对论打击参数矩阵</el-divider>
-          <el-table :data="rayRowsMeta" border stripe style="width: 100%">
-            <el-table-column label="载荷类型" min-width="200">
-              <template #default="{ row }">
-                <strong>{{ row.name }}</strong>
-                <div><code class="field-key">{{ row.key }}</code></div>
-              </template>
-            </el-table-column>
-            <el-table-column label="分类" width="90" align="center">
-              <template #default="{ row }">
-                <el-tag :type="row.kind === '信标' ? 'primary' : 'danger'" size="small">{{ row.kind }}</el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="运行态启用" width="110" align="center">
-              <template #default="{ row }">
-                <el-switch v-model="draft.operations.rays[row.key as RayType].enabled" />
-              </template>
-            </el-table-column>
-            <el-table-column label="最低科技等级" width="150" align="center">
-              <template #default="{ row }">
-                <el-input-number v-model="draft.operations.rays[row.key as RayType].min_level" :min="1" :max="4" size="small" controls-position="right" style="width: 105px" />
-              </template>
-            </el-table-column>
-            <el-table-column label="冷却（模拟年）" width="160" align="center">
-              <template #default="{ row }">
-                <el-input-number v-model="draft.operations.rays[row.key as RayType].cd_years" :min="0" :max="10000" size="small" controls-position="right" style="width: 115px" />
-              </template>
-            </el-table-column>
-            <el-table-column label="热反冲（模拟年）" width="160" align="center">
-              <template #default="{ row }">
-                <el-input-number v-model="draft.operations.rays[row.key as RayType].recoil_years" :min="0" :max="1000" size="small" controls-position="right" style="width: 115px" />
-              </template>
-            </el-table-column>
-          </el-table>
-        </div>
-
-        <!-- 7. Sentinel -->
-        <el-form v-else-if="d.key === 'sentinel'" label-position="top">
+        <!-- 5. Beacon -->
+        <el-form v-else-if="d.key === 'beacon'" label-position="top">
           <el-row :gutter="18">
             <el-col :xs="24" :md="12">
-              <el-form-item label="离线自动设防宽限期 (现实秒)">
-                <el-input-number v-model="draft.sentinel.grace_period_real_s" :min="0" :max="3600" controls-position="right" style="width: 100%" />
-                <div class="field-help">grace_period_real_s · 默认 {{ DEFAULT_MECHANICS.sentinel.grace_period_real_s }} 秒</div>
-              </el-form-item>
-            </el-col>
-            <el-col :xs="24" :md="12">
-              <el-form-item label="单槽触发冷却 (现实秒)">
-                <el-input-number v-model="draft.sentinel.slot_cooldown_real_s" :min="0" :max="3600" controls-position="right" style="width: 100%" />
-                <div class="field-help">slot_cooldown_real_s · 默认 {{ DEFAULT_MECHANICS.sentinel.slot_cooldown_real_s }} 秒</div>
-              </el-form-item>
-            </el-col>
-            <el-col :xs="24" :md="12">
-              <el-form-item label="高 SDI 哨兵触发阈值 (%)">
-                <el-input-number v-model="draft.sentinel.sdi_trigger_threshold" :min="10" :max="100" controls-position="right" style="width: 100%" />
-                <div class="field-help">sdi_trigger_threshold · 默认 {{ DEFAULT_MECHANICS.sentinel.sdi_trigger_threshold }}%</div>
-              </el-form-item>
-            </el-col>
-            <el-col :xs="24" :md="12">
-              <el-form-item label="热沉自动排热触发阈值 (%)">
-                <el-input-number v-model="draft.sentinel.heat_sink_trigger_pct" :min="10" :max="100" controls-position="right" style="width: 100%" />
-                <div class="field-help">heat_sink_trigger_pct · 默认 {{ DEFAULT_MECHANICS.sentinel.heat_sink_trigger_pct }}%</div>
+              <el-form-item label="1.00c 问候信标冷却时长 (模拟年)">
+                <el-input-number v-model="draft.beacon.ping_cooldown_years" :min="0" :max="1000" :step="0.5" :precision="1" controls-position="right" style="width: 100%" />
+                <div class="field-help">ping_cooldown_years · 默认 {{ DEFAULT_MECHANICS.beacon.ping_cooldown_years }} 模拟年</div>
               </el-form-item>
             </el-col>
           </el-row>
         </el-form>
 
-        <!-- 8. Dyson -->
-        <el-form v-else label-position="top">
+        <!-- 6. Dyson -->
+        <el-form v-else-if="d.key === 'dyson'" label-position="top">
           <el-row :gutter="18">
             <el-col :xs="24" :md="8">
               <el-form-item label="太阳光度并网换算系数">
@@ -528,18 +404,60 @@ onMounted(() => { void load(); });
               </el-form-item>
             </el-col>
             <el-col :xs="24" :md="12">
-              <el-form-item label="最低安全轨道下限 (AU)">
-                <el-input-number v-model="draft.dyson.min_orbit_au_floor" :min="0.05" :max="4" :step="0.05" :precision="2" controls-position="right" style="width: 100%" />
-                <div class="field-help">默认 {{ DEFAULT_MECHANICS.dyson.min_orbit_au_floor }} AU</div>
+              <el-form-item label="最低安全轨道下限 (AU) [热力学只读]">
+                <el-input-number :model-value="DEFAULT_MECHANICS.dyson.min_orbit_au_floor" disabled controls-position="right" style="width: 100%" />
+                <div class="field-help">基于 1,200 K 结构黑体平衡极限计算，已锁定不可修改</div>
               </el-form-item>
             </el-col>
             <el-col :xs="24" :md="12">
-              <el-form-item label="被动散热温度下限 (K)">
-                <el-input-number v-model="draft.dyson.min_radiator_k_floor" :min="10" :max="300" controls-position="right" style="width: 100%" />
-                <div class="field-help">默认 {{ DEFAULT_MECHANICS.dyson.min_radiator_k_floor }} K</div>
+              <el-form-item label="被动散热温度下限 (K) [热力学只读]">
+                <el-input-number :model-value="DEFAULT_MECHANICS.dyson.min_radiator_k_floor" disabled controls-position="right" style="width: 100%" />
+                <div class="field-help">多层遮阳被动热平衡物理底线（40 K），已锁定不可修改</div>
               </el-form-item>
             </el-col>
           </el-row>
+        </el-form>
+
+        <!-- 7. Sublight Propulsion -->
+        <el-form v-else label-position="top">
+          <el-row :gutter="18" style="margin-bottom: 12px">
+            <el-col :xs="24" :md="12">
+              <el-form-item label="启用多级亚光速推进演进（关闭则恒定 0.10c）">
+                <el-switch v-model="draft.propulsion.enabled" active-text="已启用" inactive-text="锁死基线 0.10c" />
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :md="12">
+              <el-form-item label="分子云穿越介质侵蚀敏感度">
+                <el-input-number v-model="draft.propulsion.gmc_erosion_sensitivity" :min="0" :max="1000" :step="10" controls-position="right" style="width: 100%" />
+                <div class="field-help">分子云穿越时船损倍率 = min(6, 1 + Δ消光 × 敏感度) · 默认 {{ DEFAULT_MECHANICS.propulsion.gmc_erosion_sensitivity }}</div>
+              </el-form-item>
+            </el-col>
+          </el-row>
+          <el-table :data="draft.propulsion.tiers" border stripe size="small">
+            <el-table-column prop="id" label="推进范式" width="165">
+              <template #default="{ row }"><code>{{ row.id }}</code></template>
+            </el-table-column>
+            <el-table-column label="巡航速度 (v/c, 严格 < c)" width="175">
+              <template #default="{ row }">
+                <el-input-number v-model="row.speed_c" :min="0.02" :max="0.85" :step="0.01" :precision="2" size="small" controls-position="right" style="width: 100%" />
+              </template>
+            </el-table-column>
+            <el-table-column label="所需「空间」能力点" width="160">
+              <template #default="{ row }">
+                <el-input-number v-model="row.min_space_points" :min="0" :max="10000" size="small" controls-position="right" style="width: 100%" />
+              </template>
+            </el-table-column>
+            <el-table-column label="所需「能源」能力点" width="160">
+              <template #default="{ row }">
+                <el-input-number v-model="row.min_energy_points" :min="0" :max="10000" size="small" controls-position="right" style="width: 100%" />
+              </template>
+            </el-table-column>
+            <el-table-column label="高速星际介质冲刷倍率">
+              <template #default="{ row }">
+                <el-input-number v-model="row.ism_erosion_mult" :min="0.5" :max="10" :step="0.05" :precision="2" size="small" controls-position="right" style="width: 100%" />
+              </template>
+            </el-table-column>
+          </el-table>
         </el-form>
       </el-tab-pane>
     </el-tabs>

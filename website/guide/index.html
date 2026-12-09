@@ -4,22 +4,22 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#05070B">
-  <meta name="description" content="了解《光锥之外》当前可玩的远征、建设与防灾，以及规划中的巡天和离线护航机制。">
+  <meta name="description" content="《光锥之外》完整玩家入门与进阶教程：四步开局路线、母系设施与六项能力、全自动电力、0.10c 远征、深空巡天、戴森云、自动护航与四大平行里程碑。">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="模拟说明 · 光锥之外 · Beyond the Light Cone">
-  <meta property="og:description" content="所见皆往昔。了解《光锥之外》的光速观测、多信使信号、离线托管与大过滤器机制。">
+  <meta property="og:title" content="新手教程与模拟说明 · 光锥之外 · Beyond the Light Cone">
+  <meta property="og:description" content="所见皆往昔。1 现实分钟 = 1 模拟年，从母系防灾与六维成长到 0.10c 星际远征与深空巡天。">
   <meta property="og:image" content="../assets/img/og-share.png">
   <meta name="twitter:card" content="summary_large_image">
-  <title>模拟说明 · 光锥之外 · Beyond the Light Cone</title>
+  <title>新手教程与模拟说明 · 光锥之外 · Beyond the Light Cone</title>
   <link rel="icon" type="image/svg+xml" href="../assets/img/favicon.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Noto+Serif+SC:wght@400;600&family=Source+Serif+4:ital,wght@0,400;0,600;1,400&display=swap">
   <link rel="stylesheet" href="../assets/css/tokens.css?v=2">
   <link rel="stylesheet" href="../assets/css/main.css?v=10">
-  <script defer src="../assets/js/i18n.js?v=18"></script>
+  <script defer src="../assets/js/i18n.js?v=21"></script>
   <script defer src="../assets/js/starfield.js?v=2"></script>
-  <script defer src="../assets/js/app.js?v=9"></script>
+  <script defer src="../assets/js/app.js?v=10"></script>
 </head>
 <body class="page-sub">
   <canvas id="ambient-canvas" class="ambient-canvas" aria-hidden="true"></canvas>
@@ -101,18 +101,96 @@
           <span>/</span>
           <span data-i18n="guide.crumb">模拟说明</span>
         </div>
-        <span class="eyebrow" data-i18n="guide.eyebrow">SIMULATION GUIDE · 机制与模拟说明</span>
-        <h1 class="section-title" data-i18n="guide.title">如何观测并带领你的文明</h1>
-        <p class="section-lead" style="margin-top:10px;" data-i18n="guide.lead">在线模式中，你可以把演化点投入六项能力，留在母系建设观测站、应对天体撞击，也可以备货后首次远征 B、C 或 D。航程越远，航行耗材越多，能送到目标的建站物资越少。下文也介绍规划中的多信使巡天与自动护航。</p>
+        <span class="eyebrow" data-i18n="guide.eyebrow">SIMULATION GUIDE · 新手教程与机制说明</span>
+        <h1 class="section-title" data-i18n="guide.title">从零上手《光锥之外》</h1>
+        <p class="section-lead" style="margin-top:10px;" data-i18n="guide.lead">本作遵循「现实 1 分钟 = 模拟 1 年」的恒定物理时钟与光速因果铁幕，支持 100% 全速离线演进。母系采用单一标准构件库存与全自动电力平衡，让你摆脱繁琐微操，专注于建设、巡天、远征与宇宙探索。</p>
       </div>
     </section>
 
-    <!-- 01 · 看懂延迟的星空 -->
+    <!-- 01 · 新手四步开局路线 -->
     <section class="section" style="border-top:none;">
       <div class="container">
         <div class="section-header">
           <div>
-            <span class="eyebrow" data-i18n="world.eyebrow">01 · 看懂延迟的星空</span>
+            <span class="eyebrow" data-i18n="guide.start.eyebrow">01 · 四步开局路线</span>
+            <h2 class="section-title" data-i18n="guide.start.title">前 10 分钟该做什么</h2>
+          </div>
+          <p class="section-lead" data-i18n="guide.start.lead">开局自带 60 吨标准构件与基础能源／工坊。按下面 4 步排好队列，之后即可安心离线推进：</p>
+        </div>
+
+        <div class="grid-4">
+          <article class="panel panel-tight">
+            <span class="chip chip-alert">STEP 01</span>
+            <h3 class="serif" style="font-size:18px;margin-top:10px;" data-i18n="guide.s1.t">先搭防灾防线</h3>
+            <p style="color:var(--ink2);font-size:13.5px;margin-top:8px;line-height:1.7;" data-i18n="guide.s1.d">在「文明内政 → 工程队列」先排入深空观测台（15 吨）与行星防卫阵列（15 吨），并在「防灾与稳定」确认两项全天候自动护航已开启。</p>
+          </article>
+
+          <article class="panel panel-tight">
+            <span class="chip chip-self">STEP 02</span>
+            <h3 class="serif" style="font-size:18px;margin-top:10px;" data-i18n="guide.s2.t">扩建第 2 个世界</h3>
+            <p style="color:var(--ink2);font-size:13.5px;margin-top:8px;line-height:1.7;" data-i18n="guide.s2.d">接着排入「扩建栖居世界（20 吨 / 30 年）」，并交替扩建能源站与制造工坊。第 2 世界完工后立即解锁 0.10c 远征与戴森云建设。</p>
+          </article>
+
+          <article class="panel panel-tight">
+            <span class="chip chip-pending">STEP 03</span>
+            <h3 class="serif" style="font-size:18px;margin-top:10px;" data-i18n="guide.s3.t">投入六项能力</h3>
+            <p style="color:var(--ink2);font-size:13.5px;margin-top:8px;line-height:1.7;" data-i18n="guide.s3.d">工程只消耗构件、不消耗演化点。随时在「能力与电力」把演化点投给能源、工业、信息、空间、组织与存续，持续放大文明上限。</p>
+          </article>
+
+          <article class="panel panel-tight">
+            <span class="chip chip-gw">STEP 04</span>
+            <h3 class="serif" style="font-size:18px;margin-top:10px;" data-i18n="guide.s4.t">远征、巡天与戴森云</h3>
+            <p style="color:var(--ink2);font-size:13.5px;margin-top:8px;line-height:1.7;" data-i18n="guide.s4.d">向邻星派出 0.10c 舰队（回执抵达默认并网）、发射 1.00c 和平射电信标、开展透射光谱与星系遗迹勘探，向四大平行里程碑迈进。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 02 · 母系工程、单一库存与六项能力 -->
+    <section class="section reveal">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <span class="eyebrow" data-i18n="guide.econ.eyebrow">02 · 母系工程与六项能力</span>
+            <h2 class="section-title" data-i18n="guide.econ.title">单一构件库、全自动电力与实体解锁</h2>
+          </div>
+          <p class="section-lead" data-i18n="guide.econ.lead">取消抽象科技树与手工切电微操：所有能力门槛均由实体设施吨数与六维点数直接决定。</p>
+        </div>
+
+        <div class="grid-2">
+          <div class="panel">
+            <h3 class="serif" style="font-size:19px;" data-i18n="guide.fac.title">母系实体设施与关键门槛</h3>
+            <p style="color:var(--ink2);font-size:13.5px;margin-top:8px;" data-i18n="guide.fac.desc">最多 1 项在建 + 5 项 FIFO 排队，备足构件自动开工。构件产速取决于 2 × min(发电倍率, 工坊倍率)，建议能源站与工坊均衡扩建。</p>
+            <dl class="spec-dl" style="margin-top:14px;">
+              <div><dt data-i18n="guide.fac.k1">能源站 / 制造工坊</dt><dd data-i18n="guide.fac.v1">默认 20 t：分别提升主电网发电与构件制造／施工速度</dd></div>
+              <div><dt data-i18n="guide.fac.k2">独立能源站 / 储能站</dt><dd data-i18n="guide.fac.v2">主电网遭撞击抢修时自动接管供电与放电续航</dd></div>
+              <div><dt data-i18n="guide.fac.k3">深空观测台</dt><dd data-i18n="guide.fac.v3">≥15 t 开启预警/巡天/测光/PING · ≥30 t 红外 · ≥60 t 透射光谱 · ≥120 t 深度巡天</dd></div>
+              <div><dt data-i18n="guide.fac.k4">行星防卫阵列</dt><dd data-i18n="guide.fac.v4">≥15 t 解锁撞击偏转 · ≥45 t 额外获得一次 SDI 崩解缓冲护盾</dd></div>
+              <div><dt data-i18n="guide.fac.k5">扩建世界 / 戴森云</dt><dd data-i18n="guide.fac.v5">上限 4 个世界；第 2 世界解锁 0.10c 远征与轨道戴森云供能</dd></div>
+            </dl>
+          </div>
+
+          <div class="panel">
+            <h3 class="serif" style="font-size:19px;" data-i18n="guide.cap.title">六项能力投入与全自动电力</h3>
+            <p style="color:var(--ink2);font-size:13.5px;margin-top:8px;" data-i18n="guide.cap.desc">电力每毫秒按「指挥栖息地温控 → 工业施工 → 富余涓流蓄能 → 停电自动放电」自动平衡；演化点随时投入六项永久能力：</p>
+            <dl class="spec-dl" style="margin-top:14px;">
+              <div><dt data-i18n="guide.cap.k1">能源 · 工业</dt><dd data-i18n="guide.cap.v1">按 1 + 点数/10 放大发电、工坊产速、施工抢修与远征建站保障</dd></div>
+              <div><dt data-i18n="guide.cap.k2">信息</dt><dd data-i18n="guide.cap.v2">延长小天体撞击预警提前量（30 → 60 年），提升观测台信噪比</dd></div>
+              <div><dt data-i18n="guide.cap.k3">空间</dt><dd data-i18n="guide.cap.v3">母系构件仓库扩容（60 + 2 × 点数 吨），降低深空航行折损</dd></div>
+              <div><dt data-i18n="guide.cap.k4">组织</dt><dd data-i18n="guide.cap.v4">扩大星际同步协调半径 r_sync，缓解多星并网带来的 SDI 延迟压力</dd></div>
+              <div><dt data-i18n="guide.cap.k5">存续</dt><dd data-i18n="guide.cap.v5">减轻灾害冲击并加快主电网抢修，守护长期演进</dd></div>
+            </dl>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 03 · 看懂延迟的星空与 0.10c 远征 -->
+    <section class="section reveal">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <span class="eyebrow" data-i18n="world.eyebrow">03 · 延迟星空与跨星远征</span>
             <h2 class="section-title" data-i18n="world.title">从模糊感应到算清位置</h2>
           </div>
           <p class="section-lead" data-i18n="world.lead">你看到的每一颗星都是它的过去。未知目标会随着收集到的线索一步步清晰：</p>
@@ -143,59 +221,59 @@
 
           <div style="display:grid;gap:16px;">
             <div class="panel">
-              <h3 class="serif" style="font-size:19px;" data-i18n="world.p1.t">舰队赶路与回信延迟</h3>
-              <p style="color:var(--ink2);font-size:14px;margin-top:8px;" data-i18n="world.p1.d">向 4 光年外的邻星派出远征舰队，飞船需要飞 40 分钟；抵达建成后，确认回信还需要 4 分钟才能飞回指挥中心。</p>
+              <h3 class="serif" style="font-size:19px;" data-i18n="world.p1.t">0.10c 远征耗材与回信延迟</h3>
+              <p style="color:var(--ink2);font-size:14px;margin-top:8px;" data-i18n="world.p1.d">每飞行 1 光年消耗 10 吨构件（4 光年需 40 吨耗材 + 净建站载荷）。舰队飞 4 光年耗时 40 分钟，建站回执光速返抵还需 4 分钟；若部分完工，后续派船自动接续剩余进度。</p>
             </div>
             <div class="panel">
-              <h3 class="serif" style="font-size:19px;" data-i18n="world.p2.t">外围星系断联自治</h3>
-              <p style="color:var(--ink2);font-size:14px;margin-top:8px;" data-i18n="world.p2.d">当星系分布太广导致同步负担过大时，可暂时让外围星系独立运转而不必销毁，日后随时发送光速握手信号重新并网。</p>
+              <h3 class="serif" style="font-size:19px;" data-i18n="world.p2.t">默认并网协同与一键自治</h3>
+              <p style="color:var(--ink2);font-size:14px;margin-top:8px;" data-i18n="world.p2.d">建站回执抵达后新据点默认同步并网，立即共享视差基线、星系调查与中转备货；若同步跨度抬升了 SDI，可随时一键切换为独立自治减压，日后随时经光速握手恢复并网。</p>
             </div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- 02 · 三种宇宙信号 -->
+    <!-- 04 · 深空巡天、和平信标与三种信号 -->
     <section class="section reveal">
       <div class="container">
         <div class="section-header">
           <div>
-            <span class="eyebrow" data-i18n="sig.eyebrow">02 · 三种宇宙信号</span>
-            <h2 class="section-title" data-i18n="sig.title">发光就会被看见，沉默也有代价</h2>
+            <span class="eyebrow" data-i18n="sig.eyebrow">04 · 深空巡天、和平信标与信号通道</span>
+            <h2 class="section-title" data-i18n="sig.title">全天自动监听，多通道联合测距</h2>
           </div>
-          <p class="section-lead" data-i18n="sig.lead">文明的活动会化作向外扩张的信号波纹，不同通道有着截然不同的穿透力与探测范围：</p>
+          <p class="section-lead" data-i18n="sig.lead">观测台（≥ 15 t）建成后自动监听全天波前，与恒星测光、透射光谱及 1.00c 和平信标统一运作、互不抢占：</p>
         </div>
 
         <div class="grid-3">
           <article class="panel messenger-card">
             <div class="messenger-accent is-em"></div>
-            <span class="chip chip-thermal" data-i18n="sig.c1.tag">电磁波 · 热与光</span>
-            <h3 class="serif" style="font-size:19px;" data-i18n="sig.c1.t">关灯也收不回过去的光</h3>
+            <span class="chip chip-thermal" data-i18n="sig.c1.tag">电磁波 · 测光与和平信标</span>
+            <h3 class="serif" style="font-size:19px;" data-i18n="sig.c1.t">1.00c 问候与系外透射光谱</h3>
             <svg class="messenger-svg" viewBox="0 0 300 92" fill="none" aria-hidden="true">
               <circle cx="150" cy="46" r="38" stroke="#FF8A3D" stroke-opacity="0.32" stroke-dasharray="3 4"/>
               <circle cx="150" cy="46" r="24" stroke="#FF8A3D" stroke-width="1.6"/>
               <circle cx="150" cy="46" r="11" stroke="#EAF2FF" stroke-opacity="0.65" stroke-dasharray="2 3"/>
               <circle cx="150" cy="46" r="2" fill="#5C6B7D"/>
             </svg>
-            <p style="color:var(--ink2);font-size:14px;" data-i18n="sig.c1.d">推进尾焰与废热会持续向外扩散，直到淡入背景噪声。即使现在开启隐匿，之前飞出的光依然会形成“空心光壳”继续远去。</p>
+            <p style="color:var(--ink2);font-size:14px;" data-i18n="sig.c1.d">向已发现的波前或邻星发射 1.00c 和平射电 PING，2d/c 后可收到共鸣回波；观测台 ≥ 60 t 解锁按小时采样的透射光谱，甄别 0.76 μm 氧气带与 1.4 μm 水汽带。</p>
           </article>
 
           <article class="panel messenger-card">
             <div class="messenger-accent is-nu"></div>
-            <span class="chip chip-neutrino" data-i18n="sig.c2.tag">中微子 · 穿透迷雾</span>
-            <h3 class="serif" style="font-size:19px;" data-i18n="sig.c2.t">高能动静藏不住线索</h3>
+            <span class="chip chip-neutrino" data-i18n="sig.c2.tag">中微子 · 穿透星际尘埃</span>
+            <h3 class="serif" style="font-size:19px;" data-i18n="sig.c2.t">双站同步视差测距</h3>
             <svg class="messenger-svg" viewBox="0 0 300 92" fill="none" aria-hidden="true">
               <circle cx="220" cy="46" r="26" fill="#FF8A3D" fill-opacity="0.14" stroke="#FF8A3D" stroke-opacity="0.4" stroke-dasharray="2 3"/>
               <path d="M46 46 L225 27 L225 65 Z" fill="#78C2FF" fill-opacity="0.16" stroke="#78C2FF" stroke-dasharray="3 4"/>
               <circle cx="46" cy="46" r="2.5" fill="#6FE3FF"/>
             </svg>
-            <p style="color:var(--ink2);font-size:14px;" data-i18n="sig.c2.d">高能聚变引擎泄出的微弱迹象能穿透尘埃与伪装，帮你察觉潜伏在亮星附近的目标，但只能给出粗略方向。</p>
+            <p style="color:var(--ink2);font-size:14px;" data-i18n="sig.c2.d">穿透星际尘埃的高能天体线索可提前揭示远方异动；当你的星际网络拥有至少 2 颗并网恒星时，自动构成视差基线锁定远方源的三维距离。</p>
           </article>
 
           <article class="panel messenger-card">
             <div class="messenger-accent is-gw"></div>
-            <span class="chip chip-gw" data-i18n="sig.c3.tag">引力波 · 长期探测</span>
-            <h3 class="serif" style="font-size:19px;" data-i18n="sig.c3.t">大型建筑的跨星涟漪</h3>
+            <span class="chip chip-gw" data-i18n="sig.c3.tag">引力波 · 三星三角定位</span>
+            <h3 class="serif" style="font-size:19px;" data-i18n="sig.c3.t">跨千光年的时空涟漪</h3>
             <svg class="messenger-svg" viewBox="0 0 300 92" fill="none" aria-hidden="true">
               <circle cx="52" cy="24" r="2.5" fill="#6FE3FF"/><circle cx="44" cy="54" r="2.5" fill="#6FE3FF"/><circle cx="72" cy="70" r="2.5" fill="#6FE3FF"/>
               <line x1="52" y1="24" x2="220" y2="46" stroke="#A98BFF" stroke-opacity="0.45" stroke-dasharray="2 3"/>
@@ -205,41 +283,41 @@
               <ellipse cx="220" cy="46" rx="12" ry="22" stroke="#A98BFF" stroke-opacity="0.55" stroke-dasharray="3 3"/>
               <circle cx="220" cy="46" r="2.5" fill="#EAF2FF"/>
             </svg>
-            <p style="color:var(--ink2);font-size:14px;" data-i18n="sig.c3.d">大型奇观与终极信标会产生无法屏蔽的时空涟漪；当你在至少 3 颗不共线的恒星上同步观测，就能跨过数千光年精确定位。</p>
+            <p style="color:var(--ink2);font-size:14px;" data-i18n="sig.c3.d">致密双星与剧烈天体事件会激起不可屏蔽的引力波；当你在至少 3 颗不共线的并网恒星上同步观测，即可跨星区完成三角定位。</p>
           </article>
         </div>
       </div>
     </section>
 
-    <!-- 03–05 · 离线托管、光信与大过滤器 -->
+    <!-- 05 · 离线托管、两键自动护航、光信与 SDI -->
     <section class="section reveal">
       <div class="container">
         <div class="section-header">
           <div>
-            <span class="eyebrow" data-i18n="off.eyebrow">03 · 离线托管与自动守护</span>
-            <h2 class="section-title" data-i18n="off.title">睡前排好计划，关掉页面照常演进</h2>
+            <span class="eyebrow" data-i18n="off.eyebrow">05 · 离线托管、自动护航与稳定度 SDI</span>
+            <h2 class="section-title" data-i18n="off.title">排好队列、开好护航，离线照常安全演进</h2>
           </div>
-          <p class="section-lead" data-i18n="off.lead">模拟时间永远以 1 分钟 = 1 年平稳流淌。离开前编排好发展队列与自动守护规则，就能安心托管：</p>
+          <p class="section-lead" data-i18n="off.lead">SDI 保持在 38% 以下即零内源自毁风险。在线与离线期间，两项全天候自动护航策略将确定性守护你的文明：</p>
         </div>
 
         <div class="grid-2">
           <div class="panel">
-            <h3 class="serif" style="font-size:19px;" data-i18n="off.l1.title">3 条自动守护规则（可切换模式）</h3>
-            <p style="color:var(--ink2);font-size:14px;margin-top:8px;" data-i18n="off.l1.desc">提前配好触发条件与本地应急动作，在离线或值守时自动保护文明：</p>
+            <h3 class="serif" style="font-size:19px;" data-i18n="off.l1.title">两项全天候自动护航开关</h3>
+            <p style="color:var(--ink2);font-size:14px;margin-top:8px;" data-i18n="off.l1.desc">在「防灾与稳定 → 天灾与护航」一键开启，在线与离线补算期间均按模拟时刻精准生效：</p>
 
             <div class="relay-list">
               <div class="relay-card">
-                <div class="relay-rule"><span class="chip chip-alert">01</span><span data-i18n="off.r1">发现小行星撞击预警 → 自动偏转拦截</span></div>
+                <div class="relay-rule"><span class="chip chip-alert">01</span><span data-i18n="off.r1">发现小天体撞击预警 → 自动偏转拦截（需观测台与防卫阵列 ≥ 15 t）</span></div>
                 <button type="button" class="relay-mode-btn" data-mode="always">全天守护</button>
               </div>
               <div class="relay-card">
-                <div class="relay-rule"><span class="chip chip-thermal">02</span><span data-i18n="off.r2">散热储备快满了 → 自动开启散热</span></div>
-                <button type="button" class="relay-mode-btn" data-mode="offline">仅离线生效</button>
+                <div class="relay-rule"><span class="chip chip-self">02</span><span data-i18n="off.r3">稳定度 SDI ≥ 80% → 自动将最远同步据点转为独立自治减负</span></div>
+                <button type="button" class="relay-mode-btn" data-mode="always">全天守护</button>
               </div>
-              <div class="relay-card">
-                <div class="relay-rule"><span class="chip chip-self">03</span><span data-i18n="off.r3">协同压力过高 → 暂时断开外围星系</span></div>
-                <button type="button" class="relay-mode-btn" data-mode="offline">仅离线生效</button>
-              </div>
+            </div>
+
+            <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border);font-size:13px;color:var(--ink2);line-height:1.7;" data-i18n="off.sdi.tip">
+              提示：若未偏转的撞击命中母系，主电网将停机抢修（消耗最多 7 吨构件，独立能源站与储能自动供电）。母星若在极端天灾中失守但仍有完好外星据点，指挥核将自动移交幸存据点延续文明。
             </div>
           </div>
 
@@ -251,7 +329,7 @@
                     <path d="M2 7 Q12 2 22 7 T42 7 T62 7 T70 7"/><path d="M2 17 Q12 12 22 17 T42 17 T62 17 T70 17"/><path d="M2 27 Q12 22 22 27 T42 27 T62 27 T70 27"/>
                   </svg>
                   <div>
-                    <div class="micro" data-i18n="pm.tag">04 · 光信档案（来自过去的信）</div>
+                    <div class="micro" data-i18n="pm.tag">光信档案（来自过去的信）</div>
                     <div style="font-size:13px;color:var(--self);margin-top:2px;" data-i18n="pm.status">已送达</div>
                   </div>
                 </div>
@@ -270,10 +348,49 @@
             </article>
 
             <div class="panel panel-tight">
-              <h3 class="serif" style="font-size:17px;" data-i18n="filter.title">05 · 大过滤器、灭亡简报与重开</h3>
-              <p style="color:var(--ink2);font-size:13px;margin-top:8px;" data-i18n="filter.desc">没有付费免死护盾。天灾（依星域编号与恒星年龄/前身星分布而异：成熟主序宜居带极罕见，年轻碎屑带与高密星协更高危）与单行星高能过载危机对玩家与 AI 一视同仁。若文明毁灭，原地会留下物理废墟与信标；查收一份灭亡简报后，即可在银河系另选星域重新开始。</p>
+              <h3 class="serif" style="font-size:17px;" data-i18n="filter.title">大过滤器、终局简报与开启下一世代</h3>
+              <p style="color:var(--ink2);font-size:13px;margin-top:8px;" data-i18n="filter.desc">没有付费免死护盾。天灾频率依所在银河星域与恒星环境真实分布，SDI 超过 38% 会降低产点并累积风险。若本代文明不幸落幕，查收终局简报后即可在同一账号下开启下一世代重新启航。</p>
             </div>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 06 · 四大平行里程碑 -->
+    <section class="section reveal">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <span class="eyebrow" data-i18n="guide.ach.eyebrow">06 · 四大平行里程碑</span>
+            <h2 class="section-title" data-i18n="guide.ach.title">没有唯一通关答案，按你的方式丈量银河</h2>
+          </div>
+          <p class="section-lead" data-i18n="guide.ach.lead">你可以在「深空巡天 → 里程碑」随时追踪以下四项横向平权的宇宙成就：</p>
+        </div>
+
+        <div class="grid-4">
+          <article class="panel panel-tight">
+            <span class="chip chip-self" data-i18n="guide.ach1.tag">和平共鸣</span>
+            <h3 class="serif" style="font-size:18px;margin-top:10px;" data-i18n="guide.ach1.t">同时空的对视</h3>
+            <p style="color:var(--ink2);font-size:13.5px;margin-top:8px;line-height:1.7;" data-i18n="guide.ach1.d">建成观测台（≥ 15 t）后，向探测到的活跃波前发射 1.00c 和平射电 PING，并在 2d/c 后收到往返回波。</p>
+          </article>
+
+          <article class="panel panel-tight">
+            <span class="chip chip-neutrino" data-i18n="guide.ach2.tag">系外生命</span>
+            <h3 class="serif" style="font-size:18px;margin-top:10px;" data-i18n="guide.ach2.t">生机光谱</h3>
+            <p style="color:var(--ink2);font-size:13.5px;margin-top:8px;line-height:1.7;" data-i18n="guide.ach2.d">观测台扩建至 ≥ 60 t，在银河异常候选星中选取凌日目标执行按小时采样的透射光谱，检出氧气带或水汽带。</p>
+          </article>
+
+          <article class="panel panel-tight">
+            <span class="chip chip-gw" data-i18n="guide.ach3.tag">星系考古</span>
+            <h3 class="serif" style="font-size:18px;margin-top:10px;" data-i18n="guide.ach3.t">远古回响</h3>
+            <p style="color:var(--ink2);font-size:13.5px;margin-top:8px;line-height:1.7;" data-i18n="guide.ach3.d">在「星际网络 → 星系调查」勘探轨道碎片带并发现远古文明遗迹（外星系据点的发现概率远高于母星系）。</p>
+          </article>
+
+          <article class="panel panel-tight">
+            <span class="chip chip-thermal" data-i18n="guide.ach4.tag">星际存续</span>
+            <h3 class="serif" style="font-size:18px;margin-top:10px;" data-i18n="guide.ach4.t">星海扎根</h3>
+            <p style="color:var(--ink2);font-size:13.5px;margin-top:8px;line-height:1.7;" data-i18n="guide.ach4.d">完成至少一次 0.10c 跨星建站并网确认，或在遭遇主电网撞击停机后成功抢修复电即可达成。</p>
+          </article>
         </div>
       </div>
     </section>
@@ -282,13 +399,13 @@
       <div class="container">
         <div class="portal-cta-band">
           <div>
-            <span class="eyebrow" data-i18n="portal.eyebrow">敬请期待</span>
+            <span class="eyebrow" data-i18n="portal.eyebrow">试运行开放中</span>
             <h2 class="serif" style="font-size:24px;margin-top:8px;" data-i18n="portal.title">加入《光锥之外》</h2>
-            <p style="color:var(--ink2);font-size:14px;margin-top:8px;" data-i18n="portal.desc">在线银河服务器、网页客户端与 iOS / 安卓应用即将上线，敬请期待。</p>
+            <p style="color:var(--ink2);font-size:14px;margin-top:8px;" data-i18n="portal.desc">网页版现已开启试运行，iOS / 安卓应用筹备中。</p>
           </div>
           <div class="portal-links">
             <a class="btn btn-primary" href="../app/" data-i18n="portal.btn.play">进入网页模拟（试运行）</a>
-            <a class="btn" href="../download/" data-i18n="portal.btn.download">下载应用（敬请期待）</a>
+            <a class="btn" href="../app/replay/" data-i18n="guide.btn.replay">体验 4 光年协议回放</a>
             <a class="btn btn-subtle" href="../login/" data-i18n="portal.btn.login">登录</a>
             <a class="btn btn-subtle" href="../register/" data-i18n="portal.btn.register">注册</a>
           </div>

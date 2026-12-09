@@ -89,8 +89,8 @@ describe.skipIf(!databaseUrl)('PostgreSQL HTTP command integration',()=>{
         signIn(original, 'first-subject', true), signIn(original, 'first-subject'), signIn(original, 'second-subject'),
       ]);
       const a = (await bootstrap(original, cookieA)).json(), b = (await bootstrap(original, cookieB)).json();
-      expect(a.view['self.telemetry']).toMatchObject({ progression_model: 'local_engineering_v1', n_worlds: 1 });
-      expect(b.view['self.telemetry']).toMatchObject({ progression_model: 'local_engineering_v1', n_worlds: 1 });
+      expect(a.view['self.telemetry']).toMatchObject({ n_worlds: 1 });
+      expect(b.view['self.telemetry']).toMatchObject({ n_worlds: 1 });
       expect(a.context).toEqual((await bootstrap(original, duplicateA)).json().context);
       expect((await original.inject({ url: '/api/auth/options', headers: { cookie: cookieA } })).json().resume).toBe(true);
       expect(a.context.seat_id).not.toBe(b.context.seat_id);
@@ -100,7 +100,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL HTTP command integration',()=>{
       expect((await original.inject({ method:'POST',url:`/api/seats/${a.context.seat_id}/restart`,headers:{cookie:cookieB,origin},payload:{civ_gen:1} })).statusCode).toBe(404);
 
       const command = { ...a.context, command_id: '019a8700-0000-7000-8000-000000000007', base_view_version: a.view.view_version,
-        principal: a.principal, action: { type: 'allocate_evolution_point', dimension: 'world_up' } };
+        principal: a.principal, action: { type: 'enqueue_construction', dimension: 'world_up' } };
       const send = (cookie: string, payload: object, requestOrigin = origin) => original.inject({ method: 'POST', url: '/api/commands', headers: { cookie, origin: requestOrigin }, payload });
       expect((await send(cookieB, command)).statusCode).toBe(403);
       expect((await send(cookieB, { ...command, principal: b.principal })).statusCode).toBe(404);
@@ -122,7 +122,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL HTTP command integration',()=>{
   });
 
   it('archives an extinct generation, tolerates concurrent restarts and restores the latest seat on reconnect',async()=>{
-    const state=createCivilization({seed:'restart-test',evolution:{initial_points:10}});
+    const state=createCivilization({seed:'restart-test',evolution:{inputs:{k_value:0.85},initial_points:10}});
     state.instability!.fatal_remaining=state.instability!.fatal_rate;
     state.instability!.crisis_remaining=1000;
     await pool.query('UPDATE civilization_generations SET state_snapshot=$1 WHERE epoch_id=$2 AND seat_id=$3 AND civ_gen=$4',
@@ -150,7 +150,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL HTTP command integration',()=>{
     try {
       expect((await restart()).json().error.code).toBe('CIVILIZATION_NOT_EXTINCT');
       expect(await client.connect(token)).toBe(true);
-      expect(await client.send({type:'allocate_evolution_point',dimension:'obs'})).toBe(true);
+      expect(await client.send({type:'enqueue_construction',dimension:'observatory'})).toBe(true);
       const oldCommand=JSON.parse(body);
       await secondTab.connect(token);
       now=60_001;
@@ -165,7 +165,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL HTTP command integration',()=>{
       const successor = client.state.view!['self.telemetry'].species!;
       expect(successor.species_id).not.toBe(state.species!.species_id);
       expect(duplicate.json().view['self.telemetry'].species).toEqual(successor);
-      expect(client.state).toMatchObject({view:{civ_gen:2,t_sim_s:0,'self.telemetry':{progression_model:'local_engineering_v1',n_worlds:1,birth_k:expect.any(Number)}},previousExtinction:{civ_gen:1,report}});
+      expect(client.state).toMatchObject({view:{civ_gen:2,t_sim_s:0,'self.telemetry':{n_worlds:1,birth_k:expect.any(Number)}},previousExtinction:{civ_gen:1,report}});
       expect(client.state.view?.['self.telemetry'].k_value).toBe(client.state.view?.['self.telemetry'].birth_k);
       await secondTab.refresh();
       expect(secondTab.state.view).toEqual(client.state.view);
@@ -182,7 +182,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL HTTP command integration',()=>{
       expect(await client.connect(token)).toBe(true);
       expect(client.state.view?.civ_gen).toBe(2);
       expect(client.state.previousExtinction?.report).toEqual(report);
-      expect(await client.send({type:'allocate_evolution_point',dimension:'world_up'})).toBe(true);
+      expect(await client.send({type:'enqueue_construction',dimension:'world_up'})).toBe(true);
       expect(JSON.parse(body).civ_gen).toBe(2);
     }finally{
       await Promise.all([app.close(),other.close()]);
@@ -196,7 +196,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL HTTP command integration',()=>{
       const tokenHash=createHash('sha256').update(token).digest('hex');
       await accounts.signIn({subject,tokenHash,expiresAt:new Date(Date.now()+86400000),initialize:context=>({
         simulation:createCivilization({context,seed:subject,instability:false,humanReference:true,
-          environment:{...SOLAR_ANALOG_ENV,z_ly:z},evolution:{n_worlds:2,tech_levels_5:{obs:3}}}),
+          environment:{...SOLAR_ANALOG_ENV,z_ly:z},evolution:{n_worlds:2,facilities:{observatory:60}}}),
         anchor_real_ms:anchor,
       })});
       return {context:(await accounts.player(tokenHash))!.context, cookie:'__Host-stars_session='+token};

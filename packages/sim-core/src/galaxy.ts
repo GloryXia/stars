@@ -14,10 +14,14 @@ export const SECTOR_RADIUS_LY = 50_000;
 export const SECTOR_CELLS_PER_LAYER = 3_333;
 export const SECTOR_LAYER_HALF_HEIGHT_LY = 275;
 export const SECTOR_MAX_HEIGHT_LY = 3 * SECTOR_LAYER_HALF_HEIGHT_LY;
-const RHO_STAR_LOCAL = 0.00233;
-const R_SOLAR_GAL_LY = 26_600;
-const R_DISK_SCALE_LY = 9_500;
-const Z_DISK_SCALE_LY = 750;
+/** RECONS solar-neighborhood stellar density (~0.134 stars/pc^3 ≈ 0.00385 stars/ly^3). */
+export const RHO_STAR_LOCAL = 0.00385;
+export const R_SOLAR_GAL_LY = 26_600;
+export const R_DISK_SCALE_LY = 9_500;
+export const Z_DISK_SCALE_LY = 750;
+/** Milky Way thick-disk vertical scale height (~900 pc ≈ 2,900 ly) and local normalization (~12%). */
+export const Z_THICK_DISK_SCALE_LY = 2_900;
+export const THICK_DISK_LOCAL_FRACTION = 0.12;
 const R_B4_CATALOG = 60;
 const B4_PER_PROGENITOR_1000YR = 0.0024;
 
@@ -75,10 +79,13 @@ export function galacticFieldAt(rGalLy: number, thetaRad: number, zLy: number) {
   const spiralPhase = 4 * (thetaRad - 2.6 * Math.log(rRef / 8_000));
   const arm_factor = 0.50 + 1.15 * ((0.5 + 0.5 * Math.cos(spiralPhase)) ** 1.6)
     * Math.exp(-Math.abs(zLy) / 380) * (1 + 0.30 * Math.exp(-(((rGalLy - 15_000) / 9_000) ** 2)));
-  const sech2 = 1 / (Math.cosh(zLy / Z_DISK_SCALE_LY) ** 2);
-  const bulgeRho = 0.12 * Math.exp(-Math.hypot(rGalLy, 1.8 * zLy) / 2_600);
-  const diskRho = RHO_STAR_LOCAL * Math.exp(-(rGalLy - R_SOLAR_GAL_LY) / R_DISK_SCALE_LY) * sech2 * arm_factor;
-  const rho_star = Math.max(0.00025, Math.min(0.15, diskRho + bulgeRho));
+  const sech2Thin = 1 / (Math.cosh(zLy / Z_DISK_SCALE_LY) ** 2);
+  const sech2Thick = 1 / (Math.cosh(zLy / Z_THICK_DISK_SCALE_LY) ** 2);
+  const bulgeRho = 0.25 * Math.exp(-Math.hypot(rGalLy, 1.8 * zLy) / 2_600);
+  const radialDisk = Math.exp(-(rGalLy - R_SOLAR_GAL_LY) / R_DISK_SCALE_LY);
+  const thinRho = RHO_STAR_LOCAL * (1 - THICK_DISK_LOCAL_FRACTION) * radialDisk * sech2Thin * arm_factor;
+  const thickRho = RHO_STAR_LOCAL * THICK_DISK_LOCAL_FRACTION * radialDisk * sech2Thick;
+  const rho_star = Math.max(0.00025, Math.min(2.5, thinRho + thickRho + bulgeRho));
   const tideTerm = Math.min(1, Math.log1p(rho_star / RHO_STAR_LOCAL) / Math.log1p(18));
   const obTerm = Math.min(1, (Math.max(0, arm_factor - 0.78) / 1.1)
     * Math.exp(-Math.abs(zLy) / 300) * Math.exp(-Math.max(0, rGalLy - 10_000) / 13_000));
@@ -143,8 +150,8 @@ export function sampleGalacticEnvironment(seed: string, birthZone?: BirthZone): 
     const th = uniform(rng) * 2 * Math.PI;
     const z = (uniform(rng) * 2 - 1) * 750;
     const f = galacticFieldAt(r, th, z);
-    // Peak birth_weight around habitable ring is ~18; normalize acceptance cleanly.
-    if (uniform(rng) * 22 <= f.birth_weight) {
+    // Peak birth_weight around habitable ring is ~30 after solar-neighborhood density calibration.
+    if (uniform(rng) * 36 <= f.birth_weight) {
       r_gal_ly = r; theta_rad = th; z_ly = z;
       break;
     }
@@ -180,7 +187,7 @@ export function sampleGalacticEnvironmentForZone(seed: string, birthZone: BirthZ
       bestWeight = weight;
       r_gal_ly = r; theta_rad = th; z_ly = z;
     }
-    if (birthZone === 'spiral_arm' && uniform(rng) * 22 <= f.birth_weight) {
+    if (birthZone === 'spiral_arm' && uniform(rng) * 36 <= f.birth_weight) {
       r_gal_ly = r; theta_rad = th; z_ly = z;
       break;
     }
@@ -249,8 +256,22 @@ export function sampleSectorCatalog(seed: string, env: GalacticEnvironment, maxN
     const unrotated: [number, number, number] = [d * sinT * Math.cos(phi), d * sinT * Math.sin(phi), d * cosT];
     const pos = applyRotation(rot, unrotated);
     const sRoll = uniform(rng);
-    const unstable = uniform(rng) < Math.max(env.progenitor_prob, R_B4_CATALOG < d ? 0 : env.progenitor_prob);
-    const spectral_type: CatalogStar['spectral_type'] = unstable ? 'O' : sRoll < 0.42 ? 'M' : sRoll < 0.76 ? 'K' : sRoll < 0.93 ? 'G' : 'F';
+    // Massive O/B supernova progenitors are short-lived (3–30 Myr) and only appear within R_B4_CATALOG beyond 12 ly of a mature cradle.
+    const unstable = d >= 12 && d <= R_B4_CATALOG && uniform(rng) < env.progenitor_prob;
+    // Main-sequence stellar IMF (RECONS Milky Way census): M ~76%, K ~12%, G ~7.6%, F ~3.0%, A ~1.1%, B ~0.3%.
+    const spectral_type: CatalogStar['spectral_type'] = unstable
+      ? (uniform(rng) < 0.25 ? 'O' : 'B')
+      : sRoll < 0.76
+        ? 'M'
+        : sRoll < 0.88
+          ? 'K'
+          : sRoll < 0.956
+            ? 'G'
+            : sRoll < 0.986
+              ? 'F'
+              : sRoll < 0.997
+                ? 'A'
+                : 'B';
     const id = `S${idx}`;
     stars.push({ catalog_id: id, label: id, local_pos_vec3: pos, spectral_type, ...(unstable ? { progenitor_unstable: true } : {}) });
   }

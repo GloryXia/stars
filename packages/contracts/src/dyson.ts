@@ -102,6 +102,8 @@ export const dysonViewSchema = z
     galactic_survey: galacticSurveySchema.optional(),
     batches: z.array(dysonBatchSchema),
     power: epoch,
+    /** Physical intercepted stellar luminosity in watts (capture * L_star * L_sun). */
+    intercepted_w: epoch.optional(),
     stations: z.array(z.string()),
     samples: z.array(exposureSchema),
     campaign: campaignPlanSchema.extend({ remaining: z.number().int(), finishes_year: epoch }).nullable(),
@@ -260,7 +262,38 @@ function harvest(batches: readonly DysonBatch[]) {
 }
 export function swarmOutput(batches: readonly DysonBatch[]) {
   const capture = [...harvest(batches).values()].reduce((sum, v) => sum + v, 0);
-  return { capture, power: capture * GRID_UNITS_PER_SOLAR_LUMINOSITY * (batches[0] ? stellarLuminosity(batches[0].spectral_type) : 0) };
+  const lumSolar = batches[0] ? stellarLuminosity(batches[0].spectral_type) : 0;
+  return {
+    capture,
+    power: capture * GRID_UNITS_PER_SOLAR_LUMINOSITY * lumSolar,
+    /** True physical stellar power intercepted by the swarm, in watts (L_sun = 3.828e26 W). */
+    power_w: capture * lumSolar * SOLAR_LUMINOSITY_W,
+  };
+}
+
+/** Gough (1981) main-sequence luminosity evolution & habitable-zone drift for a host star at ageGyr. */
+export function mainSequenceEvolution(type: DysonBatch['spectral_type'], ageGyr: number) {
+  const mass = stellarMass(type);
+  const ms_lifetime_gyr = Number((10 * mass ** -2.5).toFixed(4));
+  const rawFraction = Math.max(0, ageGyr) / Math.max(1e-4, ms_lifetime_gyr);
+  const clampedU = Math.min(0.96, rawFraction);
+  // Calibrated to Gough (1981): f_L = 0.714 at ZAMS (u=0), 1.000 at Solar reference (u=0.46), ~1.74 near MS turnoff.
+  const luminosity_multiplier = 1 / (1 + 0.4 * (1 - clampedU / 0.46));
+  const hz_shift_ratio = Math.sqrt(luminosity_multiplier);
+  const temp_shift_k = 288 * (luminosity_multiplier ** 0.25 - 1);
+  return {
+    ms_lifetime_gyr,
+    age_fraction: Math.min(1, rawFraction),
+    luminosity_multiplier,
+    hz_shift_ratio,
+    temp_shift_k,
+    late_ms_warning: rawFraction >= 0.78,
+  };
+}
+
+/** Kardashev scale index K = (log10(P_W) - 6) / 10 for a given physical power in watts. */
+export function kardashevFromWatts(powerW: number): number | null {
+  return powerW > 0 ? (Math.log10(powerW) - 6) / 10 : null;
 }
 function triangularArc(turns: number) {
   return Math.max(0, 1 - Math.abs(turns - Math.round(turns)) / arcWidth);

@@ -1,17 +1,23 @@
 import type { DatabasePool } from '@stars/database';
 import {
+  LAUNCH_CRISES,
   LAUNCH_ENUM_REGISTRY,
+  LAUNCH_HAZARDS,
   LAUNCH_MECHANICS,
+  LAUNCH_PHENOMENA,
   LAUNCH_SURVEY,
   adminReleaseSchemas,
   extractEnumI18nOverrides,
   gameplayModuleSchema,
   gameplayModules,
   rollbackRequestSchema,
+  type CrisesRelease,
   type EnumRegistryRelease,
   type GameplayModule,
+  type HazardsRelease,
   type MechanicsRelease,
   type ModuleSummary,
+  type PhenomenaRelease,
   type ReleaseHistoryEntry,
   type RuntimeDictionaryResponse,
   type SurveyRelease,
@@ -24,12 +30,18 @@ export type ModuleReleaseMap = {
   exploration: SurveyRelease;
   mechanics: MechanicsRelease;
   enums: EnumRegistryRelease;
+  hazards: HazardsRelease;
+  phenomena: PhenomenaRelease;
+  crises: CrisesRelease;
 };
 
 const LAUNCH_DEFAULTS: ModuleReleaseMap = {
   exploration: LAUNCH_SURVEY,
   mechanics: LAUNCH_MECHANICS,
   enums: LAUNCH_ENUM_REGISTRY,
+  hazards: LAUNCH_HAZARDS,
+  phenomena: LAUNCH_PHENOMENA,
+  crises: LAUNCH_CRISES,
 };
 
 function parseModuleRelease<M extends GameplayModule>(module: M, raw: unknown): ModuleReleaseMap[M] {
@@ -62,6 +74,18 @@ export async function readMechanicsRelease(db: QueryConnection, cached?: Mechani
 
 export async function readEnumRegistryRelease(db: QueryConnection, cached?: EnumRegistryRelease): Promise<EnumRegistryRelease> {
   return readModuleRelease(db, 'enums', cached);
+}
+
+export async function readHazardsRelease(db: QueryConnection, cached?: HazardsRelease): Promise<HazardsRelease> {
+  return readModuleRelease(db, 'hazards', cached);
+}
+
+export async function readPhenomenaRelease(db: QueryConnection, cached?: PhenomenaRelease): Promise<PhenomenaRelease> {
+  return readModuleRelease(db, 'phenomena', cached);
+}
+
+export async function readCrisesRelease(db: QueryConnection, cached?: CrisesRelease): Promise<CrisesRelease> {
+  return readModuleRelease(db, 'crises', cached);
 }
 
 export async function readModuleRevision<M extends GameplayModule>(
@@ -135,6 +159,9 @@ export async function readPublicRuntimeDictionary(db?: QueryConnection): Promise
       enums: structuredClone(LAUNCH_ENUM_REGISTRY),
       mechanics_revision: 0,
       exploration_revision: 0,
+      hazards_revision: 0,
+      phenomena_revision: 0,
+      crises_revision: 0,
       i18n_overrides: extractEnumI18nOverrides(LAUNCH_ENUM_REGISTRY.catalog),
     };
   }
@@ -147,6 +174,9 @@ export async function readPublicRuntimeDictionary(db?: QueryConnection): Promise
     enums,
     mechanics_revision: summaryMap.get('mechanics') ?? 0,
     exploration_revision: summaryMap.get('exploration') ?? 0,
+    hazards_revision: summaryMap.get('hazards') ?? 0,
+    phenomena_revision: summaryMap.get('phenomena') ?? 0,
+    crises_revision: summaryMap.get('crises') ?? 0,
     i18n_overrides: extractEnumI18nOverrides(enums.catalog),
   };
 }

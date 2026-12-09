@@ -1348,6 +1348,11 @@ html[lang="en"] .hero-title {
   flex: 1 1 200px;
 }
 
+.oauth-logo {
+  flex-shrink: 0;
+  display: block;
+}
+
 .divider-line {
   display: flex;
   align-items: center;

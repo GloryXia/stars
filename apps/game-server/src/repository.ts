@@ -1,6 +1,22 @@
 import type { StellarNeighborhood } from './stellar-survey.js';
-import { readMechanicsRelease, readSurveyRelease } from './gameplay-config.js';
-import { archivedExtinctionSchema, type MechanicsRelease, type SurveyRelease, type ArchivedExtinction, type SeatContext, type SeatViewProjection } from '@stars/contracts';
+import {
+  readCrisesRelease,
+  readHazardsRelease,
+  readMechanicsRelease,
+  readPhenomenaRelease,
+  readSurveyRelease,
+} from './gameplay-config.js';
+import {
+  archivedExtinctionSchema,
+  type ArchivedExtinction,
+  type CrisesRelease,
+  type HazardsRelease,
+  type MechanicsRelease,
+  type PhenomenaRelease,
+  type SeatContext,
+  type SeatViewProjection,
+  type SurveyRelease,
+} from '@stars/contracts';
 import { withLockedSeat, type DatabasePool, type SeatSelection } from '@stars/database';
 export interface Receipt {payload_hash:string;http_status:number;result:Record<string,unknown>}
 export interface StoredState {simulation:unknown; anchor_real_ms:number}
@@ -10,6 +26,9 @@ export interface SeatTransaction {
   isCurrent: boolean;
   surveyRelease?(): Promise<SurveyRelease>;
   mechanicsRelease?(): Promise<MechanicsRelease>;
+  hazardsRelease?(): Promise<HazardsRelease>;
+  phenomenaRelease?(): Promise<PhenomenaRelease>;
+  crisesRelease?(): Promise<CrisesRelease>;
   stellarNeighborhoods?(center:[number,number,number]):Promise<StellarNeighborhood[]>;
   stellarSource?(source:SeatContext):Promise<StoredState | undefined>;
   snapshot: unknown;
@@ -29,6 +48,9 @@ export class RepositoryError extends Error {constructor(public code:string,publi
 export class PostgresSeatRepository implements SeatRepository {
   private latestSurvey?: SurveyRelease;
   private latestMechanics?: MechanicsRelease;
+  private latestHazards?: HazardsRelease;
+  private latestPhenomena?: PhenomenaRelease;
+  private latestCrises?: CrisesRelease;
   constructor(private pool:DatabasePool) {}
   async ready(){await this.pool.query('SELECT 1 FROM schema_migrations LIMIT 1');}
   async transaction<T>(selection:SeatSelection, accountId:string,fn:(tx:SeatTransaction)=>Promise<T>):Promise<T>{
@@ -62,6 +84,21 @@ export class PostgresSeatRepository implements SeatRepository {
         mechanicsRelease: async () => {
           const release = await readMechanicsRelease(client,this.latestMechanics);
           this.latestMechanics = release;
+          return release;
+        },
+        hazardsRelease: async () => {
+          const release = await readHazardsRelease(client,this.latestHazards);
+          this.latestHazards = release;
+          return release;
+        },
+        phenomenaRelease: async () => {
+          const release = await readPhenomenaRelease(client,this.latestPhenomena);
+          this.latestPhenomena = release;
+          return release;
+        },
+        crisesRelease: async () => {
+          const release = await readCrisesRelease(client,this.latestCrises);
+          this.latestCrises = release;
           return release;
         },
         async stellarNeighborhoods(center){

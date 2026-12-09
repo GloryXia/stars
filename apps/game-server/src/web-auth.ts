@@ -18,7 +18,7 @@ import {
   type LocalSeatImport,
   type SeatContext,
 } from '@stars/contracts';
-import { createCivilization, projectSeat, restoreSimulation } from '@stars/sim-core';
+import { createCivilization, migrateLegacySnapshotToV12, projectSeat, restoreSimulation } from '@stars/sim-core';
 import { GOOGLE_CALLBACK_PATH, type GoogleIdentityProvider, type GoogleIdentityProfile } from './google-oidc.js';
 import type { EmailSender } from './mailer.js';
 import type { SeatRepository, StoredState } from './repository.js';
@@ -74,7 +74,7 @@ export function prepareImportedLocalSeat(
 ): StoredState {
   let state: ReturnType<typeof restoreSimulation>;
   try {
-    state = restoreSimulation(localSeat.simulation);
+    state = migrateLegacySnapshotToV12(localSeat.simulation).state;
   } catch {
     throw new AccountError('INVALID_LOCAL_SEAT', 400);
   }
@@ -147,11 +147,11 @@ export function registerWebAuth(
 
   const isOriginAllowed = (requestOrigin: string | undefined) => !!requestOrigin && allowedOrigins.has(requestOrigin);
 
-  const initializeCivilization = (context: SeatContext, birthZone: BirthZone, localSeat?: LocalSeatImport): StoredState => {
+  const initializeCivilization = (context: SeatContext, _birthZone: BirthZone, localSeat?: LocalSeatImport): StoredState => {
     if (localSeat) {
       return prepareImportedLocalSeat(localSeat, context, now());
     }
-    return { simulation: createCivilization({ context, birthZone }), anchor_real_ms: now() };
+    return { simulation: createCivilization({ context }), anchor_real_ms: now() };
   };
 
   app.post('/api/auth/register/code', async (request, reply) => {
@@ -284,7 +284,7 @@ export function registerWebAuth(
       userAgent: typeof request.headers['user-agent'] === 'string' ? request.headers['user-agent'] : undefined,
       displayName: data.display_name,
       callsign: data.callsign,
-      birthZone: data.birth_zone ?? 'spiral_arm',
+      birthZone: 'spiral_arm',
       tokenHash: digest(token),
       previousTokenHash: cookieHash(request, sessionCookie),
       expiresAt: new Date(now() + age * 1000),

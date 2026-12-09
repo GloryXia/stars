@@ -813,8 +813,6 @@
         const verificationCode = (codeInput?.value || '').trim();
         const password = document.getElementById('reg-pass')?.value || '';
         const agree = Boolean(document.getElementById('reg-agree')?.checked);
-        const zoneInput = regForm.querySelector('input[name="birth_zone"]:checked');
-        const birth_zone = zoneInput ? zoneInput.value : 'spiral_arm';
         if (!email.includes('@') || password.length < 8 || !agree) {
           setStatus(regStatus, t('reg.status.err'), 'is-warn');
           return;
@@ -831,7 +829,6 @@
             email,
             password,
             callsign,
-            birth_zone,
             remember: true,
           };
           if (emailVerificationRequired) payload.verification_code = verificationCode;

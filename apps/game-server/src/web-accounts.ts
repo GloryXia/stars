@@ -367,6 +367,12 @@ async function queryProfile(client: Pick<DatabaseClient, 'query'>, accountId: st
   return row ? mapProfile(row) : undefined;
 }
 
+function birthZoneForRadius(rGalLy: number): BirthZone {
+  if (rGalLy < 14_000) return 'inner_frontier';
+  if (rGalLy > 33_000) return 'outer_halo';
+  return 'spiral_arm';
+}
+
 async function ensureSeat(
   client: DatabaseClient,
   accountId: string,
@@ -382,6 +388,14 @@ async function ensureSeat(
   if (existing.rows[0]) return existing.rows[0];
   const context: SeatContext = { epoch_id: WEB_EPOCH_ID, seat_id: randomUUID(), civ_gen: 1 };
   const snapshot = initialize(context, birthZone);
+  const sampledRadius = (snapshot.simulation as { sector_env?: { r_gal_ly?: unknown } } | null | undefined)?.sector_env?.r_gal_ly;
+  if (typeof sampledRadius === 'number' && Number.isFinite(sampledRadius)) {
+    const sampledZone = birthZoneForRadius(sampledRadius);
+    await client.query(
+      `UPDATE accounts SET birth_zone = $2 WHERE account_id = $1 AND birth_zone <> $2`,
+      [accountId, sampledZone],
+    );
+  }
   await client.query(
     `INSERT INTO seats (epoch_id, seat_id, account_id, current_civ_gen)
      VALUES ($1, $2, $3, $4)`,
@@ -951,10 +965,6 @@ export class PostgresWebAccounts implements WebAccounts {
       if (patch.callsign !== undefined) {
         params.push(patch.callsign);
         sets.push(`callsign = $${params.length}`);
-      }
-      if (patch.birth_zone !== undefined) {
-        params.push(patch.birth_zone);
-        sets.push(`birth_zone = $${params.length}`);
       }
       if (sets.length > 0) {
         sets.push('updated_at = now()');

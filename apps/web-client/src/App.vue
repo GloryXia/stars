@@ -17,15 +17,11 @@ import {
 } from './transport.js';
 import AccountPanel from './AccountPanel.vue';
 import ObservatoryPanel from './ObservatoryPanel.vue';
-import JointProjectPanel from './JointProjectPanel.vue';
 import SeatPanel from './SeatPanel.vue';
 import DysonPanel from './DysonPanel.vue';
 import ConstructionPanel from './ConstructionPanel.vue';
 import SurveyPanel from './SurveyPanel.vue';
-import WavefrontPanel from './WavefrontPanel.vue';
-import OperationsPanel from './OperationsPanel.vue';
 import HazardPanel from './HazardPanel.vue';
-import SentinelPanel from './SentinelPanel.vue';
 import {
   UiField,
   UiSegmented,
@@ -42,8 +38,8 @@ const ReplayModule = defineAsyncComponent(() => import('./replay/ReplayModule.vu
 type PrimaryMenu = 'network' | 'observatory' | 'works' | 'defense' | 'system';
 
 const stageKeys: Record<ProgressStage, TranslationKey> = {
-  incomplete: 'incomplete', ship_lost: 'ship_lost', station_failed: 'station_failed', relay_only: 'relay_only',
-  unavailable: 'journeyUnavailable', build_world: 'journeyWorld', research_persistence: 'journeyPersist', ready: 'journeyReady',
+  incomplete: 'incomplete', ship_lost: 'ship_lost', station_failed: 'station_failed',
+  unavailable: 'journeyUnavailable', build_world: 'journeyWorld', ready: 'journeyReady',
   scheduled: 'journeyScheduled', in_flight: 'journeyFlight', awaiting_receipt: 'journeyReceipt', unconfirmed: 'journeyUnconfirmed',
   develop_network: 'journeyNetwork', extinct: 'journeyExtinct',
 };
@@ -57,9 +53,8 @@ const qualityLabels: Record<QualityTier, TranslationKey> = {
 };
 const allAchievementIds: readonly AchievementId[] = [
   'simultaneous_gaze',
+  'biosignature_spectrum',
   'cross_generation_echo',
-  'shell_lurker',
-  'fog_seeker',
   'steady_survivor',
 ];
 const menuTitleKeys: Record<PrimaryMenu, TranslationKey> = {
@@ -343,10 +338,10 @@ watch(stargaze, enabled => {
 // Multi-level strategy navigation state
 const activeMenu = ref<PrimaryMenu | null>(typeof window !== 'undefined' && window.innerWidth <= 860 ? null : 'works');
 watch(activeMenu, () => { drawerExpanded.value = false; });
-const networkTab = ref<'expedition' | 'survey' | 'logistics'>('expedition');
-const observatoryTab = ref<'wavefronts' | 'progress' | 'photometry'>('wavefronts');
-const worksTab = ref<'queue' | 'capabilities' | 'plan' | 'stability' | 'swarm'>('queue');
-const defenseTab = ref<'stealth' | 'hazards' | 'sentinel'>('stealth');
+const networkTab = ref<'expedition' | 'survey'>('expedition');
+const observatoryTab = ref<'sky' | 'progress'>('sky');
+const worksTab = ref<'queue' | 'capabilities' | 'swarm'>('queue');
+const defenseTab = ref<'hazards' | 'stability'>('hazards');
 const systemTab = ref<'display' | 'account' | 'replay'>('display');
 const surveyNode = ref('A');
 
@@ -399,7 +394,7 @@ watch(view, v => {
   // Detect completed construction for light-letter log + soft chime
   const actDim = v['self.telemetry']?.active_construction?.dimension;
   if (prevActiveWorkDim && !actDim) {
-    const key: TranslationKey = prevActiveWorkDim === 'persist' ? 'persistTech' : (prevActiveWorkDim as TranslationKey);
+    const key = prevActiveWorkDim as TranslationKey;
     audio.playArrival();
     pushLightLetter({
       kind: 'work',
@@ -444,13 +439,13 @@ const dispatchLabel = computed(() => {
   if (freightWaiting.value) return t('insufficientFreight');
   if (route.value) return `${t('dispatchTo')} → ${route.value.target.label} · ${route.value.distanceLy.toFixed(2)} LY`;
   if (['scheduled', 'in_flight', 'awaiting_receipt'].includes(progress.value.stage)) return t('committed');
-  if (progress.value.stage === 'build_world' || progress.value.stage === 'research_persistence') return t('expeditionLockedAction');
+  if (progress.value.stage === 'build_world') return t('expeditionLockedAction');
   return t('expeditionChooseTarget');
 });
 const status = computed(() => {
   if (requestError.value) return requestError.value;
   if (progress.value.stage === 'extinct') return t('civilizationExtinct');
-  if (progress.value.stage === 'build_world' || progress.value.stage === 'research_persistence') return t('expeditionLocked');
+  if (progress.value.stage === 'build_world') return t('expeditionLocked');
   if (accepted.value) return t('commandApplied');
   if (route.value) return t(invalidPayload.value ? 'positivePayload' : freightWaiting.value ? 'insufficientFreight' : 'ready');
   return '';
@@ -463,17 +458,16 @@ const networkBadge = computed(() => {
   const flights = telemetry.value?.expeditions_in_flight_count ?? 0;
   return flights > 0 ? String(flights) : '';
 });
-const b1Warning = computed(() => view.value?.['hazards.b1']?.warning);
+const b1Warning = computed(() => view.value?.['hazards.state']?.warning);
 const b1Countdown = computed(() => {
   if (!b1Warning.value || !view.value) return '';
   const seconds = Math.max(0, Math.ceil(((b1Warning.value.t_impact_sim_s - view.value.t_sim_s) / SIM_SECONDS_PER_YEAR) * 60));
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 });
-const defenseAlert = computed(() => !!b1Warning.value || (telemetry.value?.stealth?.heat_sink_pct ?? 0) >= 90);
 const sdiAlert = computed(() => (telemetry.value?.sdi_total ?? 0) >= 90 || !!view.value?.['extinction.report'].extinct);
 const sdiWarn = computed(() => (telemetry.value?.sdi_total ?? 0) >= 38 && (telemetry.value?.sdi_total ?? 0) < 90);
 const sdiPct = computed(() => Math.min(100, Math.max(0, telemetry.value?.sdi_total ?? 0)));
-const heatPct = computed(() => Math.min(100, Math.max(0, telemetry.value?.stealth?.heat_sink_pct ?? 0)));
+const defenseAlert = computed(() => !!b1Warning.value || sdiAlert.value);
 
 // Light-Cone Causality Arc (active expedition / pending receipt -> linear progress; fallback -> 5-slot build queue axis)
 const activeCausality = computed(() => {
@@ -516,8 +510,7 @@ const queueAxisSlots = computed(() => {
 const activeWorkShort = computed(() => {
   const act = telemetry.value?.active_construction;
   if (!act) return t('idleWork');
-  const key: TranslationKey = act.dimension === 'persist' ? 'persistTech' : act.dimension;
-  return t(key);
+  return t(act.dimension);
 });
 const unlockedAchievements = computed(() => new Set((telemetry.value?.achievements ?? []).map(a => a.id)));
 
@@ -534,10 +527,10 @@ function toggleMenu(menu: PrimaryMenu) {
 function jumpTo(menu: PrimaryMenu, sub?: string) {
   stargaze.value = false;
   activeMenu.value = menu;
-  if (menu === 'network' && (sub === 'expedition' || sub === 'survey' || sub === 'logistics')) networkTab.value = sub;
-  if (menu === 'observatory' && (sub === 'wavefronts' || sub === 'progress' || sub === 'photometry')) observatoryTab.value = sub;
-  if (menu === 'works' && (sub === 'queue' || sub === 'capabilities' || sub === 'plan' || sub === 'stability' || sub === 'swarm')) worksTab.value = sub;
-  if (menu === 'defense' && (sub === 'stealth' || sub === 'hazards' || sub === 'sentinel')) defenseTab.value = sub;
+  if (menu === 'network' && (sub === 'expedition' || sub === 'survey')) networkTab.value = sub;
+  if (menu === 'observatory' && (sub === 'sky' || sub === 'progress')) observatoryTab.value = sub;
+  if (menu === 'works' && (sub === 'queue' || sub === 'capabilities' || sub === 'swarm')) worksTab.value = sub;
+  if (menu === 'defense' && (sub === 'hazards' || sub === 'stability')) defenseTab.value = sub;
   if (menu === 'system' && (sub === 'display' || sub === 'account' || sub === 'replay')) systemTab.value = sub;
   if (window.innerWidth <= 960) selected.value = undefined;
 }
@@ -595,20 +588,15 @@ async function send(action?: SeatCommandEnvelope['action']): Promise<boolean> {
     if (action.type === 'dispatch_expedition' && activeRoute) {
       const etaYr = activeRoute.distanceLy * 10 + activeRoute.distanceLy;
       showOrderToast(`${t('orderSentEta')} ${etaYr.toFixed(1)} ${yrUnit}`);
-    } else if ((action.type === 'set_node_coordination' || action.type === 'request_station_access') && 'node_id' in action) {
+    } else if (action.type === 'set_node_coordination') {
       const dist = distanceToCatalogStar(action.node_id);
       if (dist !== undefined) {
         showOrderToast(`${t('orderSentEta')} ${(dist * 2).toFixed(1)} ${yrUnit}`);
       } else {
         showOrderToast(t('orderSentInstant'));
       }
-    } else if (action.type === 'emit_directed_ray' && action.options?.target_node_id) {
-      const dist = distanceToCatalogStar(action.options.target_node_id);
-      if (dist !== undefined) {
-        showOrderToast(`${t('orderSentEta')} ${dist.toFixed(1)} ${yrUnit}`);
-      } else {
-        showOrderToast(t('orderSentInstant'));
-      }
+    } else if (action.type === 'send_beacon_ping') {
+      showOrderToast(`${t('orderSentInstant')} · 1.00c`);
     } else {
       showOrderToast(t('orderSentInstant'));
     }
@@ -618,7 +606,8 @@ async function send(action?: SeatCommandEnvelope['action']): Promise<boolean> {
 async function dispatch() {
   if (!canDispatch.value || !route.value) return;
   await send({
-    type: 'dispatch_expedition', target_node_id: route.value.target.catalog_id, drive_mode: 'standard_010c',
+    type: 'dispatch_expedition',
+    target_node_id: route.value.target.catalog_id,
     ...(requestedPayload.value !== undefined && { payload_t: requestedPayload.value }),
   });
 }
@@ -1038,8 +1027,8 @@ onUnmounted(() => {
 
         <div class="tel-cell-wrap">
           <button type="button" class="tel-cell tel-dual" :class="{ 'is-alert': sdiAlert, 'is-warn': sdiWarn }"
-            :aria-pressed="activeMenu === 'works' && worksTab === 'stability'"
-            @click="jumpTo('works', 'stability')">
+            :aria-pressed="activeMenu === 'defense' && defenseTab === 'stability'"
+            @click="jumpTo('defense', 'stability')">
             <div class="dual-row">
               <span class="tel-k">SDI</span>
               <div class="mini-track" aria-hidden="true">
@@ -1048,20 +1037,13 @@ onUnmounted(() => {
               </div>
               <strong class="dual-num">{{ telemetry ? `${telemetry.sdi_total.toFixed(0)}%` : '—' }}</strong>
             </div>
-            <div class="dual-row">
-              <span class="tel-k">{{ t('heatShort') }}</span>
-              <div class="mini-track" aria-hidden="true">
-                <span class="mini-fill is-heat" :style="{ width: `${heatPct}%` }"></span>
-              </div>
-              <strong class="dual-num">{{ telemetry?.stealth ? `${heatPct.toFixed(0)}%` : '0%' }}</strong>
-            </div>
           </button>
           <div class="tel-popover" role="tooltip">
             <div class="tel-pop-title">{{ t('tipSdiTitle') }}</div>
             <p class="tel-pop-desc">{{ t('tipSdiDesc') }}</p>
             <div v-if="telemetry" class="tel-pop-meta">
               <span>SDI {{ telemetry.sdi_total.toFixed(1) }}%</span>
-              <span>{{ t('heatShort') }} {{ heatPct.toFixed(0) }}%</span>
+              <span>{{ t('worlds') }} {{ telemetry.n_worlds }} / 4</span>
             </div>
           </div>
         </div>
@@ -1071,7 +1053,7 @@ onUnmounted(() => {
       <div class="topbar-controls">
         <button type="button" class="mobile-sdi-dot" :class="{ 'is-alert': sdiAlert, 'is-warn': sdiWarn }"
           :aria-label="`SDI ${telemetry ? telemetry.sdi_total.toFixed(0) : 0}%`"
-          @click="jumpTo('works', 'stability')"></button>
+          @click="jumpTo('defense', 'stability')"></button>
 
         <button id="topbar-account-btn" type="button" class="account-topbar-btn"
           :class="{ 'is-online': account }"
@@ -1185,7 +1167,6 @@ onUnmounted(() => {
           <div class="drawer-subtabs" role="tablist">
             <button type="button" role="tab" :aria-selected="networkTab === 'expedition'" @click="networkTab = 'expedition'">{{ t('tabExpedition') }}</button>
             <button type="button" role="tab" :aria-selected="networkTab === 'survey'" @click="networkTab = 'survey'">{{ t('tabSurvey') }}</button>
-            <button type="button" role="tab" :aria-selected="networkTab === 'logistics'" @click="networkTab = 'logistics'">{{ t('tabLogistics') }}</button>
           </div>
           <div class="drawer-body">
             <SeatPanel v-if="networkTab === 'expedition'"
@@ -1206,7 +1187,7 @@ onUnmounted(() => {
               @select="selectStar"
               @dispatch="dispatch"
             />
-            <div v-else-if="networkTab === 'survey'" class="hud-section">
+            <div v-else class="hud-section">
               <div class="catalog-pills">
                 <button v-for="entry in catalog" :key="entry.catalog_id" type="button" class="chip-btn"
                   :aria-pressed="surveyNode === entry.catalog_id" @click="surveyNode = entry.catalog_id">
@@ -1226,47 +1207,17 @@ onUnmounted(() => {
                 <p class="meta-line">{{ t('surveyWaiting') }}</p>
               </div>
             </div>
-            <SeatPanel v-else
-              v-model:payload-input="payloadInput"
-              panel-mode="logistics"
-              :locale="locale"
-              :invalid-payload="invalidPayload"
-              :catalog="catalog"
-              :view="view"
-              :selected="selected"
-              :now-sim="nowSim"
-              :t="t"
-              :writable="writable"
-              :can-dispatch="canDispatch"
-              :dispatch-label="dispatchLabel"
-              :status="status"
-              :route="route"
-              @extraction="send({ type: 'set_extraction_power', fraction: $event })"
-            />
-            <JointProjectPanel v-if="networkTab==='logistics' && view?.['self.network'].station_access" :key="view.civ_gen"
-              :view="view" :writable="writable" :t="t" @propose="send($event)" />
           </div>
         </template>
 
         <!-- Domain 2: Deep-Space Survey & Cosmic Milestones -->
         <template v-else-if="activeMenu === 'observatory'">
           <div class="drawer-subtabs" role="tablist">
-            <button type="button" role="tab" :aria-selected="observatoryTab === 'wavefronts'" @click="observatoryTab = 'wavefronts'">{{ t('tabWavefronts') }}</button>
-            <button v-if="view?.['self.dyson']" type="button" role="tab" :aria-selected="observatoryTab === 'photometry'" @click="observatoryTab = 'photometry'">{{ t('swObserve') }}</button>
+            <button type="button" role="tab" :aria-selected="observatoryTab === 'sky'" @click="observatoryTab = 'sky'">{{ t('tabSky') }}</button>
             <button type="button" role="tab" :aria-selected="observatoryTab === 'progress'" @click="observatoryTab = 'progress'">{{ t('tabProgress') }}</button>
           </div>
           <div class="drawer-body">
-            <DysonPanel v-if="observatoryTab==='photometry' && view?.['self.dyson']" mode="observe" :key="constructionKey" :catalog="catalog" :view="view" :writable="writable" :send="send" :t="t"/>
-            <template v-else-if="observatoryTab === 'wavefronts'">
-              <WavefrontPanel v-if="telemetry?.telescope" :view="view" :writable="writable" :t="t"
-                @orient="(theta_deg, phi_deg, omega_deg2) => send({ type: 'orient_telescope', theta_deg, phi_deg, omega_deg2 })" />
-              <div v-else class="hud-section">
-                <div class="subblock">
-                  <div class="subblock-title">{{ t('wavefrontHeading') }}</div>
-                  <p class="meta-line">{{ t('obs') }} Lv.{{ telemetry?.tech_levels_5.obs ?? 0 }} · {{ t('wavefrontNone') }}</p>
-                </div>
-              </div>
-            </template>
+            <DysonPanel v-if="observatoryTab === 'sky' && view" mode="observe" :locale="locale" :key="constructionKey" :catalog="catalog" :view="view" :writable="writable" :send="send" :t="t"/>
             <div v-else class="hud-section">
               <div class="subblock journey-card">
                 <span class="subblock-title">{{ t('nextObjective') }}</span>
@@ -1285,18 +1236,16 @@ onUnmounted(() => {
           </div>
         </template>
 
-        <!-- Domain 3: Civilization Works & Governance -->
+        <!-- Domain 3: Civilization Works & Capabilities -->
         <template v-else-if="activeMenu === 'works'">
           <div class="drawer-subtabs" role="tablist">
             <button type="button" role="tab" :aria-selected="worksTab === 'queue'" @click="worksTab = 'queue'">{{ t('tabQueue') }}</button>
-            <button v-if="view?.['self.dyson']" type="button" role="tab" :aria-selected="worksTab === 'swarm'" @click="worksTab = 'swarm'">{{ t('swBuild') }}</button>
             <button type="button" role="tab" :aria-selected="worksTab === 'capabilities'" @click="worksTab = 'capabilities'">{{ t('tabCapabilities') }}</button>
-            <button type="button" role="tab" :aria-selected="worksTab === 'plan'" @click="worksTab = 'plan'">{{ t('tabPlan') }}</button>
-            <button type="button" role="tab" :aria-selected="worksTab === 'stability'" @click="worksTab = 'stability'">{{ t('tabStability') }}</button>
+            <button v-if="view?.['self.dyson']" type="button" role="tab" :aria-selected="worksTab === 'swarm'" @click="worksTab = 'swarm'">{{ t('swBuild') }}</button>
           </div>
           <div class="drawer-body">
-            <DysonPanel v-if="worksTab==='swarm' && view?.['self.dyson']" mode="build" :key="constructionKey" :catalog="catalog" :view="view" :writable="writable" :send="send" :t="t"/>
-            <ConstructionPanel v-else-if="worksTab!=='swarm'"
+            <DysonPanel v-if="worksTab === 'swarm' && view?.['self.dyson']" mode="build" :locale="locale" :key="constructionKey" :catalog="catalog" :view="view" :writable="writable" :send="send" :t="t"/>
+            <ConstructionPanel v-else-if="worksTab !== 'swarm'"
               :key="constructionKey"
               :sub-tab="worksTab"
               :view="view"
@@ -1312,47 +1261,23 @@ onUnmounted(() => {
           </div>
         </template>
 
-        <!-- Domain 4: Strategic Defense, Stealth & Sentinel -->
+        <!-- Domain 4: Cosmic Hazard Defense & Stability -->
         <template v-else-if="activeMenu === 'defense'">
           <div class="drawer-subtabs" role="tablist">
-            <button type="button" role="tab" :aria-selected="defenseTab === 'stealth'" @click="defenseTab = 'stealth'">{{ t('tabStealthRay') }}</button>
             <button type="button" role="tab" :aria-selected="defenseTab === 'hazards'" @click="defenseTab = 'hazards'">{{ t('tabHazards') }}</button>
-            <button type="button" role="tab" :aria-selected="defenseTab === 'sentinel'" @click="defenseTab = 'sentinel'">{{ t('tabSentinel') }}</button>
+            <button type="button" role="tab" :aria-selected="defenseTab === 'stability'" @click="defenseTab = 'stability'">{{ t('tabStability') }}</button>
           </div>
           <div class="drawer-body">
-            <template v-if="defenseTab === 'stealth'">
-              <OperationsPanel sub-tab="stealth" :catalog="catalog" :view="view" :writable="writable" :t="t" :send="send" />
-              <div v-if="!telemetry?.stealth" class="subblock">
-                <dl class="readouts compact-readouts">
-                  <div><dt>{{ t('stealth') }}</dt><dd>Lv.{{ telemetry?.tech_levels_5.stealth ?? 0 }}</dd></div>
-                  <div><dt>{{ t('beacon') }}</dt><dd>Lv.{{ telemetry?.tech_levels_5.beacon ?? 0 }}</dd></div>
-                  <div><dt>{{ t('strike') }}</dt><dd>Lv.{{ telemetry?.tech_levels_5.strike ?? 0 }}</dd></div>
-                </dl>
-              </div>
-            </template>
-            <template v-else-if="defenseTab === 'hazards'">
-              <HazardPanel v-if="view?.['hazards.b1']?.enabled" :view="view" :writable="writable" :t="t"
-                @deflect="send({ type: 'deflect_b1', event_id: $event })" />
-              <div v-else class="hud-section">
-                <div class="subblock">
-                  <div class="subblock-title">{{ t('hazardHeading') }}</div>
-                  <p class="meta-line">{{ t('b1Preparation') }}</p>
-                  <dl class="readouts compact-readouts">
-                    <div><dt>{{ t('obs') }}</dt><dd>Lv.{{ telemetry?.tech_levels_5.obs ?? 0 }}</dd></div>
-                    <div><dt>{{ t('strike') }}</dt><dd>Lv.{{ telemetry?.tech_levels_5.strike ?? 0 }}</dd></div>
-                  </dl>
-                </div>
-              </div>
-            </template>
-            <div v-else class="hud-section">
-              <SentinelPanel :catalog="catalog" :view="view" :writable="writable" :t="t"
-                @configure="(trigger_mode, rules) => send({ type: 'configure_sentinel_reflex', trigger_mode, rules })" />
-              <OperationsPanel sub-tab="migration" :catalog="catalog" :view="view" :writable="writable" :t="t" :send="send" />
-              <div v-if="telemetry?.progression_model !== 'local_engineering_v1' || !view?.['sentinel.reflex_rules']" class="subblock">
-                <div class="subblock-title">{{ t('sentinelHeading') }}</div>
-                <p class="meta-line">{{ t('migrateHeading') }} · {{ t('persistTech') }} Lv.{{ telemetry?.tech_levels_5.persist ?? 0 }} / 4</p>
-              </div>
-            </div>
+            <HazardPanel
+              :sub-tab="defenseTab"
+              :locale="locale"
+              :view="view"
+              :previous-extinction="state.previousExtinction"
+              :writable="writable"
+              :t="t"
+              @deflect="send({ type: 'deflect_impact', event_id: $event })"
+              @policy="send({ type: 'set_defense_policy', ...$event })"
+            />
           </div>
         </template>
 
@@ -1536,8 +1461,6 @@ onUnmounted(() => {
       @dispatch="dispatch"
       @coordinate="coordinate"
       @abandon="send({ type: 'abandon_node', node_id: $event })"
-      @remote-build="(node_id, dimension) => send({ type: 'allocate_evolution_point', dimension, node_id, unit_mass_t: 20, queue_op: 'enqueue' })"
-      @access="(node_id, dispatch_t, term_years, share_survey, share_observations, allow_construction) => send({ type: 'request_station_access', node_id, dispatch_t, term_years, share_survey, ...(share_observations && { share_observations: true }), ...(allow_construction && { allow_construction: true }) })"
       @analyze="(node_id, site) => send({ type: 'analyze_survey', node_id, site, survey_revision: view?.['self.exploration']?.revision })"
     />
     </Transition>

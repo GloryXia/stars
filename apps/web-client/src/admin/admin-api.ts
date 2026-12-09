@@ -1,14 +1,19 @@
 import {
   adminReleaseSchemas,
+  type AdminCrisisDrillRequest,
+  type AdminHazardDrillRequest,
   type AdminOverview,
   type AdminReceiptEntry,
   type AdminSeatDetail,
   type AdminSeatSummary,
   type AdminSectorSummary,
+  type CrisesRelease,
   type EnumRegistryRelease,
   type GameplayModule,
+  type HazardsRelease,
   type MechanicsRelease,
   type ModuleSummary,
+  type PhenomenaRelease,
   type ReleaseHistoryEntry,
   type SurveyRelease,
 } from '@stars/contracts';
@@ -17,7 +22,21 @@ export type ModuleReleaseByKind = {
   exploration: SurveyRelease;
   mechanics: MechanicsRelease;
   enums: EnumRegistryRelease;
+  hazards: HazardsRelease;
+  phenomena: PhenomenaRelease;
+  crises: CrisesRelease;
 };
+
+export interface HazardDrillResponse {
+  triggered: string;
+  detail: string;
+  view_version: number;
+  t_sim_s: number;
+  sdi_total: number;
+  main_grid_online: boolean;
+  repair_remaining_sim_s: number | null;
+  extinct: boolean;
+}
 
 export interface DiffItem {
   path: string;
@@ -182,6 +201,28 @@ export class AdminApiClient {
 
   async getSeatDetail(epochId: string, seatId: string): Promise<AdminSeatDetail> {
     return this.request<AdminSeatDetail>(`/api/admin/ops/seats/${epochId}/${seatId}`);
+  }
+
+  async triggerSeatHazard(
+    epochId: string,
+    seatId: string,
+    payload: AdminHazardDrillRequest,
+  ): Promise<HazardDrillResponse> {
+    return this.request<HazardDrillResponse>(`/api/admin/ops/seats/${epochId}/${seatId}/trigger-hazard`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async triggerSeatCrisis(
+    epochId: string,
+    seatId: string,
+    payload: AdminCrisisDrillRequest,
+  ): Promise<HazardDrillResponse> {
+    return this.request<HazardDrillResponse>(`/api/admin/ops/seats/${epochId}/${seatId}/trigger-crisis`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   }
 
   async listSectors(): Promise<AdminSectorSummary[]> {

@@ -4,8 +4,8 @@ import { readPublicRuntimeDictionary, registerGameplayAdmin } from './gameplay-c
 import { registerAdminOps } from './admin-ops.js';
 import { SeatNotFoundError, type DatabasePool } from '@stars/database';
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { DEFAULT_MECHANICS, LAUNCH_SURVEY, DEV_CONTEXT, HUMAN_SCOPES, restartCivilizationSchema, seatCommandSchema, type ArchivedExtinction, type MechanicsConfig, type SeatContext, type SeatViewProjection, type PublicCatalog } from '@stars/contracts';
-import { acceptCommand, advanceSimulation, createSimulation, createCivilization, projectSeat, publicCatalog, restoreSimulation, SimError, withMechanicsConfig } from '@stars/sim-core';
+import { DEFAULT_MECHANICS, LAUNCH_CRISES, LAUNCH_HAZARDS, LAUNCH_PHENOMENA, LAUNCH_SURVEY, DEV_CONTEXT, HUMAN_SCOPES, restartCivilizationSchema, seatCommandSchema, type ArchivedExtinction, type CrisesRelease, type HazardsRelease, type MechanicsConfig, type PhenomenaRelease, type SeatContext, type SeatViewProjection, type PublicCatalog } from '@stars/contracts';
+import { acceptCommand, advanceSimulation, createSimulation, createCivilization, migrateLegacySnapshotToV12, projectSeat, publicCatalog, SimError, withRuntimeConfig } from '@stars/sim-core';
 import { RepositoryError, type SeatRepository, type SeatTransaction, type StoredState } from './repository.js';
 import { GOOGLE_CALLBACK_PATH } from './google-oidc.js';
 import { registerWebAuth, type WebAuthOptions } from './web-auth.js';
@@ -58,19 +58,19 @@ export function createApp(options:AppOptions){
   const adminExpectedOrigin = adminUrl?.origin;
   const now=options.now??Date.now;
   app.decorateRequest('player', null);
-  const load=async(tx:SeatTransaction, player:WebPlayer, mechanics:MechanicsConfig)=>{
+  const load=async(tx:SeatTransaction, player:WebPlayer, mechanics:MechanicsConfig, hazards:HazardsRelease, phenomena:PhenomenaRelease, crises:CrisesRelease)=>{
     const saved=tx.snapshot as Partial<StoredState>;
     if(saved.simulation===undefined){
       if(Object.keys(saved).length)throw new Error('Unsupported persisted snapshot');
       const create = player === DEV_PLAYER && options.newSeatMode === 'm1_fixture' ? createSimulation : createCivilization;
-      return {state:withMechanicsConfig(mechanics, () => create({context:tx.context})),anchor_real_ms:now()};
+      return {state:withRuntimeConfig({mechanics, hazards, phenomena, crises}, () => create({context:tx.context})),anchor_real_ms:now()};
     }
     if(!Number.isFinite(saved.anchor_real_ms))throw new Error('Invalid snapshot clock');
-    const state=restoreSimulation(saved.simulation);
+    const { state } = migrateLegacySnapshotToV12(saved.simulation, { mechanics, hazards, phenomena, crises });
     if (!sameContext(state.context, tx.context)) throw new Error('Persisted snapshot context mismatch');
     const elapsed=Math.max(state.t_real_s,(now()-saved.anchor_real_ms!)/1000);
     const light=await prepareStellarSurvey(tx,state,saved.anchor_real_ms!,elapsed);
-    advanceSimulation(state,elapsed,light,undefined,mechanics);
+    advanceSimulation(state,elapsed,light,undefined,mechanics,hazards,phenomena,crises);
     return {state,anchor_real_ms:saved.anchor_real_ms!};
   };
   app.setErrorHandler((error,_req,reply)=>{
@@ -135,18 +135,24 @@ export function createApp(options:AppOptions){
   });
   if (options.admin) {
     registerGameplayAdmin(app, options.admin.db);
-    registerAdminOps(app, options.admin.db);
+    registerAdminOps(app, options.admin.db, now);
   }
   app.get('/api/gameplay/dictionary', async () => readPublicRuntimeDictionary(options.configDb ?? options.admin?.db));
   const webAuth = options.webAuth && registerWebAuth(app, options.webAuth, now, options.repository);
   const currentSeat=<T>(player:WebPlayer,fn:(tx:SeatTransaction)=>Promise<T>)=>options.repository.transaction(seatScope(player.context),player.accountId,fn);
-  const describeSeat=(state:ReturnType<typeof createCivilization>,anchor_real_ms:number,surveyRelease = LAUNCH_SURVEY,mechanics:MechanicsConfig = DEFAULT_MECHANICS)=>({
-    state:{simulation:state,anchor_real_ms},view:projectSeat(state,surveyRelease,mechanics),catalog:publicCatalog(state),
+  const describeSeat=(state:ReturnType<typeof createCivilization>,anchor_real_ms:number,surveyRelease = LAUNCH_SURVEY,mechanics:MechanicsConfig = DEFAULT_MECHANICS,hazards:HazardsRelease = LAUNCH_HAZARDS,phenomena:PhenomenaRelease = LAUNCH_PHENOMENA,crises:CrisesRelease = LAUNCH_CRISES)=>({
+    state:{simulation:state,anchor_real_ms},view:projectSeat(state,surveyRelease,mechanics,hazards,phenomena,crises),catalog:publicCatalog(state),
   });
   const readSeat=async(tx:SeatTransaction,player:WebPlayer)=>{
-    const mechanics=(await tx.mechanicsRelease?.())?.catalog ?? DEFAULT_MECHANICS;
-    const runtime=await load(tx,player,mechanics);
-    const data=describeSeat(runtime.state,runtime.anchor_real_ms,await tx.surveyRelease?.(),mechanics);
+    const [mechanics, hazards, phenomena, crises, survey] = await Promise.all([
+      tx.mechanicsRelease?.().then(r => r.catalog) ?? Promise.resolve(DEFAULT_MECHANICS),
+      tx.hazardsRelease?.() ?? Promise.resolve(LAUNCH_HAZARDS),
+      tx.phenomenaRelease?.() ?? Promise.resolve(LAUNCH_PHENOMENA),
+      tx.crisesRelease?.() ?? Promise.resolve(LAUNCH_CRISES),
+      tx.surveyRelease?.(),
+    ]);
+    const runtime=await load(tx,player,mechanics,hazards,phenomena,crises);
+    const data=describeSeat(runtime.state,runtime.anchor_real_ms,survey,mechanics,hazards,phenomena,crises);
     await tx.save(data.state,data.view);
     return data;
   };
@@ -190,20 +196,21 @@ export function createApp(options:AppOptions){
       if(source>tx.context.civ_gen)throw new RepositoryError('CIVILIZATION_CHANGED',409);
       // A retry against a generation already archived returns the current civilization.
       if(source<tx.context.civ_gen)return bootstrapInTransaction(tx,player);
-      const mechanics=(await tx.mechanicsRelease?.())?.catalog ?? DEFAULT_MECHANICS;
-      const runtime=await load(tx,player,mechanics);
-      const release=await tx.surveyRelease?.();
-      const ended=describeSeat(runtime.state,runtime.anchor_real_ms,release,mechanics);
+      const [mechanics, hazards, phenomena, crises, release] = await Promise.all([
+        tx.mechanicsRelease?.().then(r => r.catalog) ?? Promise.resolve(DEFAULT_MECHANICS),
+        tx.hazardsRelease?.() ?? Promise.resolve(LAUNCH_HAZARDS),
+        tx.phenomenaRelease?.() ?? Promise.resolve(LAUNCH_PHENOMENA),
+        tx.crisesRelease?.() ?? Promise.resolve(LAUNCH_CRISES),
+        tx.surveyRelease?.(),
+      ]);
+      const runtime=await load(tx,player,mechanics,hazards,phenomena,crises);
+      const ended=describeSeat(runtime.state,runtime.anchor_real_ms,release,mechanics,hazards,phenomena,crises);
       const report=ended.view['extinction.report'];
       if(!report.extinct)throw new RepositoryError('CIVILIZATION_NOT_EXTINCT',409);
       const nextContext={...tx.context,civ_gen:source+1};
-      const hadMonument=report.physical_remnants==='gw_monument_lv4';
-      const accountProfile = player !== DEV_PLAYER ? await webAuth?.profile(player.accountId) : undefined;
-      const next=describeSeat(withMechanicsConfig(mechanics, () => createCivilization({
+      const next=describeSeat(withRuntimeConfig({mechanics, hazards, phenomena, crises}, () => createCivilization({
         context:nextContext,
-        ...(accountProfile ? { birthZone: accountProfile.birth_zone } : {}),
-        ...(hadMonument ? {predecessorMonument:{pos_vec3:[1850,-920,310],source_id:`remnant:gw:gen-${source}`}} : {}),
-      })),now(),release,mechanics);
+      })),now(),release,mechanics,hazards,phenomena,crises);
       await tx.lifecycle.restart(ended,next);
       return bootstrapPayload(player,nextContext,next,true,{civ_gen:source,report});
     });
@@ -222,15 +229,20 @@ export function createApp(options:AppOptions){
       const existing=await tx.receipt(command.principal.kind,command.command_id);
       if(existing){if(existing.payload_hash!==payload_hash)throw new RepositoryError('IDEMPOTENCY_CONFLICT',409);return existing;}
       if(!tx.isCurrent)throw new RepositoryError('CIVILIZATION_CHANGED',409);
-      const mechanics=(await tx.mechanicsRelease?.())?.catalog ?? DEFAULT_MECHANICS;
-      const runtime=await load(tx, player, mechanics);
-      const release=await tx.surveyRelease?.();
+      const [mechanics, hazards, phenomena, crises, release] = await Promise.all([
+        tx.mechanicsRelease?.().then(r => r.catalog) ?? Promise.resolve(DEFAULT_MECHANICS),
+        tx.hazardsRelease?.() ?? Promise.resolve(LAUNCH_HAZARDS),
+        tx.phenomenaRelease?.() ?? Promise.resolve(LAUNCH_PHENOMENA),
+        tx.crisesRelease?.() ?? Promise.resolve(LAUNCH_CRISES),
+        tx.surveyRelease?.(),
+      ]);
+      const runtime=await load(tx, player, mechanics, hazards, phenomena, crises);
       let result:Record<string,unknown>; let http_status=200;
-      try{result={...acceptCommand(runtime.state,command,release,mechanics)};}catch(error){
+      try{result={...acceptCommand(runtime.state,command,release,mechanics,hazards,phenomena,crises)};}catch(error){
         if(!(error instanceof SimError))throw error;
         http_status=error.statusCode;result={error:{code:error.code}};
       }
-      const projection=projectSeat(runtime.state,release,mechanics);
+      const projection=projectSeat(runtime.state,release,mechanics,hazards,phenomena,crises);
       await tx.save({simulation:runtime.state,anchor_real_ms:runtime.anchor_real_ms},projection);
       const r={payload_hash,http_status,result}; await tx.record(command.principal.kind,command.command_id,r);return r;
     });
