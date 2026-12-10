@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { RequestError } from '@stars/client-core';
 import type { AccountProfile } from '@stars/contracts';
 import type { Locale, TranslationKey } from '@stars/i18n';
-import { readJson } from './transport.js';
+import { exportLocalCivilizationSnapshot, readJson } from './transport.js';
 import {
   UiCheckbox,
   UiField,
@@ -16,6 +16,8 @@ const props = defineProps<{
   account: boolean;
   profile?: AccountProfile;
   isRemoteOnline: boolean;
+  isLocalSeat?: boolean;
+  hasLocalSave?: boolean;
   connecting: boolean;
   blocked: boolean;
   googleEnabled: boolean;
@@ -33,6 +35,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   authenticated: [profile?: AccountProfile];
   profileUpdated: [profile: AccountProfile];
+  localImported: [];
+  resetLocal: [];
   signInGoogle: [];
   linkGoogle: [];
   signOut: [];
@@ -64,6 +68,12 @@ const password = ref('');
 const remember = ref(true);
 const displayName = ref('');
 const callsign = ref('');
+const importLocalOnRegister = ref(true);
+const confirmResetLocal = ref(false);
+const confirmImportLocal = ref(false);
+const importLocalBusy = ref(false);
+const importLocalNotice = ref<TranslationKey>();
+const importLocalError = ref<TranslationKey>();
 const formBusy = ref(false);
 const formError = ref<TranslationKey>();
 const formNotice = ref<TranslationKey>();
@@ -542,6 +552,8 @@ async function submitRegister() {
   formError.value = undefined;
   formNotice.value = undefined;
   try {
+    const localSeat =
+      importLocalOnRegister.value && props.hasLocalSave ? await exportLocalCivilizationSnapshot() : undefined;
     const res = await readJson('/api/auth/register', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -552,6 +564,7 @@ async function submitRegister() {
         display_name: displayName.value.trim(),
         callsign: callsign.value.trim(),
         remember: remember.value,
+        ...(localSeat ? { local_seat: localSeat } : {}),
       }),
     }) as { profile?: AccountProfile };
     password.value = '';
@@ -656,6 +669,37 @@ function submitDevConnect() {
   if (!devToken.value.trim() || busy.value) return;
   emit('connectDev', devToken.value);
   devToken.value = '';
+}
+
+async function submitImportLocalSave() {
+  if (busy.value || importLocalBusy.value) return;
+  importLocalBusy.value = true;
+  importLocalError.value = undefined;
+  importLocalNotice.value = undefined;
+  try {
+    const snapshot = await exportLocalCivilizationSnapshot();
+    if (!snapshot) {
+      importLocalError.value = 'authErrInvalidLocalSeat';
+      return;
+    }
+    await readJson('/api/account/import-local', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(snapshot),
+    });
+    confirmImportLocal.value = false;
+    importLocalNotice.value = 'accountImportSuccess';
+    emit('localImported');
+  } catch (error) {
+    importLocalError.value = mapAuthError(error);
+  } finally {
+    importLocalBusy.value = false;
+  }
+}
+
+function triggerResetLocal() {
+  confirmResetLocal.value = false;
+  emit('resetLocal');
 }
 </script>
 
@@ -856,6 +900,40 @@ function submitDevConnect() {
         </div>
       </div>
 
+      <!-- Migrate Local Browser Save into Signed-in Seat -->
+      <div v-if="hasLocalSave" class="subblock stack-form">
+        <div class="subblock-title">{{ t('accountImportSection') }}</div>
+        <p class="meta-line">{{ t('accountImportDesc') }}</p>
+        <div class="coordination-actions">
+          <button
+            v-if="!confirmImportLocal"
+            id="import-local-seat"
+            type="button"
+            :disabled="busy || importLocalBusy"
+            @click="confirmImportLocal = true"
+          >
+            {{ t('accountImportButton') }}
+          </button>
+          <template v-else>
+            <button
+              id="confirm-import-local-seat"
+              type="button"
+              class="primary"
+              :disabled="busy || importLocalBusy"
+              @click="submitImportLocalSave"
+            >
+              {{ importLocalBusy ? t('accountSubmitting') : t('accountImportConfirm') }}
+            </button>
+            <button type="button" :disabled="busy || importLocalBusy" @click="confirmImportLocal = false">
+              {{ t('cancelRestart') }}
+            </button>
+          </template>
+        </div>
+        <p v-if="importLocalError || importLocalNotice" class="status-line" role="status">
+          {{ importLocalError ? t(importLocalError) : importLocalNotice ? t(importLocalNotice) : '' }}
+        </p>
+      </div>
+
       <!-- Account Deletion -->
       <div class="subblock stack-form">
         <div class="subblock-title">{{ t('accountDangerTitle') }}</div>
@@ -883,6 +961,25 @@ function submitDevConnect() {
 
     <!-- Guest / Signed-out View -->
     <template v-else>
+      <div v-if="isLocalSeat" class="subblock stack-form">
+        <div class="account-card-head">
+          <div class="subblock-title">{{ t('localSandbox') }}</div>
+          <span class="account-pill">{{ t('accountGuestBadge') }}</span>
+        </div>
+        <p class="meta-line">{{ t('localSeatNote') }}</p>
+        <div class="coordination-actions">
+          <button v-if="!confirmResetLocal" id="reset-local-seat" type="button" :disabled="busy" @click="confirmResetLocal = true">
+            {{ t('resetLocalSeat') }}
+          </button>
+          <template v-else>
+            <button id="confirm-reset-local-seat" type="button" class="danger-btn" :disabled="busy" @click="triggerResetLocal">
+              {{ t('resetLocalConfirm') }}
+            </button>
+            <button type="button" :disabled="busy" @click="confirmResetLocal = false">{{ t('cancelRestart') }}</button>
+          </template>
+        </div>
+      </div>
+
       <div v-if="passwordEnabled || googleEnabled" class="subblock stack-form">
         <UiSegmented
           v-if="passwordEnabled && !resetMode"
@@ -1067,6 +1164,10 @@ function submitDevConnect() {
               :disabled="busy"
             />
           </UiField>
+          <div v-if="hasLocalSave" class="stack-form" style="gap:4px;">
+            <UiCheckbox v-model="importLocalOnRegister" :label="t('accountMigrateLocal')" :disabled="busy" />
+            <p class="meta-line">{{ t('accountMigrateLocalHint') }}</p>
+          </div>
           <button id="account-register-submit" type="submit" class="primary" :disabled="busy || connecting">
             {{ formBusy ? t('accountSubmitting') : t('accountSubmitRegister') }}
           </button>
