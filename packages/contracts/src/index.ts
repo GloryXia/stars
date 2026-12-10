@@ -427,6 +427,10 @@ export const evolutionTelemetryShape = {
     unused_w: nonnegative,
     stored_wh: nonnegative,
     capacity_wh: nonnegative,
+    /** Total stellar power intercepted in orbit by Dyson swarm collectors (before planetary rectenna beam-down cap). */
+    orbital_intercepted_w: nonnegative.optional(),
+    /** Stellar-harness Kardashev index corresponding to orbital_intercepted_w. */
+    orbital_k_value: finite.nullable().optional(),
     habitat: z.object({
       residents: version.positive(),
       ambient_k: finite.positive(),
@@ -803,9 +807,18 @@ export function expeditionSupport(productivity: number, payload: number = REFERE
   return productivity * (payload / referencePayload) * capabilityMultiplier(industry);
 }
 
-/** One tonne of consumables per flight year. Command and receipt propagation use no ship stores. */
-export function freightLoad(stock: number, flightYears: number, requestedPayload?: number) {
-  const consumables = flightYears;
+/**
+ * Baseline 0.10c fusion consumes 1 tonne per flight year (10 t/ly).
+ * Higher sublight tiers supply `consumablesOverrideT = distanceLy * propellantPerLyT` so relativistic
+ * onboard reaction-mass drives cost more propellant per light-year rather than paradoxically less.
+ */
+export function freightLoad(
+  stock: number,
+  flightYears: number,
+  requestedPayload?: number,
+  consumablesOverrideT?: number,
+) {
+  const consumables = consumablesOverrideT ?? flightYears;
   const available = stock - consumables;
   const payload = requestedPayload ?? Math.max(0, available);
   return {
@@ -832,6 +845,7 @@ export function freightRoute(
     stationCapacityT?: number;
     freightPerYear?: number;
     speedC?: number;
+    propellantPerLyT?: number;
   } = {},
 ) {
   const coreNodeId = options.coreId ?? 'A';
@@ -847,7 +861,9 @@ export function freightRoute(
         ? homeStock
         : stationFreightStock(now, anchor, options.remainders?.[node.node_id], options.stationCapacityT, options.freightPerYear);
       const timing = expeditionTiming(core, origin, target, options.speedC);
-      const load = freightLoad(stock, timing.flightYears, options.requestedPayload);
+      const consumablesT =
+        options.propellantPerLyT !== undefined ? timing.distanceLy * options.propellantPerLyT : undefined;
+      const load = freightLoad(stock, timing.flightYears, options.requestedPayload, consumablesT);
       return [{ origin, timing, load }];
     });
   return offers.sort(

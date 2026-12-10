@@ -10,6 +10,7 @@ import {
   kardashevFromWatts,
   measuredPeriod,
   orbitalPeriod,
+  orbitalSwarmLedger,
   orbitalThermalBounds,
   radiatorAreaRatio,
   swarmOutput,
@@ -37,10 +38,12 @@ const props = withDefaults(
 );
 
 const formatWatts = (w: number) => (w <= 0 ? '0 W' : `${w.toExponential(2)} W`);
+const formatSci = (v: number) => (v <= 0 ? '0' : v < 10_000 ? v.toLocaleString(undefined, { maximumFractionDigits: 1 }) : v.toExponential(2));
 const interceptedK = computed(() => {
   const w = data.value?.intercepted_w ?? 0;
   return w > 0 ? kardashevFromWatts(w) : null;
 });
+const activeLedger = computed(() => orbitalSwarmLedger(batches.value.map((b) => b.batch)));
 
 const data = computed(() => props.view['self.dyson']);
 const telemetry = computed(() => props.view['self.telemetry']);
@@ -113,6 +116,7 @@ const preview = computed(() => {
   const floor = Math.min(0.999, minimum);
   return {
     ...swarmOutput(forecast),
+    ledger: orbitalSwarmLedger(forecast),
     period,
     minimum,
     mid: curve[0]!.mid,
@@ -376,9 +380,14 @@ const bandOptions = computed<UiSelectOption<'optical' | 'mid' | 'far' | 'spectru
       <p>
         {{ t('swInstalled') }} {{ batches.length }} · {{ t('swPower') }} {{ format(data.power) }}
         <template v-if="data.intercepted_w && data.intercepted_w > 0">
-          · {{ formatWatts(data.intercepted_w) }}
-          <template v-if="interceptedK !== null"> (K {{ interceptedK.toFixed(2) }})</template>
+          · {{ t('swOrbitalPower') }} {{ formatWatts(data.intercepted_w) }}
+          <template v-if="interceptedK !== null"> (K_orbital {{ interceptedK.toFixed(2) }})</template>
         </template>
+      </p>
+      <p v-if="batches.length && activeLedger.collector_area_km2 > 0" class="gal-summary">
+        {{ t('swSeedLedger') }}: {{ activeLedger.seed_kits_t.toFixed(1) }} t →
+        {{ formatSci(activeLedger.insitu_mass_mt) }} {{ t('swInsituUnit') }} →
+        {{ formatSci(activeLedger.collector_area_km2) }} {{ t('swAreaUnit') }}
       </p>
       <UiField :label="t('swProject')">
         <UiSelect v-model="refit" :label="t('swProject')" :options="refitOptions" @change="loadBatch" />
@@ -401,7 +410,13 @@ const bandOptions = computed<UiSelectOption<'optical' | 'mid' | 'far' | 'spectru
         <template v-if="preview">
           <p>
             {{ t('swCapture') }} {{ (100 * preview.capture).toFixed(3) }}% · {{ t('swPower') }}
-            {{ format(preview.power) }}
+            {{ format(preview.power) }} · {{ t('swOrbitalPower') }} {{ formatWatts(preview.power_w) }}
+            <template v-if="preview.ledger.orbital_k !== null"> (K_orbital {{ preview.ledger.orbital_k.toFixed(2) }})</template>
+          </p>
+          <p class="gal-summary">
+            {{ t('swSeedLedger') }}: {{ preview.ledger.seed_kits_t.toFixed(1) }} t →
+            {{ formatSci(preview.ledger.insitu_mass_mt) }} {{ t('swInsituUnit') }} →
+            {{ formatSci(preview.ledger.collector_area_km2) }} {{ t('swAreaUnit') }}
           </p>
           <svg viewBox="0 0 300 64" role="img" :aria-label="t('swCurve')">
             <polyline :points="preview.path" fill="none" stroke="currentColor" stroke-width="1.5" />

@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue';
 import { coordinationControls, type expeditionRoute } from '@stars/client-core';
 import {
   SIM_SECONDS_PER_YEAR,
+  propellantPerLyOf,
   stationFreightStock,
   type PublicCatalog,
   type SeatViewProjection,
@@ -217,6 +218,7 @@ const yearShort = (seconds: number) => `T+ ${(seconds / SIM_SECONDS_PER_YEAR).to
           · {{ route.speedC.toFixed(2) }}c (γ={{ route.lorentzGamma.toFixed(3) }})
           · {{ t('expeditionReceiptEstimate') }} {{ route.receiptMinutes.toFixed(1) }} {{ t('realMinutes') }}
         </p>
+        <p v-if="route?.laserSailNeedsDyson" class="meta-line">{{ t('laserSailNeedsDysonHint') }}</p>
         <p v-if="route && route.gmcErosionMult > 1.01" class="warn-line">
           {{ locale === 'zh-CN' ? `致密分子云穿越中 · 高速介质冲刷风险 ×${route.gmcErosionMult.toFixed(2)}` : `GMC passage active · ISM dust erosion ×${route.gmcErosionMult.toFixed(2)}` }}
         </p>
@@ -234,7 +236,7 @@ const yearShort = (seconds: number) => `T+ ${(seconds / SIM_SECONDS_PER_YEAR).to
           </label>
           <p class="meta-line">
             {{ t('freightStock') }} {{ tonnes.format(route.load.stock) }} t ·
-            {{ t('flightStores') }} {{ tonnes.format(route.load.consumables) }} t
+            {{ t('flightStores') }} {{ tonnes.format(route.load.consumables) }} t ({{ propellantPerLyOf(route.propulsion).toFixed(1) }} t/ly)
           </p>
           <p v-if="!invalidPayload && route.load.shortage > 0" class="warn-line">
             {{ t('freightShortage') }} {{ tonnes.format(route.load.shortage) }} t

@@ -275,6 +275,43 @@ export function swarmOutput(batches: readonly DysonBatch[]) {
   };
 }
 
+/** Representative ultra-thin statite collector + structural frame areal density: 50 g/m^2 = 50 t/km^2. */
+export const STATITE_AREAL_DENSITY_T_PER_KM2 = 50;
+
+/**
+ * Physical bridge from launched seed-fabrication kits (`mass_t`) to in-situ asteroid-mined
+ * orbital collector area (`km^2`), total orbital structure mass (`Mt`), and intercepted stellar power (`W`).
+ */
+export function orbitalSwarmLedger(batches: readonly DysonBatch[]) {
+  const shares = harvest(batches);
+  let seed_kits_t = 0;
+  let collector_area_km2 = 0;
+  let insitu_mass_mt = 0;
+  let capture = 0;
+  for (const b of batches) {
+    const share = shares.get(b) ?? 0;
+    capture += share;
+    seed_kits_t += b.plan.mass_t;
+    if (share <= 0) continue;
+    const rKm = (b.plan.radius_au * AU_M) / 1_000;
+    const batchAreaKm2 = 4 * Math.PI * rKm * rKm * share;
+    collector_area_km2 += batchAreaKm2;
+    const structuralMult = 1 / Math.max(0.05, 1 - b.plan.radiator_share);
+    insitu_mass_mt += (batchAreaKm2 * STATITE_AREAL_DENSITY_T_PER_KM2 * structuralMult) / 1e6;
+  }
+  const lumSolar = batches[0] ? stellarLuminosity(batches[0].spectral_type) : 0;
+  const intercepted_w = capture * lumSolar * SOLAR_LUMINOSITY_W;
+  return {
+    seed_kits_t,
+    capture,
+    collector_area_km2,
+    insitu_mass_mt,
+    grid_power_units: capture * GRID_UNITS_PER_SOLAR_LUMINOSITY * lumSolar,
+    intercepted_w,
+    orbital_k: kardashevFromWatts(intercepted_w),
+  };
+}
+
 /** Gough (1981) main-sequence luminosity evolution & habitable-zone drift for a host star at ageGyr. */
 export function mainSequenceEvolution(type: DysonBatch['spectral_type'], ageGyr: number) {
   const mass = stellarMass(type);

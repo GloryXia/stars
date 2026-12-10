@@ -24,6 +24,7 @@ import {
   workingSeconds,
   dysonOrderSchema,
   dysonBatchSchema,
+  kardashevFromWatts,
   orbitalThermalBounds,
   swarmOutput,
   type CivilizationCapability,
@@ -189,6 +190,13 @@ export function swarmPower(state: EvolutionState): number {
   return state.swarm.power;
 }
 
+export function activeSwarmPowerW(state: EvolutionState): number {
+  if (state.halted_sim_ms !== null) return 0;
+  return swarmOutput(
+    state.swarm.batches.filter(b => b.host === state.swarm.host && b.end_year === undefined),
+  ).power_w;
+}
+
 function updateSwarmPower(state: EvolutionState): void {
   state.swarm.power = swarmOutput(
     state.swarm.batches.filter(b => b.host === state.swarm.host && b.end_year === undefined),
@@ -287,6 +295,7 @@ function energyBalance(state: EvolutionState, now: number) {
   const unit = wattsPerUnit(state);
   const unitWh = unit * (SIM_SECONDS_PER_YEAR / 3600);
   const rating = storageRating(state.home_facilities.energy_storage.installed_t);
+  const orbitalW = activeSwarmPowerW(state);
   return {
     generated_w: rates.generated * unit,
     production_w: rates.production * unit,
@@ -295,6 +304,10 @@ function energyBalance(state: EvolutionState, now: number) {
     unused_w: rates.unused * unit,
     stored_wh: storedEnergy(state, now) * unitWh,
     capacity_wh: rating.capacity * unitWh,
+    ...(orbitalW > 0 && {
+      orbital_intercepted_w: orbitalW,
+      orbital_k_value: kardashevFromWatts(orbitalW),
+    }),
     ...(state.habitat && state.halted_sim_ms === null && {
       habitat: {
         residents: state.habitat.residents,

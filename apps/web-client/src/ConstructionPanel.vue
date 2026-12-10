@@ -54,6 +54,7 @@ const active = computed(() => telemetry.value?.active_construction);
 const storage = computed(() => telemetry.value?.home_grid.storage);
 
 function energyQuantity(amount: number, unit: 'W' | 'Wh') {
+  if (amount >= 1e21) return `${amount.toExponential(2)} ${unit}`;
   const prefixes = ['', 'k', 'M', 'G', 'T', 'P', 'E'];
   const index = Math.min(prefixes.length - 1, Math.max(0, Math.floor(Math.log10(amount || 1) / 3)));
   return (amount / 1000 ** index).toLocaleString(undefined, { maximumSignificantDigits: 4 }) + ' ' + prefixes[index] + unit;
@@ -379,7 +380,22 @@ function fillQuickPoints(pts: number) {
       <div v-if="energyBalance" class="subblock">
         <div class="subblock-title">{{ t('energyBalance') }}</div>
         <dl class="readouts compact-readouts">
-          <div><dt>{{ t('energyGenerated') }}</dt><dd>{{ energyQuantity(energyBalance.generated_w, 'W') }}</dd></div>
+          <div>
+            <dt>{{ t('energyGenerated') }}</dt>
+            <dd>
+              {{ energyQuantity(energyBalance.generated_w, 'W') }}
+              <template v-if="telemetry?.k_value !== null && telemetry?.k_value !== undefined"> (K_grid {{ telemetry.k_value.toFixed(2) }})</template>
+            </dd>
+          </div>
+          <div v-if="energyBalance.orbital_intercepted_w && energyBalance.orbital_intercepted_w > 0">
+            <dt>{{ t('energyOrbitalHarvest') }}</dt>
+            <dd>
+              {{ energyQuantity(energyBalance.orbital_intercepted_w, 'W') }}
+              <template v-if="energyBalance.orbital_k_value !== null && energyBalance.orbital_k_value !== undefined">
+                (K_orbital {{ energyBalance.orbital_k_value.toFixed(2) }})
+              </template>
+            </dd>
+          </div>
           <template v-if="energyBalance.habitat">
             <div><dt>{{ t('habitatAmbient') }}</dt><dd>{{ energyBalance.habitat.ambient_k }} K</dd></div>
             <div><dt>{{ t('habitatEnergy') }}</dt><dd>{{ energyQuantity(energyBalance.habitat.supplied_w, 'W') }}</dd></div>

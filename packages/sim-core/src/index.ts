@@ -32,6 +32,7 @@ import {
   swarmOutput,
   mainSequenceEvolution,
   capabilityMultiplier,
+  propellantPerLyOf,
   resolvePropulsionTier,
   resolveDiscoveredCatalogIds,
   gmcErosionMultiplier,
@@ -122,6 +123,7 @@ import {
   relocateCoreFacilities,
   endSwarmAt,
   swarmPower,
+  activeSwarmPowerW,
   interruptHomeGrid,
   evolutionStateSchema,
   createEvolution,
@@ -797,6 +799,7 @@ function dispatchExpedition(state: SimulationState, command: SeatCommandEnvelope
     state.evolution.capability_points.space,
     state.evolution.capability_points.energy,
     activeMechanics().propulsion,
+    activeSwarmPowerW(state.evolution),
   );
   const freight =
     state.freight_draws &&
@@ -814,6 +817,7 @@ function dispatchExpedition(state: SimulationState, command: SeatCommandEnvelope
         stationCapacityT: expCfg.freight_capacity_t,
         freightPerYear: expCfg.freight_t_per_year,
         speedC: propulsionTier.speed_c,
+        propellantPerLyT: propellantPerLyOf(propulsionTier),
       },
     );
 
