@@ -578,6 +578,15 @@ export const expeditionSchema = z.object({
   status: z.enum(['scheduled', 'in_flight', 'awaiting_receipt', 'confirmed', 'timeout', 'incomplete', ...expeditionFailures]),
 }).strict();
 
+export const peerSignalSchema = z.object({
+  kind: z.enum(['ping', 'epitaph']),
+  sender_tag: z.string().min(1).max(80),
+  message: z.string().max(280).optional(),
+  extinction_cause: z.string().max(64).optional(),
+  lifespan_sim_yr: nonnegative.optional(),
+}).strict();
+export type PeerSignal = z.infer<typeof peerSignalSchema>;
+
 const observationBase = {
   event_id: z.string(),
   t_arrive_sim_s: nonnegative,
@@ -588,6 +597,7 @@ const observationBase = {
   coarse_dir_vec3: vec3,
   dir_sigma_rad: nonnegative,
   phenomenon_edition: phenomenonEditionSchema.optional(),
+  peer_signal: peerSignalSchema.optional(),
 };
 
 export const observationSchema = z.discriminatedUnion('kind', [
@@ -838,3 +848,119 @@ export const DEV_CONTEXT: SeatContext = {
   seat_id: '00000000-0000-4000-8000-000000000002',
   civ_gen: 1,
 };
+
+/** Representative main-sequence visual absolute magnitudes (M_V, including optical bolometric correction). */
+const VISUAL_ABS_MAG: Record<CatalogStar['spectral_type'], number> = {
+  O: -5.0,
+  B: -1.5,
+  A: 1.4,
+  F: 3.4,
+  G: 4.83,
+  K: 6.4,
+  M: 11.5,
+};
+
+const PARSEC_10_LY = 32.6156;
+
+/** Apparent visual magnitude m_V from spectral type and distance in light-years. */
+export function starApparentMagnitude(
+  spectralType: CatalogStar['spectral_type'],
+  distanceLy: number,
+): number {
+  const d = Math.max(0.01, distanceLy);
+  return VISUAL_ABS_MAG[spectralType] + 5 * Math.log10(d / PARSEC_10_LY);
+}
+
+export interface StarDiscoveryInput {
+  coreId: string;
+  observatoryTier: number;
+  surveySteps: number;
+  alwaysKnownIds?: Iterable<string>;
+}
+
+/**
+ * Pure physical neighbor star discovery based on each star's spectral visual luminosity (m_V)
+ * and distance (parallax limit) versus the civilization's observatory tier & completed surveys.
+ */
+export function resolveDiscoveredCatalogIds(
+  catalog: PublicCatalog,
+  input: StarDiscoveryInput,
+): Set<string> {
+  const discovered = new Set<string>([input.coreId]);
+  if (input.alwaysKnownIds) {
+    for (const id of input.alwaysKnownIds) discovered.add(id);
+  }
+  const obsTier = Math.max(0, Math.min(4, Math.floor(input.observatoryTier)));
+  const surveySteps = Math.max(0, Math.floor(input.surveySteps));
+  if (obsTier === 0 && surveySteps === 0) return discovered;
+
+  const baseLimMag = [2.0, 6.5, 10.5, 15.0, 20.0] as const;
+  const baseParallaxLy = [4.0, 10.0, 18.0, 30.0, 100.0] as const;
+  const maxApparentMag = baseLimMag[obsTier]! + surveySteps * 1.5;
+  const maxParallaxLy = baseParallaxLy[obsTier]! + surveySteps * 3.5;
+
+  const coreStar = catalog.find(s => s.catalog_id === input.coreId) ?? catalog[0];
+  const origin = coreStar?.local_pos_vec3 ?? [0, 0, 0];
+
+  for (const star of catalog) {
+    if (discovered.has(star.catalog_id)) continue;
+    const distLy = Math.hypot(
+      star.local_pos_vec3[0] - origin[0],
+      star.local_pos_vec3[1] - origin[1],
+      star.local_pos_vec3[2] - origin[2],
+    );
+    if (distLy <= maxParallaxLy && starApparentMagnitude(star.spectral_type, distLy) <= maxApparentMag) {
+      discovered.add(star.catalog_id);
+    }
+  }
+  return discovered;
+}
+
+/**
+ * Physical neighbor star discovery derived from a SeatViewProjection.
+ * M1 reference / replay fixtures (no `self.exploration`) keep the full catalog visible.
+ */
+export function discoveredCatalogIds(
+  view: SeatViewProjection | undefined,
+  catalog: PublicCatalog,
+): Set<string> {
+  if (!view || !view['self.exploration']) {
+    return new Set(catalog.map(s => s.catalog_id));
+  }
+
+  const telemetry = view['self.telemetry'];
+  const network = view['self.network'];
+  const coreId = telemetry.core_node_id ?? 'A';
+  const alwaysKnown = new Set<string>([coreId]);
+
+  for (const node of network.nodes) alwaysKnown.add(node.node_id);
+  for (const req of network.pending_frontier_requests) {
+    if (req.target_node_id) alwaysKnown.add(req.target_node_id);
+  }
+  for (const exp of network.active_expeditions) alwaysKnown.add(exp.target_node_id);
+
+  const dyson = view['self.dyson'];
+  const sampledTargets = new Set<string>();
+  if (dyson) {
+    for (const s of dyson.samples) {
+      sampledTargets.add(s.target);
+      alwaysKnown.add(s.target);
+    }
+    if (dyson.campaign?.target) alwaysKnown.add(dyson.campaign.target);
+  }
+
+  return resolveDiscoveredCatalogIds(catalog, {
+    coreId,
+    observatoryTier: telemetry.observatory_tier ?? 0,
+    surveySteps: view['self.exploration'].journal.length + sampledTargets.size,
+    alwaysKnownIds: alwaysKnown,
+  });
+}
+
+export function discoveredCatalog(
+  view: SeatViewProjection | undefined,
+  catalog: PublicCatalog,
+): PublicCatalog {
+  const ids = discoveredCatalogIds(view, catalog);
+  return catalog.filter(s => ids.has(s.catalog_id));
+}

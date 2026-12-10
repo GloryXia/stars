@@ -287,7 +287,7 @@ export function createMailerFromEnv(env: MailerConfigFromEnv): EmailSender | und
   const hasResend = Boolean(env.RESEND_API_KEY?.trim());
   const hasSmtp = Boolean(env.SMTP_HOST?.trim());
 
-  const chosen = explicit || (hasCloudflare ? 'cloudflare' : hasResend ? 'resend' : hasSmtp ? 'smtp' : (!production ? 'console' : ''));
+  const chosen = explicit || (hasResend ? 'resend' : hasCloudflare ? 'cloudflare' : hasSmtp ? 'smtp' : (!production ? 'console' : ''));
   if (!chosen) return undefined;
 
   if (chosen === 'console') {

@@ -49,12 +49,14 @@ export type VerificationPurpose = z.infer<typeof verificationPurposeSchema>;
 export const requestRegisterCodeSchema = z.object({
   email: emailSchema,
   locale: z.enum(['zh-CN', 'en']).optional(),
+  turnstile_token: z.string().min(1).max(2048).optional(),
 }).strict();
 export type RequestRegisterCodeInput = z.infer<typeof requestRegisterCodeSchema>;
 
 export const requestPasswordResetCodeSchema = z.object({
   email: emailSchema,
   locale: z.enum(['zh-CN', 'en']).optional(),
+  turnstile_token: z.string().min(1).max(2048).optional(),
 }).strict();
 export type RequestPasswordResetCodeInput = z.infer<typeof requestPasswordResetCodeSchema>;
 

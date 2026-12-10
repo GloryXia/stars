@@ -174,14 +174,30 @@ const pingTargets = computed<PingOption[]>(() => {
     const kindLabel = wf.kind === 'ranged' ? props.t('obsRanged') : wf.kind === 'bearing' ? props.t('obsBearing') : props.t('obsWeak');
     out.push({
       id: `wf:${wf.event_id}`,
-      label: wf.phenomenon_edition
-        ? `${wf.phenomenon_edition.name[props.locale]} · ${wf.band.toUpperCase()}`
-        : `${kindLabel} · ${wf.band.toUpperCase()} (${angles.theta_deg.toFixed(1)}°, ${angles.phi_deg.toFixed(1)}°)`,
+      label: wf.peer_signal
+        ? `${wf.peer_signal.kind === 'ping' ? props.t('peerPingBadge') : props.t('peerEpitaphBadge')} · ${wf.peer_signal.sender_tag}`
+        : wf.phenomenon_edition
+          ? `${wf.phenomenon_edition.name[props.locale]} · ${wf.band.toUpperCase()}`
+          : `${kindLabel} · ${wf.band.toUpperCase()} (${angles.theta_deg.toFixed(1)}°, ${angles.phi_deg.toFixed(1)}°)`,
       meta: `SNR ${wf.snr_current.toFixed(1)}`,
       dir: [dir[0], dir[1], dir[2]],
     });
   }
   if (coreStar) {
+    for (const star of data.value?.fields ?? []) {
+      if (!star.local_pos_vec3) continue;
+      const dx = star.local_pos_vec3[0] - coreStar.local_pos_vec3[0];
+      const dy = star.local_pos_vec3[1] - coreStar.local_pos_vec3[1];
+      const dz = star.local_pos_vec3[2] - coreStar.local_pos_vec3[2];
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist <= 0) continue;
+      out.push({
+        id: `peer-star:${star.catalog_id}`,
+        label: `${props.t('peerStarPrefix')} · ${star.label}`,
+        meta: `${dist.toFixed(1)} LY`,
+        dir: [dx / dist, dy / dist, dz / dist],
+      });
+    }
     for (const star of props.catalog) {
       if (star.catalog_id === coreStar.catalog_id) continue;
       const dx = star.local_pos_vec3[0] - coreStar.local_pos_vec3[0];
@@ -202,6 +218,11 @@ const pingTargets = computed<PingOption[]>(() => {
 
 const selectedPingId = ref('');
 const pingMessage = ref('');
+const pingInputEl = ref<HTMLInputElement | null>(null);
+function replyToWavefront(eventId: string) {
+  selectedPingId.value = `wf:${eventId}`;
+  pingInputEl.value?.focus();
+}
 watch(
   pingTargets,
   (list) => {
@@ -429,10 +450,15 @@ const bandOptions = computed<UiSelectOption<'optical' | 'mid' | 'far' | 'spectru
         <p v-if="level < 1" class="gal-summary">{{ t('wavefrontNone') }}</p>
         <p v-else-if="!wavefronts.length" class="gal-summary">{{ t('wavefrontListening') }}</p>
         <ul v-else class="gal-list">
-          <li v-for="wf in wavefronts" :key="wf.event_id">
+          <li v-for="wf in wavefronts" :key="wf.event_id" :class="{ 'is-peer': !!wf.peer_signal }">
             <div class="gal-item-meta">
               <strong>
-                <template v-if="wf.phenomenon_edition">{{ wf.phenomenon_edition.name[locale] }} · </template>
+                <template v-if="wf.peer_signal">
+                  {{ wf.peer_signal.kind === 'ping' ? t('peerPingBadge') : t('peerEpitaphBadge') }}
+                  <template v-if="wf.kind !== 'weak'"> · {{ wf.peer_signal.sender_tag }}</template>
+                  ·
+                </template>
+                <template v-else-if="wf.phenomenon_edition">{{ wf.phenomenon_edition.name[locale] }} · </template>
                 {{ t(wf.kind === 'ranged' ? 'obsRanged' : wf.kind === 'bearing' ? 'obsBearing' : 'obsWeak') }}
                 · {{ wf.band.toUpperCase() }}
               </strong>
@@ -442,8 +468,25 @@ const bandOptions = computed<UiSelectOption<'optical' | 'mid' | 'far' | 'spectru
                   · {{ t(`evidence_${wf.ranging_evidence}`) }} · {{ wavefrontDistLy(wf) }}
                 </template>
               </span>
-              <span v-if="wf.phenomenon_edition">{{ wf.phenomenon_edition.description[locale] }}</span>
-              <span v-if="wf.kind !== 'weak' && wf.ping_payload">“{{ wf.ping_payload }}”</span>
+              <span v-if="wf.peer_signal && wf.kind === 'weak'">{{ t('peerSignalWeakHint') }}</span>
+              <span v-else-if="wf.peer_signal?.kind === 'epitaph'">
+                {{ wf.peer_signal.extinction_cause ?? '' }}
+                <template v-if="wf.peer_signal.lifespan_sim_yr !== undefined">
+                  · {{ t('peerEpitaphMeta') }} {{ wf.peer_signal.lifespan_sim_yr.toFixed(1) }} yr
+                </template>
+              </span>
+              <span v-else-if="wf.phenomenon_edition">{{ wf.phenomenon_edition.description[locale] }}</span>
+              <span v-if="wf.kind !== 'weak' && (wf.peer_signal?.message || wf.ping_payload)">
+                “{{ wf.peer_signal?.message || wf.ping_payload }}”
+              </span>
+              <button
+                v-if="wf.peer_signal && canSendPing"
+                type="button"
+                class="ghost-btn"
+                @click="replyToWavefront(wf.event_id)"
+              >
+                {{ t('peerReplyBtn') }}
+              </button>
             </div>
           </li>
         </ul>
@@ -459,7 +502,7 @@ const bandOptions = computed<UiSelectOption<'optical' | 'mid' | 'far' | 'spectru
           </UiField>
           <label>
             {{ t('beaconMessagePh') }}
-            <input v-model="pingMessage" type="text" maxlength="280" :placeholder="t('beaconMessagePh')" />
+            <input ref="pingInputEl" v-model="pingMessage" type="text" maxlength="280" :placeholder="t('beaconMessagePh')" />
           </label>
         </div>
         <p class="gal-summary">

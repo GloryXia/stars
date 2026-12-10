@@ -22,6 +22,7 @@ import { createCivilization, migrateLegacySnapshotToV12, projectSeat, restoreSim
 import { GOOGLE_CALLBACK_PATH, type GoogleIdentityProvider, type GoogleIdentityProfile } from './google-oidc.js';
 import type { EmailSender } from './mailer.js';
 import type { SeatRepository, StoredState } from './repository.js';
+import { verifyTurnstileToken, type TurnstileConfig } from './turnstile.js';
 import { AccountError, type WebAccounts, type WebPlayer } from './web-accounts.js';
 
 export interface WebAuthOptions {
@@ -30,6 +31,7 @@ export interface WebAuthOptions {
   accounts: WebAccounts;
   google?: GoogleIdentityProvider;
   mailer?: EmailSender;
+  turnstile?: TurnstileConfig;
   requireEmailVerification?: boolean;
   rateLimit?: boolean;
 }
@@ -134,7 +136,7 @@ export function registerWebAuth(
   now: () => number,
   repository: SeatRepository,
 ) {
-  const { origin, accounts, google, mailer } = options;
+  const { origin, accounts, google, mailer, turnstile } = options;
   const emailVerificationRequired = options.requireEmailVerification ?? Boolean(mailer);
   const allowedOrigins = new Set([origin, ...(options.allowedOrigins ?? [])]);
   const secure = new URL(origin).protocol === 'https:';
@@ -147,11 +149,11 @@ export function registerWebAuth(
 
   const isOriginAllowed = (requestOrigin: string | undefined) => !!requestOrigin && allowedOrigins.has(requestOrigin);
 
-  const initializeCivilization = (context: SeatContext, _birthZone: BirthZone, localSeat?: LocalSeatImport): StoredState => {
+  const initializeCivilization = (context: SeatContext, birthZone: BirthZone, localSeat?: LocalSeatImport): StoredState => {
     if (localSeat) {
       return prepareImportedLocalSeat(localSeat, context, now());
     }
-    return { simulation: createCivilization({ context }), anchor_real_ms: now() };
+    return { simulation: createCivilization({ context, birthZone, catalogMode: 'sector' }), anchor_real_ms: now() };
   };
 
   app.post('/api/auth/register/code', async (request, reply) => {
@@ -161,6 +163,10 @@ export function registerWebAuth(
     }
     const parsed = requestRegisterCodeSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: { code: 'INVALID_REQUEST' } });
+    if (turnstile) {
+      const check = await verifyTurnstileToken(turnstile, parsed.data.turnstile_token, 'register_code', request.ip);
+      if (!check.ok) return reply.code(403).send({ error: { code: check.code ?? 'TURNSTILE_FAILED' } });
+    }
     if (!mailer) {
       return reply.code(503).send({ error: { code: 'EMAIL_DELIVERY_UNAVAILABLE' } });
     }
@@ -200,6 +206,10 @@ export function registerWebAuth(
     }
     const parsed = requestPasswordResetCodeSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: { code: 'INVALID_REQUEST' } });
+    if (turnstile) {
+      const check = await verifyTurnstileToken(turnstile, parsed.data.turnstile_token, 'reset_code', request.ip);
+      if (!check.ok) return reply.code(403).send({ error: { code: check.code ?? 'TURNSTILE_FAILED' } });
+    }
     if (!mailer) {
       return reply.code(503).send({ error: { code: 'EMAIL_DELIVERY_UNAVAILABLE' } });
     }
@@ -577,6 +587,7 @@ export function registerWebAuth(
     googleEnabled: !!google,
     passwordEnabled: true,
     emailVerificationRequired,
+    turnstileSiteKey: turnstile?.siteKey,
     isOriginAllowed,
     canResume: (request: FastifyRequest) => !!cookieHash(request, sessionCookie),
     player(request: FastifyRequest) {

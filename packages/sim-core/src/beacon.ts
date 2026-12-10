@@ -9,7 +9,7 @@ import { SimError } from './errors.js';
 import { currentObservatoryTier, observationPowerFraction, type EvolutionState } from './evolution.js';
 import { hashSeed, uniform, YEAR_MS } from './growth.js';
 import { RHO_STAR_LOCAL, type GalacticEnvironment } from './galaxy.js';
-import type { WaveSource } from './observation.js';
+import { waveSourceSchema, type WaveSource } from './observation.js';
 import { activeMechanics } from './runtime-config.js';
 
 const finite = z.number().finite();
@@ -39,6 +39,9 @@ export const beaconStateSchema = z.object({
   ).default({}),
   neighbors: z.array(neighborSignalSchema).default([]),
   achievements: z.array(z.object({ id: achievementIdSchema, unlocked_sim_s: nonnegative }).strict()).default([]),
+  peer_sources: z.array(waveSourceSchema).optional(),
+  peer_checked_ms: integer.optional(),
+  epitaph_broadcasted: z.boolean().optional(),
 }).strict();
 export type BeaconState = z.infer<typeof beaconStateSchema>;
 

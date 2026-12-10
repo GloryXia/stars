@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { PresentationProfile } from '@stars/client-core';
+import { discoveredCatalogIds, type PresentationProfile } from '@stars/client-core';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { color } from '@stars/ui-tokens';
 import { SIM_SECONDS_PER_YEAR, type PublicCatalog, type SeatViewProjection } from '@stars/contracts';
@@ -1047,10 +1047,11 @@ export class Observatory {
     const reqSig = net.pending_frontier_requests.map(r => `${r.request_id}:${r.target_node_id}:${r.status}`).join(',');
     const expSig = net.active_expeditions.map(e => `${e.target_node_id}:${e.status}:${e.t_launch_sim_s}:${e.eta_sim_s}`).join(',');
     const wfSig = (view['lightcone.wavefronts'] ?? []).map(w => `${w.event_id}:${w.kind}:${w.messenger_class}`).join(',');
+    const discSig = [...discoveredCatalogIds(view, this.catalog)].sort().join(',');
     return [
       view.epoch_id, view.seat_id, view.civ_gen, coreId,
       this.selected ?? '', this.mode, this.showDissipation ? 1 : 0, this.gridStep,
-      nodeSig, linkSig, reqSig, expSig, wfSig,
+      discSig, nodeSig, linkSig, reqSig, expSig, wfSig,
     ].join('|');
   }
 
@@ -1094,9 +1095,10 @@ export class Observatory {
     this.selected = selected;
 
     if (selectionChanged && selected !== undefined) {
+      const discovered = discoveredCatalogIds(view, this.catalog);
       this.selectedAtMs = performance.now();
       // Smooth inertial target glide toward selected star in bubble mode
-      if (this.mode === 'bubble' && !this.reducedMotion && this.profile.animateEffects) {
+      if (discovered.has(selected) && this.mode === 'bubble' && !this.reducedMotion && this.profile.animateEffects) {
         const item = this.catalog.find(s => s.catalog_id === selected);
         if (item) {
           const starPos = this.position(item);
@@ -1368,9 +1370,11 @@ export class Observatory {
 
     const network = this.view?.['self.network'];
     const coreId = this.view?.['self.telemetry'].core_node_id ?? 'A';
+    const discoveredIds = discoveredCatalogIds(this.view, this.catalog);
     const isZh = this.locale === 'zh-CN';
 
     for (const item of this.catalog) {
+      if (!discoveredIds.has(item.catalog_id)) continue;
       const p = this.position(item);
       if (this.mode === 'celestial' && p.lengthSq() === 0) continue;
       const rel = new THREE.Vector3(...item.local_pos_vec3).sub(this.origin);
@@ -1494,12 +1498,35 @@ export class Observatory {
     this.transitPhotons = [];
     const network = this.view?.['self.network'];
     const coreId = this.view?.['self.telemetry'].core_node_id ?? 'A';
+    const discoveredIds = discoveredCatalogIds(this.view, this.catalog);
 
     let starIndex = 0;
     for (const item of this.catalog) {
       const phase = starIndex++ * 1.37;
       const p = this.position(item);
       if (this.mode === 'celestial' && p.lengthSq() === 0) continue;
+
+      // Undiscovered neighbor stars remain as faint, unlabeled, unselectable background pinpoints
+      // until the civilization upgrades its observatory or completes surveys.
+      if (!discoveredIds.has(item.catalog_id)) {
+        const dimCore = new THREE.Mesh(
+          new THREE.SphereGeometry(this.mode === 'celestial' ? 0.018 : 0.013, 6, 4),
+          new THREE.MeshBasicMaterial({ color: color.ink3, transparent: true, opacity: 0.42 }),
+        );
+        dimCore.position.copy(p);
+        this.stars.add(dimCore);
+
+        if (this.glowTexture) {
+          const dimGlow = new THREE.Sprite(new THREE.SpriteMaterial({
+            map: this.glowTexture, color: color.ink3, transparent: true, opacity: 0.14, depthWrite: false, blending: THREE.AdditiveBlending,
+          }));
+          dimGlow.position.copy(p);
+          dimGlow.scale.setScalar(this.mode === 'celestial' ? 0.24 : 0.16);
+          this.stars.add(dimGlow);
+        }
+        continue;
+      }
+
       const report = network?.nodes.find(n => n.node_id === item.catalog_id);
       const request = network?.pending_frontier_requests.filter(r => r.target_node_id === item.catalog_id).at(-1);
       const status = report?.last_confirmed_status;

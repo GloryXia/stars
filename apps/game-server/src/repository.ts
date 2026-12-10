@@ -1,4 +1,5 @@
 import type { StellarNeighborhood } from './stellar-survey.js';
+import type { GalacticTransmissionRecord } from './galactic-transmissions.js';
 import {
   readCrisesRelease,
   readHazardsRelease,
@@ -31,6 +32,8 @@ export interface SeatTransaction {
   crisesRelease?(): Promise<CrisesRelease>;
   stellarNeighborhoods?(center:[number,number,number]):Promise<StellarNeighborhood[]>;
   stellarSource?(source:SeatContext):Promise<StoredState | undefined>;
+  publishGalacticTransmission?(record: GalacticTransmissionRecord): Promise<void>;
+  listGalacticTransmissions?(center:[number,number,number]): Promise<GalacticTransmissionRecord[]>;
   snapshot: unknown;
   receipt(kind:string,id:string): Promise<Receipt | undefined>;
   save(state:StoredState,view:SeatViewProjection): Promise<void>;
@@ -124,6 +127,72 @@ export class PostgresSeatRepository implements SeatRepository {
             [epoch_id,source.seat_id,source.civ_gen]);
           return r.rows[0]?.state_snapshot;
         },
+        async publishGalacticTransmission(record){
+          await client.query(
+            `INSERT INTO galactic_transmissions(
+              transmission_id,epoch_id,sender_seat_id,sender_civ_gen,kind,sender_tag,
+              origin_gal_vec3,dir_gal_vec3,emitted_real_ms,duration_sim_yr,message,extinction_cause,lifespan_sim_yr
+            ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+            ON CONFLICT DO NOTHING`,
+            [
+              record.transmission_id,
+              record.epoch_id,
+              record.sender_seat_id,
+              record.sender_civ_gen,
+              record.kind,
+              record.sender_tag,
+              record.origin_gal_vec3,
+              record.dir_gal_vec3,
+              record.emitted_real_ms,
+              record.duration_sim_yr,
+              record.message,
+              record.extinction_cause,
+              record.lifespan_sim_yr,
+            ],
+          );
+        },
+        async listGalacticTransmissions(center){
+          const r = await client.query<{
+            transmission_id: string;
+            epoch_id: string;
+            sender_seat_id: string;
+            sender_civ_gen: number;
+            kind: 'ping' | 'epitaph';
+            sender_tag: string;
+            origin_gal_vec3: number[];
+            dir_gal_vec3: number[] | null;
+            emitted_real_ms: string | number;
+            duration_sim_yr: number;
+            message: string;
+            extinction_cause: string | null;
+            lifespan_sim_yr: number | null;
+          }>(
+            `SELECT transmission_id,epoch_id,sender_seat_id,sender_civ_gen,kind,sender_tag,
+              origin_gal_vec3,dir_gal_vec3,emitted_real_ms,duration_sim_yr,message,extinction_cause,lifespan_sim_yr
+            FROM galactic_transmissions
+            WHERE epoch_id=$1 AND sender_seat_id<>$2
+            ORDER BY
+              power(origin_gal_vec3[1]-$3,2) + power(origin_gal_vec3[2]-$4,2) + power(origin_gal_vec3[3]-$5,2),
+              emitted_real_ms DESC
+            LIMIT 48`,
+            [epoch_id, seat_id, ...center],
+          );
+          return r.rows.map(row => ({
+            transmission_id: row.transmission_id,
+            epoch_id: row.epoch_id,
+            sender_seat_id: row.sender_seat_id,
+            sender_civ_gen: Number(row.sender_civ_gen),
+            kind: row.kind,
+            sender_tag: row.sender_tag,
+            origin_gal_vec3: [Number(row.origin_gal_vec3[0]), Number(row.origin_gal_vec3[1]), Number(row.origin_gal_vec3[2])],
+            dir_gal_vec3: row.dir_gal_vec3 ? [Number(row.dir_gal_vec3[0]), Number(row.dir_gal_vec3[1]), Number(row.dir_gal_vec3[2])] : null,
+            emitted_real_ms: Number(row.emitted_real_ms),
+            duration_sim_yr: Number(row.duration_sim_yr),
+            message: row.message ?? '',
+            extinction_cause: row.extinction_cause,
+            lifespan_sim_yr: row.lifespan_sim_yr === null ? null : Number(row.lifespan_sim_yr),
+          }));
+        },
         snapshot:generation.state_snapshot,
         async receipt(kind,id){const r=await client.query<Receipt>('SELECT payload_hash,http_status,result FROM command_receipts WHERE epoch_id=$1 AND seat_id=$2 AND civ_gen=$3 AND principal_kind=$4 AND command_id=$5',[...scope,kind,id]);return r.rows[0];},
         save,
@@ -144,8 +213,11 @@ export class PostgresSeatRepository implements SeatRepository {
             if (!ended.view['extinction.report'].extinct) throw new RepositoryError('CIVILIZATION_NOT_EXTINCT',409);
             await save(ended.state,ended.view);
             await client.query(`UPDATE civilization_generations SET status='extinct' WHERE epoch_id=$1 AND seat_id=$2 AND civ_gen=$3`,scope);
+            const nextSimSector = (next.state.simulation as { sector_env?: { sector_id?: unknown } } | undefined)?.sector_env?.sector_id;
+            const nextSectorId = typeof nextSimSector === 'string' && nextSimSector.trim() ? nextSimSector.trim() : generation.sector_id;
+            await client.query(`INSERT INTO sectors(epoch_id,sector_id) VALUES($1,$2) ON CONFLICT (epoch_id,sector_id) DO NOTHING`,[epoch_id,nextSectorId]);
             await client.query(`INSERT INTO civilization_generations(epoch_id,seat_id,civ_gen,sector_id,state_snapshot,view_version)
-              VALUES($1,$2,$3,$4,$5,$6)`,[epoch_id,seat_id,civ_gen+1,generation.sector_id,JSON.stringify(next.state),next.view.view_version]);
+              VALUES($1,$2,$3,$4,$5,$6)`,[epoch_id,seat_id,civ_gen+1,nextSectorId,JSON.stringify(next.state),next.view.view_version]);
             await saveProjection(next.view);
             await client.query('UPDATE seats SET current_civ_gen=$3 WHERE epoch_id=$1 AND seat_id=$2',[epoch_id,seat_id,civ_gen+1]);
           },

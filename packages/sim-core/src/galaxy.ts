@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { BirthZone, CatalogStar, PublicCatalog } from '@stars/contracts';
+import { starApparentMagnitude, type BirthZone, type CatalogStar, type PublicCatalog } from '@stars/contracts';
 import { hashSeed, uniform } from './growth.js';
 
 function normal(rng: { rng_state: number }): number {
@@ -275,5 +275,29 @@ export function sampleSectorCatalog(seed: string, env: GalacticEnvironment, maxN
     const id = `S${idx}`;
     stars.push({ catalog_id: id, label: id, local_pos_vec3: pos, spectral_type, ...(unstable ? { progenitor_unstable: true } : {}) });
   }
+
+  // Cold-start reachability guard: ensure every sector has at least one neighbor star discoverable at
+  // Observatory Lv.1 (m_V <= 6.5, parallax <= 10 ly) and reachable by a baseline 0.10c, 60t freighter (<= 5.2 ly).
+  // Adjusting radial distance only preserves the RECONS main-sequence IMF distribution intact.
+  const hasColdStartTarget = stars.slice(1).some(star => {
+    const dist = Math.hypot(...star.local_pos_vec3);
+    return dist <= 5.2 && starApparentMagnitude(star.spectral_type, dist) <= 6.5;
+  });
+  if (!hasColdStartTarget && stars.length > 1) {
+    const first = stars[1]!;
+    const curDist = Math.hypot(...first.local_pos_vec3) || 1;
+    const maxSafeDist = first.spectral_type === 'M' ? 3.2 : 5.2;
+    const minSafeDist = first.spectral_type === 'M' ? 1.8 : 2.8;
+    const t = 1 - Math.exp(-Math.max(0, curDist - maxSafeDist) / 8);
+    const targetDist = Math.min(maxSafeDist, minSafeDist + (maxSafeDist - minSafeDist) * (0.35 + 0.65 * t));
+    const scale = targetDist / curDist;
+    first.local_pos_vec3 = [
+      first.local_pos_vec3[0] * scale,
+      first.local_pos_vec3[1] * scale,
+      first.local_pos_vec3[2] * scale,
+    ];
+    if (first.progenitor_unstable) delete first.progenitor_unstable;
+  }
+
   return stars;
 }

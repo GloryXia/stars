@@ -25,11 +25,13 @@ const props = withDefaults(
     invalidPayload: boolean;
     route?: ReturnType<typeof expeditionRoute>;
     status: string;
+    undiscoveredCount?: number;
     t: (key: TranslationKey) => string;
   }>(),
   {
     panelMode: 'expedition',
     locale: 'zh-CN',
+    undiscoveredCount: 0,
   },
 );
 
@@ -41,6 +43,8 @@ const emit = defineEmits<{
   coordinate: [id: string, mode: 'detach_outer_node' | 'sync'];
   abandon: [id: string];
   analyze: [nodeId: string, site: SurveySite];
+  goObservatory: [];
+  goSurvey: [];
 }>();
 
 const inspectorTab = ref<'overview' | 'survey'>('overview');
@@ -183,6 +187,13 @@ const yearShort = (seconds: number) => `T+ ${(seconds / SIM_SECONDS_PER_YEAR).to
           </div>
           <small>{{ t(nodeStatusFor(entry.catalog_id)) }}</small>
         </button>
+      </div>
+      <div v-if="undiscoveredCount > 0" class="prereq-card" role="status">
+        <p class="meta-line">{{ t('undiscoveredStarsHint') }}</p>
+        <div class="btn-row">
+          <button type="button" class="ghost-btn" @click="emit('goObservatory')">{{ t('goBuildObservatory') }}</button>
+          <button type="button" class="ghost-btn" @click="emit('goSurvey')">{{ t('goSurvey') }}</button>
+        </div>
       </div>
     </div>
 

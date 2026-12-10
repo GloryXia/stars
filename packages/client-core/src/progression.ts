@@ -30,7 +30,10 @@ export type ProgressStage =
   | 'extinct';
 
 /** Derived only from received seat evidence. No local clock, graphics or hidden simulation state. */
-export function progression(view: SeatViewProjection | undefined): { stage: ProgressStage; canDispatch: boolean } {
+export function progression(
+  view: SeatViewProjection | undefined,
+  catalog?: PublicCatalog,
+): { stage: ProgressStage; canDispatch: boolean } {
   if (!view) return { stage: 'unavailable', canDispatch: false };
   if (view['extinction.report'].extinct) return { stage: 'extinct', canDispatch: false };
   const telemetry = view['self.telemetry'];
@@ -40,7 +43,11 @@ export function progression(view: SeatViewProjection | undefined): { stage: Prog
     ...network.nodes.filter(node => node.node_id !== coreId).map(node => node.node_id),
     ...network.active_expeditions.filter(route => !permitsFollowup(route.status)).map(route => route.target_node_id),
   ]).size;
-  const maxRemoteTargets = view['self.exploration'] ? 3 : 1;
+  const maxRemoteTargets = catalog
+    ? Math.max(1, catalog.length - 1)
+    : view['self.exploration']
+      ? 3
+      : 1;
   const hasRemainingTargets = occupiedTargets < maxRemoteTargets;
   const last =
     network.active_expeditions.filter(e => e.status === 'scheduled' || e.status === 'in_flight' || e.status === 'awaiting_receipt').at(-1) ??
@@ -139,3 +146,10 @@ export function coordinationControls(
     canSync: status === 'detached_autonomous' && !pending,
   };
 }
+
+export {
+  starApparentMagnitude,
+  resolveDiscoveredCatalogIds,
+  discoveredCatalogIds,
+  discoveredCatalog,
+} from '@stars/contracts';

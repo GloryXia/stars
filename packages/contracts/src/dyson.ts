@@ -98,7 +98,11 @@ export const galacticSurveySchema = z
 export type GalacticSurvey = z.infer<typeof galacticSurveySchema>;
 export const dysonViewSchema = z
   .object({
-    fields: z.array(z.object({ catalog_id: z.string(), label: z.string() }).strict()).optional(),
+    fields: z.array(z.object({
+      catalog_id: z.string(),
+      label: z.string(),
+      local_pos_vec3: z.tuple([z.number().finite(), z.number().finite(), z.number().finite()]).optional(),
+    }).strict()).optional(),
     galactic_survey: galacticSurveySchema.optional(),
     batches: z.array(dysonBatchSchema),
     power: epoch,

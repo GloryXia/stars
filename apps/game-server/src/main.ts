@@ -4,6 +4,7 @@ import { validateAdminOrigin } from './admin-origin.js';
 import { PostgresSeatRepository } from './repository.js';
 import { googleIdentityProvider, type GoogleIdentityProvider } from './google-oidc.js';
 import { createMailerFromEnv } from './mailer.js';
+import { createTurnstileFromEnv } from './turnstile.js';
 import { PostgresWebAccounts } from './web-accounts.js';
 import type { WebAuthOptions } from './web-auth.js';
 
@@ -67,6 +68,7 @@ if (WEB_ORIGIN) {
     google = await googleIdentityProvider(WEB_ORIGIN, GOOGLE_OIDC_CLIENT_ID!, GOOGLE_OIDC_CLIENT_SECRET!);
   }
   const mailer = createMailerFromEnv(process.env);
+  const turnstile = createTurnstileFromEnv(process.env, origin.hostname);
   const requireEmailVerification = process.env.EMAIL_VERIFICATION_REQUIRED !== 'false';
   if (production && requireEmailVerification && !mailer) {
     console.warn('No email provider configured (CLOUDFLARE_EMAIL_API_TOKEN, RESEND_API_KEY, or SMTP_HOST). Email registration verification codes will return 503 until configured.');
@@ -85,6 +87,7 @@ if (WEB_ORIGIN) {
     accounts: new PostgresWebAccounts(pool),
     requireEmailVerification,
     ...(mailer ? { mailer } : {}),
+    ...(turnstile ? { turnstile } : {}),
     ...(google ? { google } : {}),
   };
 }

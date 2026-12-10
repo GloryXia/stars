@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
 import {
-  GameSession, QUALITY_TIERS, expeditionRoute, progression,
+  GameSession, QUALITY_TIERS, discoveredCatalog, discoveredCatalogIds, expeditionRoute, progression,
   type ProgressStage, type QualityPreference, type QualityTier,
 } from '@stars/client-core';
 import {
@@ -12,9 +12,7 @@ import {
 import { applyTranslationOverrides, detectLocale, saveLocale, translate, type TranslationKey } from '@stars/i18n';
 import type { MapMode, ObservatoryEvent } from './presentation.js';
 import { ObservatoryAudio } from './audio.js';
-import {
-  LOCAL_SEAT_TOKEN, gameTransport, hasLocalCivilizationSave, readJson, resetLocalCivilization, uuidv7,
-} from './transport.js';
+import { gameTransport, readJson, uuidv7 } from './transport.js';
 import AccountPanel from './AccountPanel.vue';
 import ObservatoryPanel from './ObservatoryPanel.vue';
 import SeatPanel from './SeatPanel.vue';
@@ -120,9 +118,8 @@ const session = new GameSession(gameTransport, uuidv7);
 const state = shallowRef(session.state);
 const unsubscribe = session.subscribe(() => { state.value = session.state; });
 
-const sessionOrigin = ref<'local' | 'server'>('local');
 const connected = computed(() => state.value.status === 'connected');
-const isRemoteOnline = computed(() => connected.value && sessionOrigin.value === 'server');
+const isRemoteOnline = computed(() => connected.value);
 const connecting = computed(() => state.value.status === 'connecting');
 const authBusy = ref(false);
 const blocked = computed(() => state.value.busy || state.value.pending || authBusy.value);
@@ -130,12 +127,12 @@ const requestError = computed(() => state.value.error ? `${t('requestFailed')}: 
 const googleEnabled = ref(false);
 const passwordEnabled = ref(false);
 const emailVerificationRequired = ref(true);
+const turnstileSiteKey = ref<string>();
 const developmentEnabled = ref(false);
 const account = ref(false);
 const accountProfile = ref<AccountProfile>();
 const authError = ref<TranslationKey>();
 const authNotice = ref<TranslationKey>();
-const hasLocalSave = ref(false);
 const accountLabel = computed(() => {
   if (account.value) {
     return accountProfile.value?.callsign
@@ -256,6 +253,8 @@ const pendingLightLetters = ref<LightLetterItem[]>([]);
 const lightLettersOpen = ref(false);
 let offlineCheckedSeat = '';
 let prevActiveWorkDim: string | undefined;
+let seenPeerWavefrontSeat = '';
+let seenPeerWavefrontIds = new Set<string>();
 
 function pushLightLetter(item: Omit<LightLetterItem, 'id' | 'simYear'>) {
   pendingLightLetters.value = [
@@ -275,15 +274,60 @@ function developAllLightLetters() {
   persistLastSeen();
 }
 
+interface LastSeenSnapshot {
+  seat: string;
+  tSimS: number;
+  ts: number;
+  discoveredIds?: string[];
+  worlds?: number;
+  obsTier?: number;
+  deflectedCount?: number;
+  damagedCount?: number;
+  confirmedNodes?: string[];
+  completedSurveys?: number;
+  peerWavefrontIds?: string[];
+}
+
+interface OfflineBriefing {
+  deltaYr: number;
+  awayMin: number;
+  newStars: string[];
+  worldsDelta: number;
+  obsDelta: number;
+  newNodes: string[];
+  deflectedDelta: number;
+  damagedDelta: number;
+  surveysDelta: number;
+  newPeersCount: number;
+}
+
+const offlineBriefing = ref<OfflineBriefing | null>(null);
+
+function dismissOfflineBriefing() {
+  audio.playClick();
+  offlineBriefing.value = null;
+  persistLastSeen();
+}
+
 function persistLastSeen() {
   const v = view.value;
   if (!v) return;
   try {
-    localStorage.setItem('stars.lastSeen', JSON.stringify({
+    const events = v['hazards.state']?.recent_events ?? [];
+    const payload: LastSeenSnapshot = {
       seat: `${v.epoch_id}:${v.seat_id}:${v.civ_gen}`,
       tSimS: v.t_sim_s,
       ts: Date.now(),
-    }));
+      discoveredIds: [...discoveredIds.value],
+      worlds: v['self.telemetry'].n_worlds,
+      obsTier: v['self.telemetry'].observatory_tier ?? 0,
+      deflectedCount: events.filter(e => e.kind === 'impact_deflected').length,
+      damagedCount: events.filter(e => e.kind === 'impact_hit').length,
+      confirmedNodes: v['self.network'].nodes.filter(n => n.last_confirmed_status === 'confirmed').map(n => n.node_id),
+      completedSurveys: v['self.exploration']?.journal.length ?? 0,
+      peerWavefrontIds: (v['lightcone.wavefronts'] ?? []).filter(w => w.peer_signal).map(w => w.event_id),
+    };
+    localStorage.setItem('stars.lastSeen', JSON.stringify(payload));
   } catch { /* optional */ }
 }
 
@@ -354,9 +398,14 @@ const invalidPayload = computed(() => requestedPayload.value !== undefined &&
 
 const catalog = computed(() => state.value.catalog);
 const view = computed(() => state.value.view);
+const discoveredIds = computed(() => discoveredCatalogIds(view.value, catalog.value));
+const visibleCatalog = computed(() => discoveredCatalog(view.value, catalog.value));
+const undiscoveredCount = computed(() => Math.max(0, catalog.value.length - visibleCatalog.value.length));
+let prevDiscoveredKey = '';
+let prevDiscoveredIds = new Set<string>();
 const nowSim = computed(() => view.value?.t_sim_s ?? 0);
 const simYearText = computed(() => (nowSim.value / SIM_SECONDS_PER_YEAR).toFixed(1));
-const constructionKey = computed(() => view.value ? `${sessionOrigin.value}/${view.value.epoch_id}/${view.value.seat_id}/${view.value.civ_gen}` : 'unavailable');
+const constructionKey = computed(() => view.value ? `${view.value.epoch_id}/${view.value.seat_id}/${view.value.civ_gen}` : 'unavailable');
 
 watch([constructionKey, selected], () => { payloadInput.value = ''; });
 watch(constructionKey, () => {
@@ -367,29 +416,97 @@ watch(constructionKey, () => {
 watch(view, v => {
   if (!v) return;
   const seatKey = `${v.epoch_id}:${v.seat_id}:${v.civ_gen}`;
-  // Check offline return elapsed sim-time once per seat load
+  // Check offline return elapsed sim-time & build structured briefing once per seat load
   if (offlineCheckedSeat !== seatKey) {
     offlineCheckedSeat = seatKey;
     try {
       const raw = localStorage.getItem('stars.lastSeen');
       if (raw) {
-        const parsed = JSON.parse(raw) as { seat?: string; tSimS?: number; ts?: number };
+        const parsed = JSON.parse(raw) as Partial<LastSeenSnapshot>;
         if (parsed.seat === seatKey && typeof parsed.tSimS === 'number' && typeof parsed.ts === 'number') {
-          const deltaYr = (v.t_sim_s - parsed.tSimS) / SIM_SECONDS_PER_YEAR;
-          const awayMin = (Date.now() - parsed.ts) / 60000;
+          const deltaYr = Math.max(0, (v.t_sim_s - parsed.tSimS) / SIM_SECONDS_PER_YEAR);
+          const awayMin = Math.max(0, (Date.now() - parsed.ts) / 60000);
           if (deltaYr >= 2 || awayMin >= 2) {
+            const curDisc = discoveredCatalogIds(v, catalog.value);
+            const prevDisc = new Set(parsed.discoveredIds ?? []);
+            const newStars = parsed.discoveredIds ? [...curDisc].filter(id => !prevDisc.has(id)) : [];
+            const worldsDelta = typeof parsed.worlds === 'number' ? Math.max(0, v['self.telemetry'].n_worlds - parsed.worlds) : 0;
+            const obsDelta = typeof parsed.obsTier === 'number' ? Math.max(0, (v['self.telemetry'].observatory_tier ?? 0) - parsed.obsTier) : 0;
+            const prevNodes = new Set(parsed.confirmedNodes ?? []);
+            const curNodes = v['self.network'].nodes.filter(n => n.last_confirmed_status === 'confirmed').map(n => n.node_id);
+            const newNodes = parsed.confirmedNodes ? curNodes.filter(id => !prevNodes.has(id)) : [];
+            const events = v['hazards.state']?.recent_events ?? [];
+            const curDeflected = events.filter(e => e.kind === 'impact_deflected').length;
+            const curDamaged = events.filter(e => e.kind === 'impact_hit').length;
+            const deflectedDelta = typeof parsed.deflectedCount === 'number' ? Math.max(0, curDeflected - parsed.deflectedCount) : 0;
+            const damagedDelta = typeof parsed.damagedCount === 'number' ? Math.max(0, curDamaged - parsed.damagedCount) : 0;
+            const surveysDelta = typeof parsed.completedSurveys === 'number'
+              ? Math.max(0, (v['self.exploration']?.journal.length ?? 0) - parsed.completedSurveys)
+              : 0;
+            const prevPeers = new Set(parsed.peerWavefrontIds ?? []);
+            const newPeersCount = parsed.peerWavefrontIds
+              ? (v['lightcone.wavefronts'] ?? []).filter(w => w.peer_signal && !prevPeers.has(w.event_id)).length
+              : 0;
+
+            offlineBriefing.value = {
+              deltaYr,
+              awayMin,
+              newStars,
+              worldsDelta,
+              obsDelta,
+              newNodes,
+              deflectedDelta,
+              damagedDelta,
+              surveysDelta,
+              newPeersCount,
+            };
+
+            const parts: string[] = [
+              locale.value === 'zh-CN'
+                ? `流逝 ${deltaYr.toFixed(1)} 模拟年`
+                : `${deltaYr.toFixed(1)} sim yr elapsed`,
+            ];
+            if (newStars.length) parts.push(`${t('offlineBriefingNewStars')} +${newStars.length}`);
+            if (obsDelta > 0) parts.push(`${t('offlineBriefingObs')} +${obsDelta}`);
+            if (worldsDelta > 0) parts.push(`${t('offlineBriefingWorlds')} +${worldsDelta}`);
+            if (newNodes.length) parts.push(`${t('offlineBriefingNodes')} +${newNodes.length}`);
+            if (deflectedDelta > 0) parts.push(`${t('offlineBriefingDeflected')} +${deflectedDelta}`);
+            if (newPeersCount > 0) parts.push(`${t('offlineBriefingPeers')} +${newPeersCount}`);
+
             pushLightLetter({
               kind: 'offline',
               title: t('lightLetterOfflineSummary'),
-              detail: locale.value === 'zh-CN'
-                ? `离席期间银河已平稳流逝 ${deltaYr.toFixed(1)} 模拟年`
-                : `${deltaYr.toFixed(1)} sim yr elapsed smoothly while away`,
+              detail: parts.join(' · '),
             });
           }
         }
       }
     } catch { /* optional */ }
     persistLastSeen();
+  }
+  // Detect newly arrived cross-player peer wavefronts (greetings & extinct remnants)
+  if (seenPeerWavefrontSeat !== seatKey) {
+    seenPeerWavefrontSeat = seatKey;
+    seenPeerWavefrontIds = new Set(
+      (v['lightcone.wavefronts'] ?? []).filter(w => w.peer_signal).map(w => w.event_id),
+    );
+  } else {
+    for (const wf of v['lightcone.wavefronts'] ?? []) {
+      if (!wf.peer_signal || seenPeerWavefrontIds.has(wf.event_id)) continue;
+      seenPeerWavefrontIds.add(wf.event_id);
+      audio.playArrival();
+      const isPing = wf.peer_signal.kind === 'ping';
+      const detail = wf.kind === 'weak'
+        ? t('peerSignalWeakHint')
+        : isPing
+          ? `${wf.peer_signal.sender_tag}${wf.peer_signal.message ? `：“${wf.peer_signal.message}”` : ''}`
+          : `${wf.peer_signal.sender_tag}${wf.peer_signal.extinction_cause ? ` · ${wf.peer_signal.extinction_cause}` : ''}`;
+      pushLightLetter({
+        kind: 'wavefront',
+        title: t(isPing ? 'lightLetterPeerPing' : 'lightLetterPeerEpitaph'),
+        detail,
+      });
+    }
   }
   // Detect completed construction for light-letter log + soft chime
   const actDim = v['self.telemetry']?.active_construction?.dimension;
@@ -415,12 +532,97 @@ watch(() => view.value?.['extinction.report'].extinct, isExtinct => {
   }
 });
 
-const progress = computed(() => progression(view.value));
+const progress = computed(() => progression(view.value, catalog.value));
 const telemetry = computed(() => view.value?.['self.telemetry']);
 const coreNodeId = computed(() => telemetry.value?.core_node_id ?? 'A');
-watch(coreNodeId, id => {
-  if (!catalog.value.some(entry => entry.catalog_id === surveyNode.value)) surveyNode.value = id;
+
+// First-10-minute main quest onboarding strip (frontier mode only, auto-hides when completed)
+const onboardingDismissedSeat = ref('');
+watch(constructionKey, key => {
+  try {
+    const raw = localStorage.getItem('stars.onboardingDismissed');
+    onboardingDismissedSeat.value = raw === key ? key : '';
+  } catch {
+    onboardingDismissedSeat.value = '';
+  }
 }, { immediate: true });
+
+function dismissOnboarding() {
+  audio.playClick();
+  onboardingDismissedSeat.value = constructionKey.value;
+  try {
+    localStorage.setItem('stars.onboardingDismissed', constructionKey.value);
+  } catch { /* optional */ }
+}
+
+const onboardingSteps = computed(() => {
+  const v = view.value;
+  if (!v || !v['self.exploration'] || v['extinction.report'].extinct) return [];
+  const tel = v['self.telemetry'];
+  const net = v['self.network'];
+  const core = tel.core_node_id ?? 'A';
+  const hasObs = (tel.observatory_tier ?? 0) >= 1;
+  const hasNeighbor = visibleCatalog.value.some(s => s.catalog_id !== core);
+  const hasSurvey = v['self.exploration'].journal.length >= 1;
+  const hasTwoWorlds = tel.n_worlds >= 2;
+  const hasExpedition = net.active_expeditions.length >= 1 || net.nodes.some(n => n.node_id !== core);
+  return [
+    { id: 'obs', done: hasObs, title: t('onboardingStepObsTitle'), desc: t('onboardingStepObsDesc'), cta: t('onboardingStepObsCta'), action: () => jumpTo('works', 'queue') },
+    { id: 'discover', done: hasNeighbor, title: t('onboardingStepDiscoverTitle'), desc: t('onboardingStepDiscoverDesc'), cta: t('onboardingStepDiscoverCta'), action: () => jumpTo('network', 'expedition') },
+    { id: 'survey', done: hasSurvey, title: t('onboardingStepSurveyTitle'), desc: t('onboardingStepSurveyDesc'), cta: t('onboardingStepSurveyCta'), action: () => jumpTo('network', 'survey') },
+    { id: 'world', done: hasTwoWorlds, title: t('onboardingStepWorldTitle'), desc: t('onboardingStepWorldDesc'), cta: t('onboardingStepWorldCta'), action: () => jumpTo('works', 'queue') },
+    { id: 'expedition', done: hasExpedition, title: t('onboardingStepExpTitle'), desc: t('onboardingStepExpDesc'), cta: t('onboardingStepExpCta'), action: () => jumpTo('network', 'expedition') },
+  ];
+});
+
+const onboardingDoneCount = computed(() => onboardingSteps.value.filter(s => s.done).length);
+const activeOnboardingStep = computed(() => {
+  if (!onboardingSteps.value.length) return null;
+  if (onboardingDismissedSeat.value === constructionKey.value) return null;
+  return onboardingSteps.value.find(s => !s.done) ?? null;
+});
+
+const offlineBriefingHasHighlights = computed(() => {
+  const b = offlineBriefing.value;
+  if (!b) return false;
+  return (
+    b.newStars.length > 0 ||
+    b.worldsDelta > 0 ||
+    b.obsDelta > 0 ||
+    b.newNodes.length > 0 ||
+    b.deflectedDelta > 0 ||
+    b.damagedDelta > 0 ||
+    b.surveysDelta > 0 ||
+    b.newPeersCount > 0
+  );
+});
+watch(coreNodeId, id => {
+  if (!visibleCatalog.value.some(entry => entry.catalog_id === surveyNode.value)) surveyNode.value = id;
+}, { immediate: true });
+watch([constructionKey, discoveredIds], ([seatKey, ids]) => {
+  if (selected.value && !ids.has(selected.value)) {
+    selected.value = undefined;
+  }
+  if (!ids.has(surveyNode.value)) {
+    surveyNode.value = coreNodeId.value;
+  }
+  if (prevDiscoveredKey !== seatKey) {
+    prevDiscoveredKey = seatKey;
+    prevDiscoveredIds = new Set(ids);
+    return;
+  }
+  const newlyFound = catalog.value.filter(s => ids.has(s.catalog_id) && !prevDiscoveredIds.has(s.catalog_id));
+  prevDiscoveredIds = new Set(ids);
+  if (newlyFound.length > 0) {
+    audio.playArrival();
+    const names = newlyFound.map(s => `${s.label} (${s.spectral_type})`).join(', ');
+    pushLightLetter({
+      kind: 'wavefront',
+      title: t('lightLetterStarDiscovered'),
+      detail: names,
+    });
+  }
+});
 
 const drawerEyebrow = computed(() => {
   const sec = telemetry.value?.sector;
@@ -430,8 +632,13 @@ const drawerEyebrow = computed(() => {
 
 const journeyKey = computed(() => stageKeys[progress.value.stage]);
 const writable = computed(() => connected.value && !blocked.value && !!view.value && !view.value['extinction.report'].extinct);
-const route = computed(() => expeditionRoute(view.value, catalog.value, selected.value ?? 'B',
-  invalidPayload.value ? undefined : requestedPayload.value));
+const route = computed(() => {
+  const defaultTarget = visibleCatalog.value.find(s => s.catalog_id !== coreNodeId.value)?.catalog_id ?? '';
+  const targetId = selected.value && discoveredIds.value.has(selected.value) ? selected.value : defaultTarget;
+  if (!targetId) return undefined;
+  return expeditionRoute(view.value, visibleCatalog.value, targetId,
+    invalidPayload.value ? undefined : requestedPayload.value);
+});
 const freightWaiting = computed(() => route.value?.load && (route.value.load.shortage > 0 || route.value.load.payload === 0));
 const canDispatch = computed(() => !!route.value && !invalidPayload.value && !freightWaiting.value && connected.value && !blocked.value && !connecting.value);
 const dispatchLabel = computed(() => {
@@ -536,6 +743,7 @@ function jumpTo(menu: PrimaryMenu, sub?: string) {
 }
 
 function selectStar(id: string | undefined) {
+  if (id !== undefined && !discoveredIds.value.has(id)) return;
   audio.unlockIfEnabled();
   if (id && id !== selected.value) audio.playClick();
   selected.value = id;
@@ -615,10 +823,6 @@ function coordinate(nodeId: string, mode: 'detach_outer_node' | 'sync') {
   if (writable.value) void send({ type: 'set_node_coordination', node_id: nodeId, mode });
 }
 
-async function refreshLocalSaveFlag() {
-  hasLocalSave.value = await hasLocalCivilizationSave();
-}
-
 async function fetchAccountProfile() {
   try {
     const res = await readJson('/api/account/me') as { profile?: AccountProfile } | null;
@@ -628,30 +832,11 @@ async function fetchAccountProfile() {
   }
 }
 
-async function connectLocalSeat() {
-  sessionOrigin.value = 'local';
-  account.value = false;
-  accountProfile.value = undefined;
-  await session.connect(LOCAL_SEAT_TOKEN);
-  await refreshLocalSaveFlag();
-}
-
-async function handleResetLocalSeat() {
-  if (blocked.value) return;
-  session.disconnect();
-  await resetLocalCivilization();
-  await connectLocalSeat();
-}
-
 async function connectDev(devToken: string) {
   if (connecting.value || blocked.value) return;
   accepted.value = false;
-  sessionOrigin.value = 'server';
   if (await session.connect(devToken)) {
     selected.value = undefined;
-  } else {
-    const err = state.value.error;
-    if (!err) await connectLocalSeat();
   }
 }
 
@@ -660,7 +845,7 @@ async function disconnect() {
   account.value = false;
   accountProfile.value = undefined;
   selected.value = undefined;
-  await connectLocalSeat();
+  jumpTo('system', 'account');
 }
 
 async function onAuthenticated(profile?: AccountProfile) {
@@ -668,30 +853,12 @@ async function onAuthenticated(profile?: AccountProfile) {
   authError.value = undefined;
   authNotice.value = undefined;
   try {
-    sessionOrigin.value = 'server';
     const ok = await session.connect();
     account.value = ok;
     if (ok) {
       selected.value = undefined;
       accountProfile.value = profile;
       if (!profile) await fetchAccountProfile();
-      await refreshLocalSaveFlag();
-    } else {
-      await connectLocalSeat();
-    }
-  } finally {
-    authBusy.value = false;
-  }
-}
-
-async function onSeatImported() {
-  authBusy.value = true;
-  try {
-    sessionOrigin.value = 'server';
-    const ok = await session.connect();
-    if (ok) {
-      selected.value = undefined;
-      await refreshLocalSaveFlag();
     }
   } finally {
     authBusy.value = false;
@@ -739,22 +906,22 @@ async function bootstrapSession() {
     window.history.replaceState(null, '', page.href);
     jumpTo('system', 'account');
   }
-  await refreshLocalSaveFlag();
   try {
     const options = await readJson('/api/auth/options') as {
       google?: boolean;
       password?: boolean;
       email_verification_required?: boolean;
+      turnstile_site_key?: string;
       development?: boolean;
       resume?: boolean;
     } | null;
     googleEnabled.value = options?.google === true;
     passwordEnabled.value = options?.password === true;
     emailVerificationRequired.value = options?.email_verification_required !== false;
+    turnstileSiteKey.value = typeof options?.turnstile_site_key === 'string' ? options.turnstile_site_key : undefined;
     developmentEnabled.value = options?.development === true;
     const requiresWebLogin = Boolean(LOGIN_REDIRECT_PATH) && (googleEnabled.value || passwordEnabled.value) && !developmentEnabled.value;
     if ((googleEnabled.value || passwordEnabled.value) && options?.resume === true) {
-      sessionOrigin.value = 'server';
       account.value = await session.connect();
       if (account.value) {
         selected.value = undefined;
@@ -772,10 +939,9 @@ async function bootstrapSession() {
       redirectToLogin(loginFailed ? 'failed' : 'required');
       return;
     }
-    // Running without game-server API; boot directly into local civilization seat.
   }
   authGateReady.value = true;
-  await connectLocalSeat();
+  jumpTo('system', 'account');
 }
 
 async function signIn() {
@@ -914,7 +1080,7 @@ onUnmounted(() => {
       v-model:mode="mapMode"
       v-model:diss-ring="dissRing"
       v-model:quality="quality"
-      :catalog="catalog"
+      :catalog="visibleCatalog"
       :view="view"
       :selected="selected"
       :now-sim="nowSim"
@@ -979,8 +1145,8 @@ onUnmounted(() => {
             <strong id="clock">T+ {{ simYearText }}</strong>
             <span class="clock-unit">{{ t('simYearUnit') }}</span>
             <span id="source-label" class="source-dot" :data-online="isRemoteOnline"
-              :title="t(isRemoteOnline ? 'onlineSeat' : 'localSandbox')"
-              :aria-label="t(isRemoteOnline ? 'onlineSeat' : 'localSandbox')"></span>
+              :title="t(isRemoteOnline ? 'onlineSeat' : 'accountTabSignIn')"
+              :aria-label="t(isRemoteOnline ? 'onlineSeat' : 'accountTabSignIn')"></span>
           </div>
         </div>
       </div>
@@ -993,7 +1159,7 @@ onUnmounted(() => {
             <span class="tel-k">{{ t('nodesShort') }}</span>
             <span class="tel-v">
               <strong>{{ telemetry?.controlled_node_count ?? 0 }}</strong>
-              <span class="tel-unit">/ {{ Math.max(catalog.length, telemetry?.known_reachable_node_count ?? 0) }}</span>
+              <span class="tel-unit">/ {{ Math.max(visibleCatalog.length, telemetry?.known_reachable_node_count ?? 0) }}</span>
               <span v-if="(telemetry?.expeditions_in_flight_count ?? 0) > 0" class="tel-tag">{{ telemetry?.expeditions_in_flight_count }}↗</span>
             </span>
           </button>
@@ -1058,7 +1224,7 @@ onUnmounted(() => {
         <button id="topbar-account-btn" type="button" class="account-topbar-btn"
           :class="{ 'is-online': account }"
           :aria-pressed="activeMenu === 'system' && systemTab === 'account'"
-          :title="account ? t('onlineSeat') : t('localSandbox')"
+          :title="account ? t('onlineSeat') : t('accountTabSignIn')"
           @click="jumpTo('system', 'account')">
           <span class="account-topbar-dot" aria-hidden="true"></span>
           <span class="account-topbar-text">{{ accountLabel }}</span>
@@ -1093,7 +1259,7 @@ onUnmounted(() => {
     </header>
 
     <!-- Floating Priority Alerts & Command Feedback Strip -->
-    <div v-if="!stargaze && (b1Warning || state.pending || requestError || orderToast)" class="hud-alerts">
+    <div v-if="!stargaze && (b1Warning || state.pending || requestError || orderToast || activeOnboardingStep || offlineBriefing)" class="hud-alerts">
       <div v-if="b1Warning" class="alert-pill danger">
         <span>⚠ {{ t('b1Warning') }} · <strong>{{ b1Countdown }}</strong></span>
         <button type="button" class="btn-xs" @click="jumpTo('defense', 'hazards')">{{ t('tabHazards') }}</button>
@@ -1106,6 +1272,39 @@ onUnmounted(() => {
         <div v-if="orderToast && !requestError && !state.pending" class="alert-pill toast-pill" role="status">
           <span class="toast-dot" aria-hidden="true"></span>
           <span>{{ orderToast }}</span>
+        </div>
+      </Transition>
+      <Transition name="panel-pop">
+        <div v-if="offlineBriefing" id="offline-briefing-card" class="briefing-card" role="status">
+          <div class="briefing-head">
+            <strong>{{ t('offlineBriefingHeading') }}</strong>
+            <span class="briefing-elapsed">{{ t('offlineBriefingElapsed') }} {{ offlineBriefing.deltaYr.toFixed(1) }} yr</span>
+            <button type="button" class="btn-xs" @click="dismissOfflineBriefing">{{ t('offlineBriefingDismiss') }}</button>
+          </div>
+          <ul v-if="offlineBriefingHasHighlights" class="briefing-metrics">
+            <li v-if="offlineBriefing.newStars.length">{{ t('offlineBriefingNewStars') }}: <strong>{{ offlineBriefing.newStars.join(', ') }}</strong></li>
+            <li v-if="offlineBriefing.obsDelta > 0">{{ t('offlineBriefingObs') }}: <strong>+{{ offlineBriefing.obsDelta }}</strong></li>
+            <li v-if="offlineBriefing.worldsDelta > 0">{{ t('offlineBriefingWorlds') }}: <strong>+{{ offlineBriefing.worldsDelta }}</strong></li>
+            <li v-if="offlineBriefing.newNodes.length">{{ t('offlineBriefingNodes') }}: <strong>{{ offlineBriefing.newNodes.join(', ') }}</strong></li>
+            <li v-if="offlineBriefing.surveysDelta > 0">{{ t('offlineBriefingSurveys') }}: <strong>+{{ offlineBriefing.surveysDelta }}</strong></li>
+            <li v-if="offlineBriefing.deflectedDelta > 0">{{ t('offlineBriefingDeflected') }}: <strong>+{{ offlineBriefing.deflectedDelta }}</strong></li>
+            <li v-if="offlineBriefing.damagedDelta > 0">{{ t('offlineBriefingDamaged') }}: <strong>+{{ offlineBriefing.damagedDelta }}</strong></li>
+            <li v-if="offlineBriefing.newPeersCount > 0">{{ t('offlineBriefingPeers') }}: <strong>+{{ offlineBriefing.newPeersCount }}</strong></li>
+          </ul>
+          <p v-else class="briefing-quiet">{{ t('offlineBriefingQuiet') }}</p>
+        </div>
+      </Transition>
+      <Transition name="panel-pop">
+        <div v-if="activeOnboardingStep && !offlineBriefing" id="onboarding-quest-strip" class="onboarding-strip" role="region" :aria-label="t('onboardingHeading')">
+          <div class="onboarding-meta">
+            <span class="onboarding-badge">{{ t('onboardingHeading') }} · {{ onboardingDoneCount }} / {{ onboardingSteps.length }}</span>
+            <strong>{{ activeOnboardingStep.title }}</strong>
+            <span class="onboarding-desc">{{ activeOnboardingStep.desc }}</span>
+          </div>
+          <div class="onboarding-actions">
+            <button type="button" class="btn-xs" @click="activeOnboardingStep.action()">{{ activeOnboardingStep.cta }}</button>
+            <button type="button" class="icon-close" :aria-label="t('onboardingDismiss')" :title="t('onboardingDismiss')" @click="dismissOnboarding">×</button>
+          </div>
         </div>
       </Transition>
     </div>
@@ -1174,7 +1373,8 @@ onUnmounted(() => {
               panel-mode="expedition"
               :locale="locale"
               :invalid-payload="invalidPayload"
-              :catalog="catalog"
+              :catalog="visibleCatalog"
+              :undiscovered-count="undiscoveredCount"
               :view="view"
               :selected="selected"
               :now-sim="nowSim"
@@ -1186,10 +1386,12 @@ onUnmounted(() => {
               :route="route"
               @select="selectStar"
               @dispatch="dispatch"
+              @go-observatory="jumpTo('works', 'queue')"
+              @go-survey="jumpTo('network', 'survey')"
             />
             <div v-else class="hud-section">
               <div class="catalog-pills">
-                <button v-for="entry in catalog" :key="entry.catalog_id" type="button" class="chip-btn"
+                <button v-for="entry in visibleCatalog" :key="entry.catalog_id" type="button" class="chip-btn"
                   :aria-pressed="surveyNode === entry.catalog_id" @click="surveyNode = entry.catalog_id">
                   {{ entry.label }}
                 </button>
@@ -1217,7 +1419,7 @@ onUnmounted(() => {
             <button type="button" role="tab" :aria-selected="observatoryTab === 'progress'" @click="observatoryTab = 'progress'">{{ t('tabProgress') }}</button>
           </div>
           <div class="drawer-body">
-            <DysonPanel v-if="observatoryTab === 'sky' && view" mode="observe" :locale="locale" :key="constructionKey" :catalog="catalog" :view="view" :writable="writable" :send="send" :t="t"/>
+            <DysonPanel v-if="observatoryTab === 'sky' && view" mode="observe" :locale="locale" :key="constructionKey" :catalog="visibleCatalog" :view="view" :writable="writable" :send="send" :t="t"/>
             <div v-else class="hud-section">
               <div class="subblock journey-card">
                 <span class="subblock-title">{{ t('nextObjective') }}</span>
@@ -1244,7 +1446,7 @@ onUnmounted(() => {
             <button v-if="view?.['self.dyson']" type="button" role="tab" :aria-selected="worksTab === 'swarm'" @click="worksTab = 'swarm'">{{ t('swBuild') }}</button>
           </div>
           <div class="drawer-body">
-            <DysonPanel v-if="worksTab === 'swarm' && view?.['self.dyson']" mode="build" :locale="locale" :key="constructionKey" :catalog="catalog" :view="view" :writable="writable" :send="send" :t="t"/>
+            <DysonPanel v-if="worksTab === 'swarm' && view?.['self.dyson']" mode="build" :locale="locale" :key="constructionKey" :catalog="visibleCatalog" :view="view" :writable="writable" :send="send" :t="t"/>
             <ConstructionPanel v-else-if="worksTab !== 'swarm'"
               :key="constructionKey"
               :sub-tab="worksTab"
@@ -1340,8 +1542,8 @@ onUnmounted(() => {
               :google-enabled="googleEnabled"
               :password-enabled="passwordEnabled"
               :email-verification-required="emailVerificationRequired"
+              :turnstile-site-key="turnstileSiteKey"
               :development-enabled="developmentEnabled"
-              :has-local-save="hasLocalSave"
               :locale="locale"
               :auth-error="authError"
               :auth-notice="authNotice"
@@ -1349,13 +1551,11 @@ onUnmounted(() => {
               :t="t"
               @authenticated="onAuthenticated"
               @profile-updated="profile => { accountProfile = profile; }"
-              @seat-imported="onSeatImported"
               @sign-in-google="signIn"
               @link-google="linkGoogle"
               @sign-out="signOut"
               @all-sessions-revoked="onAllSessionsRevoked"
               @account-deleted="onAccountDeleted"
-              @reset-local="handleResetLocalSeat"
               @connect-dev="connectDev"
               @disconnect-dev="disconnect"
             />
@@ -1447,7 +1647,7 @@ onUnmounted(() => {
       panel-mode="inspector"
       :locale="locale"
       :invalid-payload="invalidPayload"
-      :catalog="catalog"
+      :catalog="visibleCatalog"
       :view="view"
       :selected="selected"
       :now-sim="nowSim"

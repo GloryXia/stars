@@ -2713,3 +2713,90 @@ input[type="range"] { flex: 1 1 auto; width: 100%; min-height: 24px; margin: 0; 
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+/* ── Onboarding Main Quest Strip & Offline Return Briefing Card ── */
+.onboarding-strip,
+.briefing-card {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  max-width: min(680px, calc(100vw - 32px));
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(11, 17, 29, 0.88);
+  border: 1px solid rgba(110, 196, 216, 0.34);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(12px);
+  color: var(--ink-0, #e6eef8);
+  font-size: 12.5px;
+}
+
+.onboarding-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.onboarding-badge {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #7cd4e8;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(110, 196, 216, 0.14);
+  border: 1px solid rgba(110, 196, 216, 0.28);
+  white-space: nowrap;
+}
+
+.onboarding-desc {
+  color: rgba(215, 228, 245, 0.78);
+  font-size: 12px;
+}
+
+.onboarding-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.briefing-card {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  border-color: rgba(242, 196, 108, 0.4);
+}
+
+.briefing-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.briefing-elapsed {
+  margin-right: auto;
+  font-size: 11.5px;
+  color: #f2c46c;
+}
+
+.briefing-metrics {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 12px;
+  color: rgba(230, 238, 248, 0.9);
+}
+
+.briefing-quiet {
+  margin: 0;
+  font-size: 12px;
+  color: rgba(215, 228, 245, 0.78);
+}

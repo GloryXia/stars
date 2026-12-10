@@ -164,6 +164,7 @@
           </div>
           <div class="field">
             <label for="reset-code"><span data-i18n="reg.code">邮箱验证码</span></label>
+            <div id="reset-turnstile-wrap" style="margin-bottom:8px;" hidden><div id="reset-turnstile"></div></div>
             <div class="code-input-row">
               <input id="reset-code" class="input code-input" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" data-i18n-placeholder="reg.code.ph" placeholder="6 位数字验证码" required>
               <button type="button" id="reset-send-code-btn" class="btn btn-subtle code-send-btn" data-i18n="reg.code.send">获取验证码</button>

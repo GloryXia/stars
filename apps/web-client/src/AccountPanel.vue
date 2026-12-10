@@ -1,13 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { RequestError } from '@stars/client-core';
 import type { AccountProfile } from '@stars/contracts';
 import type { Locale, TranslationKey } from '@stars/i18n';
-import {
-  clearLocalCivilization,
-  exportLocalCivilizationSnapshot,
-  readJson,
-} from './transport.js';
+import { readJson } from './transport.js';
 import {
   UiCheckbox,
   UiField,
@@ -25,8 +21,8 @@ const props = defineProps<{
   googleEnabled: boolean;
   passwordEnabled: boolean;
   emailVerificationRequired: boolean;
+  turnstileSiteKey?: string;
   developmentEnabled: boolean;
-  hasLocalSave: boolean;
   locale: Locale;
   authError?: TranslationKey;
   authNotice?: TranslationKey;
@@ -37,13 +33,11 @@ const props = defineProps<{
 const emit = defineEmits<{
   authenticated: [profile?: AccountProfile];
   profileUpdated: [profile: AccountProfile];
-  seatImported: [];
   signInGoogle: [];
   linkGoogle: [];
   signOut: [];
   allSessionsRevoked: [];
   accountDeleted: [];
-  resetLocal: [];
   connectDev: [token: string];
   disconnectDev: [];
 }>();
@@ -70,7 +64,6 @@ const password = ref('');
 const remember = ref(true);
 const displayName = ref('');
 const callsign = ref('');
-const migrateLocal = ref(true);
 const formBusy = ref(false);
 const formError = ref<TranslationKey>();
 const formNotice = ref<TranslationKey>();
@@ -162,13 +155,6 @@ const passwordError = ref<TranslationKey>();
 const linkBusy = ref(false);
 const linkError = ref<TranslationKey>();
 
-// Local save import / reset state
-const confirmLocalReset = ref(false);
-const confirmImport = ref(false);
-const importBusy = ref(false);
-const importNotice = ref<TranslationKey>();
-const importError = ref<TranslationKey>();
-
 // Delete account state
 const showDeletePanel = ref(false);
 const deleteConfirmText = ref('');
@@ -178,6 +164,119 @@ const deleteError = ref<TranslationKey>();
 
 // Dev token state
 const devToken = ref('');
+
+// Cloudflare Turnstile state for verification-code endpoints
+interface TurnstileApi {
+  render: (el: HTMLElement, opts: Record<string, unknown>) => string;
+  reset: (widgetId?: string) => void;
+  remove: (widgetId?: string) => void;
+}
+const regTurnstileEl = ref<HTMLElement | null>(null);
+const resetTurnstileEl = ref<HTMLElement | null>(null);
+const regTurnstileToken = ref('');
+const resetTurnstileToken = ref('');
+let regTurnstileWidgetId: string | undefined;
+let resetTurnstileWidgetId: string | undefined;
+let turnstileLoadPromise: Promise<TurnstileApi | undefined> | undefined;
+
+function loadTurnstileApi(): Promise<TurnstileApi | undefined> {
+  if (typeof window === 'undefined') return Promise.resolve(undefined);
+  const w = window as unknown as { turnstile?: TurnstileApi };
+  if (w.turnstile && typeof w.turnstile.render === 'function') return Promise.resolve(w.turnstile);
+  if (!turnstileLoadPromise) {
+    turnstileLoadPromise = new Promise(resolve => {
+      const existing = document.querySelector('script[data-stars-turnstile]');
+      if (existing) {
+        existing.addEventListener('load', () => resolve(w.turnstile));
+        existing.addEventListener('error', () => resolve(undefined));
+        return;
+      }
+      const script = document.createElement('script');
+      script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+      script.async = true;
+      script.defer = true;
+      script.setAttribute('data-stars-turnstile', '1');
+      script.onload = () => resolve(w.turnstile);
+      script.onerror = () => resolve(undefined);
+      document.head.appendChild(script);
+    });
+  }
+  return turnstileLoadPromise;
+}
+
+async function mountTurnstile(kind: 'register' | 'reset') {
+  const sitekey = props.turnstileSiteKey;
+  if (!sitekey) return;
+  await nextTick();
+  const el = kind === 'register' ? regTurnstileEl.value : resetTurnstileEl.value;
+  if (!el) return;
+  const existingId = kind === 'register' ? regTurnstileWidgetId : resetTurnstileWidgetId;
+  if (existingId) return;
+  const api = await loadTurnstileApi();
+  if (!api) return;
+  const action = kind === 'register' ? 'register_code' : 'reset_code';
+  const widgetId = api.render(el, {
+    sitekey,
+    action,
+    theme: 'dark',
+    callback: (tok: string) => {
+      if (kind === 'register') regTurnstileToken.value = tok;
+      else resetTurnstileToken.value = tok;
+    },
+    'expired-callback': () => {
+      if (kind === 'register') regTurnstileToken.value = '';
+      else resetTurnstileToken.value = '';
+    },
+    'error-callback': () => {
+      if (kind === 'register') regTurnstileToken.value = '';
+      else resetTurnstileToken.value = '';
+    },
+  });
+  if (kind === 'register') regTurnstileWidgetId = widgetId;
+  else resetTurnstileWidgetId = widgetId;
+}
+
+function resetTurnstile(kind: 'register' | 'reset') {
+  const w = typeof window !== 'undefined' ? (window as unknown as { turnstile?: TurnstileApi }) : undefined;
+  const widgetId = kind === 'register' ? regTurnstileWidgetId : resetTurnstileWidgetId;
+  if (kind === 'register') regTurnstileToken.value = '';
+  else resetTurnstileToken.value = '';
+  if (widgetId && w?.turnstile?.reset) {
+    try { w.turnstile.reset(widgetId); } catch { /* ignore */ }
+  }
+}
+
+function clearTurnstile(kind: 'register' | 'reset') {
+  const w = typeof window !== 'undefined' ? (window as unknown as { turnstile?: TurnstileApi }) : undefined;
+  const widgetId = kind === 'register' ? regTurnstileWidgetId : resetTurnstileWidgetId;
+  if (widgetId && w?.turnstile?.remove) {
+    try { w.turnstile.remove(widgetId); } catch { /* ignore */ }
+  }
+  if (kind === 'register') { regTurnstileWidgetId = undefined; regTurnstileToken.value = ''; }
+  else { resetTurnstileWidgetId = undefined; resetTurnstileToken.value = ''; }
+}
+
+watch(
+  [() => props.turnstileSiteKey, () => props.passwordEnabled, () => props.emailVerificationRequired, authMode, resetMode],
+  ([siteKey, pwEnabled, verifReq, mode, inReset]) => {
+    if (siteKey && pwEnabled && verifReq && mode === 'register' && !inReset) {
+      void mountTurnstile('register');
+    } else {
+      clearTurnstile('register');
+    }
+    if (siteKey && pwEnabled && inReset) {
+      void mountTurnstile('reset');
+    } else {
+      clearTurnstile('reset');
+    }
+  },
+  { immediate: true },
+);
+
+onBeforeUnmount(() => {
+  clearTurnstile('register');
+  clearTurnstile('reset');
+});
 
 watch(
   () => props.profile,
@@ -190,7 +289,7 @@ watch(
 );
 
 const googleLinked = computed(() => props.profile?.providers.includes('google') ?? false);
-const busy = computed(() => props.blocked || formBusy.value || profileBusy.value || passwordBusy.value || emailChangeBusy.value || logoutAllBusy.value || linkBusy.value || importBusy.value || deleteBusy.value);
+const busy = computed(() => props.blocked || formBusy.value || profileBusy.value || passwordBusy.value || emailChangeBusy.value || logoutAllBusy.value || linkBusy.value || deleteBusy.value);
 
 function mapAuthError(error: unknown): TranslationKey {
   if (error instanceof RequestError) {
@@ -208,6 +307,8 @@ function mapAuthError(error: unknown): TranslationKey {
       case 'VERIFICATION_COOLDOWN': return 'authErrCodeCooldown';
       case 'EMAIL_DELIVERY_UNAVAILABLE': return 'authErrEmailUnavailable';
       case 'EMAIL_SEND_FAILED': return 'authErrEmailSendFailed';
+      case 'TURNSTILE_REQUIRED': return 'authErrTurnstileRequired';
+      case 'TURNSTILE_FAILED': return 'authErrTurnstileFailed';
       case 'INVALID_LOCAL_SEAT': return 'authErrInvalidLocalSeat';
       case 'TOO_MANY_REQUESTS': return 'authErrTooManyRequests';
       case 'GOOGLE_ALREADY_LINKED': return 'accountLinkConflict';
@@ -226,6 +327,12 @@ async function requestResetCode() {
     formNotice.value = undefined;
     return;
   }
+  if (props.turnstileSiteKey && !resetTurnstileToken.value) {
+    void mountTurnstile('reset');
+    formError.value = 'authErrTurnstileRequired';
+    formNotice.value = undefined;
+    return;
+  }
   resetCodeBusy.value = true;
   formError.value = undefined;
   formNotice.value = undefined;
@@ -236,6 +343,7 @@ async function requestResetCode() {
       body: JSON.stringify({
         email: trimmedEmail,
         locale: props.locale,
+        ...(resetTurnstileToken.value ? { turnstile_token: resetTurnstileToken.value } : {}),
       }),
     }) as { cooldown_s?: number; delivery?: string };
     startResetCodeCooldown(res?.cooldown_s ?? 60);
@@ -244,6 +352,7 @@ async function requestResetCode() {
     formError.value = mapAuthError(error);
   } finally {
     resetCodeBusy.value = false;
+    resetTurnstile('reset');
   }
 }
 
@@ -368,6 +477,12 @@ async function requestVerificationCode() {
     formNotice.value = undefined;
     return;
   }
+  if (props.turnstileSiteKey && !regTurnstileToken.value) {
+    void mountTurnstile('register');
+    formError.value = 'authErrTurnstileRequired';
+    formNotice.value = undefined;
+    return;
+  }
   codeBusy.value = true;
   formError.value = undefined;
   formNotice.value = undefined;
@@ -378,6 +493,7 @@ async function requestVerificationCode() {
       body: JSON.stringify({
         email: trimmedEmail,
         locale: props.locale,
+        ...(regTurnstileToken.value ? { turnstile_token: regTurnstileToken.value } : {}),
       }),
     }) as { cooldown_s?: number; delivery?: string };
     startCodeCooldown(res?.cooldown_s ?? 60);
@@ -386,6 +502,7 @@ async function requestVerificationCode() {
     formError.value = mapAuthError(error);
   } finally {
     codeBusy.value = false;
+    resetTurnstile('register');
   }
 }
 
@@ -425,7 +542,6 @@ async function submitRegister() {
   formError.value = undefined;
   formNotice.value = undefined;
   try {
-    const localSeat = migrateLocal.value ? await exportLocalCivilizationSnapshot() : undefined;
     const res = await readJson('/api/auth/register', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -436,10 +552,8 @@ async function submitRegister() {
         display_name: displayName.value.trim(),
         callsign: callsign.value.trim(),
         remember: remember.value,
-        ...(localSeat ? { local_seat: localSeat } : {}),
       }),
     }) as { profile?: AccountProfile };
-    if (localSeat) await clearLocalCivilization();
     password.value = '';
     verificationCode.value = '';
     emit('authenticated', res?.profile);
@@ -511,33 +625,6 @@ async function unlinkGoogle() {
     linkError.value = mapAuthError(error);
   } finally {
     linkBusy.value = false;
-  }
-}
-
-async function submitImportLocal() {
-  if (busy.value) return;
-  importBusy.value = true;
-  importError.value = undefined;
-  importNotice.value = undefined;
-  try {
-    const snapshot = await exportLocalCivilizationSnapshot();
-    if (!snapshot) {
-      importError.value = 'authErrInvalidLocalSeat';
-      return;
-    }
-    await readJson('/api/account/import-local', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(snapshot),
-    });
-    await clearLocalCivilization();
-    confirmImport.value = false;
-    importNotice.value = 'accountImportSuccess';
-    emit('seatImported');
-  } catch (error) {
-    importError.value = mapAuthError(error);
-  } finally {
-    importBusy.value = false;
   }
 }
 
@@ -769,24 +856,6 @@ function submitDevConnect() {
         </div>
       </div>
 
-      <!-- Local Save Migration (if browser still holds a local civilization) -->
-      <div v-if="hasLocalSave" class="subblock stack-form">
-        <div class="subblock-title">{{ t('accountImportSection') }}</div>
-        <p class="meta-line">{{ t('accountImportDesc') }}</p>
-        <button v-if="!confirmImport" id="import-local-seat" type="button" :disabled="busy" @click="confirmImport = true">
-          {{ t('accountImportButton') }}
-        </button>
-        <div v-else class="coordination-actions">
-          <button id="confirm-import-local" type="button" class="primary" :disabled="busy" @click="submitImportLocal">
-            {{ importBusy ? t('accountSubmitting') : t('accountImportConfirm') }}
-          </button>
-          <button type="button" :disabled="busy" @click="confirmImport = false">{{ t('cancelRestart') }}</button>
-        </div>
-        <p v-if="importError || importNotice" class="status-line" role="status">
-          {{ importError ? t(importError) : importNotice ? t(importNotice) : '' }}
-        </p>
-      </div>
-
       <!-- Account Deletion -->
       <div class="subblock stack-form">
         <div class="subblock-title">{{ t('accountDangerTitle') }}</div>
@@ -848,6 +917,7 @@ function submitDevConnect() {
               :disabled="busy"
             />
           </UiField>
+          <div v-if="turnstileSiteKey" ref="resetTurnstileEl" style="margin-bottom:4px;"></div>
           <UiField :label="t('accountEmailCode')" for-id="auth-reset-code">
             <div class="account-code-row">
               <UiInput
@@ -941,6 +1011,7 @@ function submitDevConnect() {
               :disabled="busy"
             />
           </UiField>
+          <div v-if="emailVerificationRequired && turnstileSiteKey" ref="regTurnstileEl" style="margin-bottom:4px;"></div>
           <UiField v-if="emailVerificationRequired" :label="t('accountEmailCode')" for-id="auth-reg-code">
             <div class="account-code-row">
               <UiInput
@@ -996,10 +1067,6 @@ function submitDevConnect() {
               :disabled="busy"
             />
           </UiField>
-          <template v-if="hasLocalSave">
-            <UiCheckbox id="auth-migrate-local" v-model="migrateLocal" :label="t('accountMigrateLocal')" :disabled="busy" />
-            <p class="meta-line">{{ t('accountMigrateLocalHint') }}</p>
-          </template>
           <button id="account-register-submit" type="submit" class="primary" :disabled="busy || connecting">
             {{ formBusy ? t('accountSubmitting') : t('accountSubmitRegister') }}
           </button>
@@ -1040,28 +1107,6 @@ function submitDevConnect() {
         <div class="subblock-title">{{ t('tabAccount') }}</div>
         <p class="meta-line">{{ t('accountServerOffline') }}</p>
         <p v-if="authError" class="status-line" role="status">{{ t(authError) }}</p>
-      </div>
-
-      <!-- Local Browser Sandbox Management -->
-      <div v-if="!isRemoteOnline" class="subblock stack-form">
-        <div class="subblock-title">{{ t('localSandbox') }}</div>
-        <p class="meta-line">{{ t('localSeatNote') }}</p>
-        <button
-          v-if="!confirmLocalReset"
-          id="reset-local-seat"
-          type="button"
-          class="danger-btn"
-          :disabled="busy"
-          @click="confirmLocalReset = true"
-        >
-          {{ t('resetLocalSeat') }}
-        </button>
-        <div v-else class="coordination-actions">
-          <button type="button" class="danger-btn" :disabled="busy" @click="confirmLocalReset = false; emit('resetLocal')">
-            {{ t('resetLocalConfirm') }}
-          </button>
-          <button type="button" :disabled="busy" @click="confirmLocalReset = false">{{ t('cancelRestart') }}</button>
-        </div>
       </div>
 
       <!-- Development Fixture Token Connection -->

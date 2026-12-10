@@ -4,7 +4,9 @@ import {
   capabilityMultiplier,
   directionFromAngles,
   observationSchema,
+  peerSignalSchema,
   type CatalogStar,
+  type PeerSignal,
   type PhenomenonEdition,
 } from '@stars/contracts';
 import { SimError } from './errors.js';
@@ -28,9 +30,11 @@ export const waveSourceSchema = z.object({
   source_strength: nonnegative,
   extinction_per_ly: nonnegative,
   em_stealth_at_emission: nonnegative.default(1),
+  peer_signal: peerSignalSchema.optional(),
 }).strict();
 export type WaveSource = z.infer<typeof waveSourceSchema> & {
   phenomenon_edition?: PhenomenonEdition;
+  peer_signal?: PeerSignal;
 };
 
 /** Materialize enabled deep-sky phenomena catalog entries as physical wavefront sources governed by fixed light-cone laws. */
@@ -370,11 +374,13 @@ export function projectWavefronts(
         coarse_dir_vec3: coarse,
         dir_sigma_rad: sigma,
         ...(source.phenomenon_edition ? { phenomenon_edition: source.phenomenon_edition } : {}),
+        ...(source.peer_signal ? { peer_signal: source.peer_signal } : {}),
       }));
       continue;
     }
     const posSigma = maxTransverse >= 0.1 ? distance * (distance / maxTransverse) * sigma : Infinity;
-    const pingField = hasEcho && echo.message ? { ping_payload: echo.message } : {};
+    const decodedMsg = (hasEcho && echo.message) ? echo.message : source.peer_signal?.message;
+    const pingField = decodedMsg ? { ping_payload: decodedMsg } : {};
     if (posSigma < distance * 0.5 || hasEcho) {
       const evidence = posSigma < distance * 0.5 ? 'parallax' : 'two_way_echo';
       const finalPosSigma = posSigma < distance * 0.5 ? posSigma : 0.02;
@@ -396,6 +402,7 @@ export function projectWavefronts(
         t_source_sim_s: Math.max(0, nowSimS - distance * SIM_SECONDS_PER_YEAR),
         pos_sigma_ly: finalPosSigma,
         ...(source.phenomenon_edition ? { phenomenon_edition: source.phenomenon_edition } : {}),
+        ...(source.peer_signal ? { peer_signal: source.peer_signal } : {}),
       }));
     } else {
       results.push(observationSchema.parse({
@@ -411,6 +418,7 @@ export function projectWavefronts(
         local_dir_vec3: dir,
         ...pingField,
         ...(source.phenomenon_edition ? { phenomenon_edition: source.phenomenon_edition } : {}),
+        ...(source.peer_signal ? { peer_signal: source.peer_signal } : {}),
       }));
     }
   }

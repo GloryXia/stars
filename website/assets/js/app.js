@@ -484,6 +484,67 @@
     };
     applyInitialLoginReason();
 
+    let turnstileSiteKey = '';
+    let turnstileScriptPromise = null;
+    const loadTurnstileApi = () => {
+      if (window.turnstile && typeof window.turnstile.render === 'function') {
+        return Promise.resolve(window.turnstile);
+      }
+      if (!turnstileScriptPromise) {
+        turnstileScriptPromise = new Promise((resolve, reject) => {
+          const existing = document.querySelector('script[data-stars-turnstile]');
+          if (existing) {
+            existing.addEventListener('load', () => resolve(window.turnstile));
+            existing.addEventListener('error', () => reject(new Error('TURNSTILE_LOAD_FAILED')));
+            return;
+          }
+          const s = document.createElement('script');
+          s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+          s.async = true;
+          s.defer = true;
+          s.setAttribute('data-stars-turnstile', '1');
+          s.onload = () => resolve(window.turnstile);
+          s.onerror = () => reject(new Error('TURNSTILE_LOAD_FAILED'));
+          document.head.appendChild(s);
+        });
+      }
+      return turnstileScriptPromise;
+    };
+
+    const createTurnstileSlot = (wrapId, hostId, action) => {
+      const slot = { token: '', widgetId: null, rendered: false };
+      slot.ensure = async () => {
+        if (!turnstileSiteKey || slot.rendered) return;
+        const wrap = document.getElementById(wrapId);
+        const host = document.getElementById(hostId);
+        if (!wrap || !host) return;
+        wrap.hidden = false;
+        try {
+          const api = await loadTurnstileApi();
+          if (!api || slot.rendered) return;
+          slot.rendered = true;
+          slot.widgetId = api.render(host, {
+            sitekey: turnstileSiteKey,
+            action,
+            theme: 'dark',
+            callback: (tok) => { slot.token = String(tok || ''); },
+            'expired-callback': () => { slot.token = ''; },
+            'error-callback': () => { slot.token = ''; },
+          });
+        } catch (_) {}
+      };
+      slot.reset = () => {
+        slot.token = '';
+        if (slot.widgetId !== null && window.turnstile && typeof window.turnstile.reset === 'function') {
+          try { window.turnstile.reset(slot.widgetId); } catch (_) {}
+        }
+      };
+      return slot;
+    };
+
+    const regTurnstile = createTurnstileSlot('reg-turnstile-wrap', 'reg-turnstile', 'register_code');
+    const resetTurnstile = createTurnstileSlot('reset-turnstile-wrap', 'reset-turnstile', 'reset_code');
+
     const probeAuthOptions = async () => {
       try {
         const opts = await fetchAuthOptions(true);
@@ -492,7 +553,11 @@
         emailVerificationRequired = opts && typeof opts.email_verification_required === 'boolean'
           ? opts.email_verification_required
           : true;
+        turnstileSiteKey = typeof opts.turnstile_site_key === 'string' ? opts.turnstile_site_key : '';
         syncCodeFieldVisibility();
+        if (turnstileSiteKey && emailVerificationRequired) {
+          void regTurnstile.ensure();
+        }
         googleBtns.forEach((btn) => {
           btn.disabled = !googleAvailable;
           btn.setAttribute('aria-disabled', String(!googleAvailable));
@@ -634,6 +699,7 @@
           if (resetEmailInput && loginEmail && !resetEmailInput.value) resetEmailInput.value = loginEmail;
           loginForm.hidden = true;
           resetForm.hidden = false;
+          if (turnstileSiteKey) void resetTurnstile.ensure();
           setStatus(loginStatus, t('login.reset.idle'));
         });
 
@@ -651,6 +717,11 @@
               setStatus(loginStatus, t('reg.status.errEmailInvalid'), 'is-warn');
               return;
             }
+            if (turnstileSiteKey && !resetTurnstile.token) {
+              void resetTurnstile.ensure();
+              setStatus(loginStatus, t('reg.status.errTurnstileRequired'), 'is-warn');
+              return;
+            }
             resetSendCodeBtn.disabled = true;
             resetSendCodeBtn.textContent = t('reg.code.sending');
             setStatus(loginStatus, t('reg.status.sendingCode'), 'is-active');
@@ -658,10 +729,12 @@
               const locale = window.StarsI18n && typeof window.StarsI18n.getLocale === 'function'
                 ? window.StarsI18n.getLocale()
                 : 'zh-CN';
+              const body = { email, locale };
+              if (resetTurnstile.token) body.turnstile_token = resetTurnstile.token;
               const res = await apiJson(ep.authResetCode || '/api/auth/password/reset/code', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ email, locale }),
+                body: JSON.stringify(body),
               });
               startResetCooldown((res && res.cooldown_s) || 60);
               setStatus(
@@ -671,7 +744,9 @@
               );
             } catch (err) {
               const code = err && err.code;
-              if (code === 'VERIFICATION_COOLDOWN') {
+              if (code === 'TURNSTILE_REQUIRED') setStatus(loginStatus, t('reg.status.errTurnstileRequired'), 'is-warn');
+              else if (code === 'TURNSTILE_FAILED') setStatus(loginStatus, t('reg.status.errTurnstileFailed'), 'is-warn');
+              else if (code === 'VERIFICATION_COOLDOWN') {
                 const waitSec = Number(err && err.meta && err.meta.retry_after_s) || 60;
                 startResetCooldown(waitSec);
                 setStatus(loginStatus, t('reg.status.errCodeCooldown', { sec: waitSec }), 'is-warn');
@@ -681,6 +756,8 @@
               else if (!err || !err.status) setStatus(loginStatus, t('login.status.offline'), 'is-warn');
               else setStatus(loginStatus, t('login.status.form'), 'is-warn');
               if (resetCooldown <= 0) updateResetBtnLabel();
+            } finally {
+              resetTurnstile.reset();
             }
           });
         }
@@ -771,6 +848,11 @@
             setStatus(regStatus, t('reg.status.errEmailInvalid'), 'is-warn');
             return;
           }
+          if (turnstileSiteKey && !regTurnstile.token) {
+            void regTurnstile.ensure();
+            setStatus(regStatus, t('reg.status.errTurnstileRequired'), 'is-warn');
+            return;
+          }
           sendCodeBtn.disabled = true;
           sendCodeBtn.textContent = t('reg.code.sending');
           setStatus(regStatus, t('reg.status.sendingCode'), 'is-active');
@@ -778,10 +860,12 @@
             const locale = window.StarsI18n && typeof window.StarsI18n.getLocale === 'function'
               ? window.StarsI18n.getLocale()
               : 'zh-CN';
+            const body = { email, locale };
+            if (regTurnstile.token) body.turnstile_token = regTurnstile.token;
             const res = await apiJson(ep.authRegisterCode || '/api/auth/register/code', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ email, locale }),
+              body: JSON.stringify(body),
             });
             startCooldown((res && res.cooldown_s) || 60);
             setStatus(
@@ -791,7 +875,9 @@
             );
           } catch (err) {
             const code = err && err.code;
-            if (code === 'EMAIL_ALREADY_REGISTERED') setStatus(regStatus, t('reg.status.errEmailTaken'), 'is-warn');
+            if (code === 'TURNSTILE_REQUIRED') setStatus(regStatus, t('reg.status.errTurnstileRequired'), 'is-warn');
+            else if (code === 'TURNSTILE_FAILED') setStatus(regStatus, t('reg.status.errTurnstileFailed'), 'is-warn');
+            else if (code === 'EMAIL_ALREADY_REGISTERED') setStatus(regStatus, t('reg.status.errEmailTaken'), 'is-warn');
             else if (code === 'VERIFICATION_COOLDOWN') {
               const waitSec = Number(err && err.meta && err.meta.retry_after_s) || 60;
               startCooldown(waitSec);
@@ -802,6 +888,8 @@
             else if (!err || !err.status) setStatus(regStatus, t('login.status.offline'), 'is-warn');
             else setStatus(regStatus, t('login.status.form'), 'is-warn');
             if (cooldownRemaining <= 0) updateSendBtnLabel();
+          } finally {
+            regTurnstile.reset();
           }
         });
       }

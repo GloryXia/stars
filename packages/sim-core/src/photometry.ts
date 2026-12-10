@@ -27,7 +27,7 @@ import {
 import { hashSeed, uniform, YEAR_MS } from './growth.js';
 import { planetForStar, transitDepths } from './transits.js';
 import { SimError } from './errors.js';
-import type { SimulationState } from './index.js';
+import { discoveredStarIds, type SimulationState } from './index.js';
 
 const clock = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 export const sharedFieldSchema = z
@@ -124,8 +124,12 @@ export function startPhotometry(state: SimulationState, catalog: PublicCatalog, 
           state.evolution.growth?.seed ?? 'reference',
         )?.resolved.find(s => s.catalog_id === plan.target)
       : undefined;
+  const localTarget = catalog.find(s => s.catalog_id === plan.target);
+  if (localTarget && state.custom_catalog && !discoveredStarIds(state).has(localTarget.catalog_id)) {
+    throw new SimError('TARGET_UNDISCOVERED', 409);
+  }
   const target =
-    catalog.find(s => s.catalog_id === plan.target) ??
+    localTarget ??
     log.fields?.find(f => f.star.catalog_id === plan.target)?.star ??
     (screened ? toCatalogStar(screened) : undefined);
   if (!station || !target || starDistanceLy(station, target) === 0) {

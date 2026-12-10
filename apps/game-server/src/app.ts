@@ -1,5 +1,6 @@
 import Fastify, { LogController } from 'fastify';
 import { prepareStellarSurvey } from './stellar-survey.js';
+import { broadcastEpitaphIfNeeded, prepareGalacticTransmissions, publishPingTransmission } from './galactic-transmissions.js';
 import { readPublicRuntimeDictionary, registerGameplayAdmin } from './gameplay-config.js';
 import { registerAdminOps } from './admin-ops.js';
 import { SeatNotFoundError, type DatabasePool } from '@stars/database';
@@ -62,8 +63,15 @@ export function createApp(options:AppOptions){
     const saved=tx.snapshot as Partial<StoredState>;
     if(saved.simulation===undefined){
       if(Object.keys(saved).length)throw new Error('Unsupported persisted snapshot');
-      const create = player === DEV_PLAYER && options.newSeatMode === 'm1_fixture' ? createSimulation : createCivilization;
-      return {state:withRuntimeConfig({mechanics, hazards, phenomena, crises}, () => create({context:tx.context})),anchor_real_ms:now()};
+      const isM1Fixture = player === DEV_PLAYER && options.newSeatMode === 'm1_fixture';
+      return {
+        state: withRuntimeConfig({mechanics, hazards, phenomena, crises}, () =>
+          isM1Fixture
+            ? createSimulation({context:tx.context})
+            : createCivilization({context:tx.context, catalogMode:'sector'}),
+        ),
+        anchor_real_ms:now(),
+      };
     }
     if(!Number.isFinite(saved.anchor_real_ms))throw new Error('Invalid snapshot clock');
     const { state } = migrateLegacySnapshotToV12(saved.simulation, { mechanics, hazards, phenomena, crises });
@@ -71,6 +79,8 @@ export function createApp(options:AppOptions){
     const elapsed=Math.max(state.t_real_s,(now()-saved.anchor_real_ms!)/1000);
     const light=await prepareStellarSurvey(tx,state,saved.anchor_real_ms!,elapsed);
     advanceSimulation(state,elapsed,light,undefined,mechanics,hazards,phenomena,crises);
+    await broadcastEpitaphIfNeeded(tx,state,saved.anchor_real_ms!);
+    await prepareGalacticTransmissions(tx,state,saved.anchor_real_ms!);
     return {state,anchor_real_ms:saved.anchor_real_ms!};
   };
   app.setErrorHandler((error,_req,reply)=>{
@@ -171,6 +181,7 @@ export function createApp(options:AppOptions){
     google: webAuth?.googleEnabled ?? false,
     password: webAuth?.passwordEnabled ?? false,
     email_verification_required: webAuth?.emailVerificationRequired ?? false,
+    ...(webAuth?.turnstileSiteKey ? { turnstile_site_key: webAuth.turnstileSiteKey } : {}),
     development: !!options.devToken,
     resume: webAuth?.canResume(req) ?? false,
   }));
@@ -210,6 +221,7 @@ export function createApp(options:AppOptions){
       const nextContext={...tx.context,civ_gen:source+1};
       const next=describeSeat(withRuntimeConfig({mechanics, hazards, phenomena, crises}, () => createCivilization({
         context:nextContext,
+        catalogMode:'sector',
       })),now(),release,mechanics,hazards,phenomena,crises);
       await tx.lifecycle.restart(ended,next);
       return bootstrapPayload(player,nextContext,next,true,{civ_gen:source,report});
@@ -242,6 +254,10 @@ export function createApp(options:AppOptions){
         if(!(error instanceof SimError))throw error;
         http_status=error.statusCode;result={error:{code:error.code}};
       }
+      if (http_status === 200 && command.action.type === 'send_beacon_ping') {
+        await publishPingTransmission(tx, runtime.state, runtime.anchor_real_ms, command.action.local_dir_vec3, command.action.message);
+      }
+      await broadcastEpitaphIfNeeded(tx, runtime.state, runtime.anchor_real_ms);
       const projection=projectSeat(runtime.state,release,mechanics,hazards,phenomena,crises);
       await tx.save({simulation:runtime.state,anchor_real_ms:runtime.anchor_real_ms},projection);
       const r={payload_hash,http_status,result}; await tx.record(command.principal.kind,command.command_id,r);return r;

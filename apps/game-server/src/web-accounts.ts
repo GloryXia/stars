@@ -396,6 +396,14 @@ async function ensureSeat(
       [accountId, sampledZone],
     );
   }
+  const simSectorId = (snapshot.simulation as { sector_env?: { sector_id?: unknown } } | undefined)?.sector_env?.sector_id;
+  const sectorId = typeof simSectorId === 'string' && simSectorId.trim() ? simSectorId.trim() : WEB_SECTOR_ID;
+  await client.query(
+    `INSERT INTO sectors (epoch_id, sector_id)
+     VALUES ($1, $2)
+     ON CONFLICT (epoch_id, sector_id) DO NOTHING`,
+    [context.epoch_id, sectorId],
+  );
   await client.query(
     `INSERT INTO seats (epoch_id, seat_id, account_id, current_civ_gen)
      VALUES ($1, $2, $3, $4)`,
@@ -404,7 +412,7 @@ async function ensureSeat(
   await client.query(
     `INSERT INTO civilization_generations (epoch_id, seat_id, civ_gen, sector_id, state_snapshot)
      VALUES ($1, $2, $3, $4, $5)`,
-    [context.epoch_id, context.seat_id, context.civ_gen, WEB_SECTOR_ID, JSON.stringify(snapshot)],
+    [context.epoch_id, context.seat_id, context.civ_gen, sectorId, JSON.stringify(snapshot)],
   );
   return context;
 }

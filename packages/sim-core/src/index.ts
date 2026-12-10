@@ -33,6 +33,7 @@ import {
   mainSequenceEvolution,
   capabilityMultiplier,
   resolvePropulsionTier,
+  resolveDiscoveredCatalogIds,
   gmcErosionMultiplier,
   type AdminCrisisDrillRequest,
   type AdminHazardDrillRequest,
@@ -354,6 +355,33 @@ export function publicCatalog(state: SimulationState): PublicCatalog {
   return state.mode === 'frontier' ? frontierCatalog(state.sector_env) : PUBLIC_CATALOG;
 }
 
+/** Authoritative set of local catalog star IDs discovered by this civilization via observatory & surveys. */
+export function discoveredStarIds(state: SimulationState): Set<string> {
+  const catalog = publicCatalog(state);
+  if (state.mode !== 'frontier') return new Set(catalog.map(s => s.catalog_id));
+  const cid = coreIdOf(state);
+  const alwaysKnown = new Set<string>([cid]);
+  for (const node of state.nodes) alwaysKnown.add(node.node_id);
+  for (const req of state.requests) {
+    if (req.target_node_id) alwaysKnown.add(req.target_node_id);
+  }
+  for (const exp of state.expeditions) alwaysKnown.add(exp.route.target_node_id);
+  const sampledTargets = new Set<string>();
+  if (state.photometry) {
+    for (const s of state.photometry.samples) {
+      sampledTargets.add(s.target);
+      alwaysKnown.add(s.target);
+    }
+    if (state.photometry.campaign?.target) alwaysKnown.add(state.photometry.campaign.target);
+  }
+  return resolveDiscoveredCatalogIds(catalog, {
+    coreId: cid,
+    observatoryTier: currentObservatoryTier(state.evolution),
+    surveySteps: state.survey_journal.length + sampledTargets.size,
+    alwaysKnownIds: alwaysKnown,
+  });
+}
+
 const coreIdOf = (state: SimulationState): string => state.core_node_id ?? 'A';
 function coreStarOf(state: SimulationState) {
   const cat = publicCatalog(state);
@@ -563,6 +591,7 @@ function currentWavefronts(state: SimulationState) {
     echoLocks: state.beacon?.echo_locks,
     extraSources: [
       ...neighborWaveSources(state.beacon),
+      ...(state.beacon?.peer_sources ?? []),
       ...phenomenaWaveSources(),
       ...autonomousBranchWaveSources(state),
     ],
@@ -743,6 +772,9 @@ function dispatchExpedition(state: SimulationState, command: SeatCommandEnvelope
   const targetId = command.action.target_node_id;
   const target = catalog.find(star => star.catalog_id === targetId);
   if (!target || target.catalog_id === cid) throw new SimError('INVALID_TARGET', 422);
+  if (state.mode === 'frontier' && state.custom_catalog && !discoveredStarIds(state).has(targetId)) {
+    throw new SimError('TARGET_UNDISCOVERED', 409);
+  }
 
   const targetAttempts = state.expeditions.filter(({ route }) => route.target_node_id === targetId);
   if (state.nodes.some(node => node.node_id === targetId) || targetAttempts.some(({ route }) => !permitsFollowup(route.status))) {
@@ -1849,7 +1881,7 @@ function projectSeatInternal(state: SimulationState, surveyRelease = LAUNCH_SURV
       return {
         'self.dyson': {
           ...(state.photometry.fields && {
-            fields: state.photometry.fields.map(({ star: { catalog_id, label } }) => ({ catalog_id, label })),
+            fields: state.photometry.fields.map(({ star: { catalog_id, label, local_pos_vec3 } }) => ({ catalog_id, label, local_pos_vec3 })),
           }),
           ...(galactic && { galactic_survey: galactic }),
           batches: state.evolution.swarm.batches.map(({ loss_report_year, end_year, ...batch }) =>
