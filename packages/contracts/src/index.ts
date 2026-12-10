@@ -287,10 +287,27 @@ export const defensePolicySchema = z.object({
 }).strict();
 export type DefensePolicy = z.infer<typeof defensePolicySchema>;
 
+export const echoReplyKindSchema = z.enum([
+  'civilization_reply',
+  'transponder_echo',
+  'radar_reflection',
+]);
+export type EchoReplyKind = z.infer<typeof echoReplyKindSchema>;
+
+export const beaconOutboundLogSchema = z.object({
+  target_id: z.string().min(1).max(128),
+  sent_sim_s: nonnegative,
+  expected_return_sim_s: nonnegative,
+  status: z.enum(['in_flight', 'civilization_reply', 'transponder_echo', 'radar_reflection', 'silent']),
+}).strict();
+export type BeaconOutboundLog = z.infer<typeof beaconOutboundLogSchema>;
+
 export const beaconTelemetrySchema = z.object({
   can_ping: z.boolean(),
   ping_cd_rem_real_s: nonnegative,
   echoes_received: version,
+  silences_observed: version.optional(),
+  outbound_pings: z.array(beaconOutboundLogSchema).max(12).optional(),
 }).strict();
 
 export const stellarEvolutionTelemetrySchema = z.object({
@@ -609,6 +626,7 @@ export const observationSchema = z.discriminatedUnion('kind', [
     snr_current: finite.min(5),
     local_dir_vec3: vec3,
     ping_payload: z.string().max(280).optional(),
+    echo_kind: echoReplyKindSchema.optional(),
   }).strict(),
   z.object({
     ...observationBase,
@@ -617,7 +635,15 @@ export const observationSchema = z.discriminatedUnion('kind', [
     snr_current: finite.min(5),
     local_dir_vec3: vec3,
     ping_payload: z.string().max(280).optional(),
-    ranging_evidence: z.enum(['catalog_match', 'parallax', 'two_way_echo', 'gw_triangulation']),
+    echo_kind: echoReplyKindSchema.optional(),
+    ranging_evidence: z.enum([
+      'catalog_match',
+      'parallax',
+      'two_way_echo',
+      'transponder_echo',
+      'radar_reflection',
+      'gw_triangulation',
+    ]),
     local_pos_vec3: vec3,
     target_node_id: z.string(),
     t_source_sim_s: nonnegative,

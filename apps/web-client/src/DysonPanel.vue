@@ -511,7 +511,25 @@ const bandOptions = computed<UiSelectOption<'optical' | 'mid' | 'far' | 'spectru
             {{ beacon.ping_cd_rem_real_s > 0 ? `${Math.ceil(beacon.ping_cd_rem_real_s)}s` : t('beaconReady') }}
           </strong>
           · {{ t('beaconEchoCount') }}: <strong>{{ beacon.echoes_received }}</strong>
+          <template v-if="beacon.silences_observed">
+            · {{ t('beaconSilenceCount') }}: <strong>{{ beacon.silences_observed }}</strong>
+          </template>
         </p>
+        <ul v-if="beacon.outbound_pings?.length" class="gal-list">
+          <li v-for="log in beacon.outbound_pings" :key="`${log.target_id}:${log.sent_sim_s}`">
+            <div class="gal-item-meta">
+              <strong>{{ log.target_id }}</strong>
+              <span>
+                <template v-if="log.status === 'in_flight'">
+                  {{ t('beaconStatus_in_flight') }} {{ (log.expected_return_sim_s / SIM_SECONDS_PER_YEAR).toFixed(1) }} {{ t('simYearUnit') }}
+                </template>
+                <template v-else>
+                  {{ t(`beaconStatus_${log.status}`) }} (T+ {{ (log.expected_return_sim_s / SIM_SECONDS_PER_YEAR).toFixed(1) }} {{ t('simYearUnit') }})
+                </template>
+              </span>
+            </div>
+          </li>
+        </ul>
         <button id="send-beacon-ping" type="button" :disabled="!canSendPing" @click="transmitPing">
           {{ t('sendPing') }}
         </button>

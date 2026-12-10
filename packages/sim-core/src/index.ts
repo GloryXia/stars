@@ -723,10 +723,16 @@ function acceptCommandInternal(
       state.beacon,
       state.evolution,
       coreStarOf(state).local_pos_vec3,
-      state.observation?.sources ?? [],
+      [
+        ...(state.observation?.sources ?? []),
+        ...(state.beacon.peer_sources ?? []),
+        ...phenomenaWaveSources(),
+        ...autonomousBranchWaveSources(state),
+      ],
       state.t_sim_ms,
       command.action.local_dir_vec3,
       command.action.message,
+      { catalog: publicCatalog(state), seed: state.evolution.growth?.seed },
     );
   } else {
     // Atomic evolution mutation
@@ -1606,7 +1612,7 @@ function advanceSimulationInternal(
       }
       state.view_version++;
     }
-    if (!state.extinction.extinct && settleBeacon(state.beacon, next)) state.view_version++;
+    if (!state.extinction.extinct && settleBeacon(state.beacon, next, state.evolution)) state.view_version++;
     if (!state.extinction.extinct && state.hazards) {
       const { changed, stormTriggered } = settleImpactAndStorms(
         state.hazards,
@@ -1633,6 +1639,7 @@ function advanceSimulationInternal(
 
   state.t_sim_ms = target;
   state.t_real_s = absoluteRealS;
+  if (!state.extinction.extinct && settleBeacon(state.beacon, target, state.evolution)) state.view_version++;
 }
 
 export function advanceToRealSeconds(

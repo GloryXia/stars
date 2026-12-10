@@ -368,17 +368,18 @@ describe('renderer-independent playable foundation', () => {
     expect(progression(app.state.view)).toEqual({ stage: 'ready', canDispatch: true });
     expect(app.state.view?.['self.telemetry'].observatory_tier).toBe(2);
 
-    // Dispatch to B and send a peaceful 1.00c radio PING toward detected deep-IR wavefront
+    // Dispatch to B and send a peaceful 1.00c radio PING toward detected active neighbor civilization wavefront
     expect(await app.send({ type: 'dispatch_expedition', target_node_id: 'B' })).toBe(true);
-    const ir = () => app.state.view!['lightcone.wavefronts'].find(w => w.event_id === 'deep:ir:1')!;
-    const wf = ir();
+    const civWf = () => app.state.view!['lightcone.wavefronts'].find(w => w.event_id === 'neighbor:1')!;
+    const wf = civWf();
     const dir = wf.kind === 'weak' ? wf.coarse_dir_vec3 : wf.local_dir_vec3;
     expect(await app.send({ type: 'send_beacon_ping', local_dir_vec3: dir, message: 'HELLO-CONE' })).toBe(true);
 
-    f.year(124);
+    f.year(145);
     await app.refresh();
     expect(progression(app.state.view).stage).toBe('develop_network');
-    expect(ir()).toMatchObject({ kind: 'ranged', ping_payload: 'HELLO-CONE' });
+    expect(civWf()).toMatchObject({ kind: 'ranged', echo_kind: 'civilization_reply' });
+    expect((civWf() as { ping_payload?: string }).ping_payload).toContain('HELLO-CONE');
     expect(app.state.view!['self.telemetry'].achievements.map(a => a.id)).toContain('simultaneous_gaze');
     expect(app.state.view!['self.telemetry'].achievements.map(a => a.id)).toContain('steady_survivor');
 
@@ -387,7 +388,7 @@ describe('renderer-independent playable foundation', () => {
     expect(await app.send({ type: 'set_node_coordination', node_id: 'B', mode: 'detach_outer_node' })).toBe(true);
     expect(coordinationControls(app.state.view, 'B')).toEqual({ canDetach: false, canSync: true });
     expect(await app.send({ type: 'set_node_coordination', node_id: 'B', mode: 'sync' })).toBe(true);
-    f.year(132);
+    f.year(153);
     await app.refresh();
     expect(coordinationControls(app.state.view, 'B')).toEqual({ canDetach: true, canSync: false });
 
