@@ -1,14 +1,99 @@
-name: Foundation checks
-on: [push, pull_request]
+name: CI & Build Pipeline
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+      - 'feat/**'
+      - 'fix/**'
+  pull_request:
+    branches:
+      - main
+      - develop
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  check:
+  verify-and-build:
+    name: Typecheck, Postgres 17 Tests, Sim Calibration & Build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: stars_test
+          POSTGRES_USER: stars_test
+          POSTGRES_PASSWORD: stars_test_ci_only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U stars_test -d stars_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      TEST_DATABASE_URL: postgres://stars_test:stars_test_ci_only@127.0.0.1:5432/stars_test
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm check
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck workspace (TypeScript & Vue)
+        run: pnpm typecheck
+
+      - name: Run unit & PostgreSQL 17 integration tests
+        run: pnpm test
+
+      - name: Run deterministic 2,000-year simulation & capability benchmarks
+        run: pnpm sim:growth && pnpm sim:capabilities
+
+      - name: Build M1 fixtures, public web client & isolated admin console
+        run: pnpm build
+
+      - name: Verify build artifact isolation & fixture integrity
+        run: node scripts/verify-build-artifacts.mjs
+
+      - name: Upload public game client bundle (dist)
+        uses: actions/upload-artifact@v4
+        with:
+          name: stars-web-dist-${{ github.sha }}
+          path: apps/web-client/dist/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload isolated admin console bundle (dist-admin)
+        uses: actions/upload-artifact@v4
+        with:
+          name: stars-admin-dist-${{ github.sha }}
+          path: apps/web-client/dist-admin/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload standalone static website & deterministic sim artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: stars-website-and-sim-artifacts-${{ github.sha }}
+          path: |
+            website/
+            artifacts/
+          if-no-files-found: error
+          retention-days: 14
