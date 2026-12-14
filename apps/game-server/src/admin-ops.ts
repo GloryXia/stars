@@ -83,7 +83,7 @@ function mapReceiptRow(row: Record<string, unknown>): AdminReceiptEntry {
 
 export function registerAdminOps(app: FastifyInstance, db: QueryConnection, now: () => number = Date.now) {
   app.get('/api/admin/ops/overview', async (): Promise<AdminOverview> => {
-    const [countsResult, modules] = await Promise.all([
+    const [countsResult, modules, funnel] = await Promise.all([
       db.query(`
         SELECT
           (SELECT COUNT(*)::int FROM accounts) AS accounts,
@@ -96,6 +96,26 @@ export function registerAdminOps(app: FastifyInstance, db: QueryConnection, now:
           (SELECT COUNT(*)::int FROM command_receipts) AS receipts_total
       `),
       listModuleSummaries(db),
+      db
+        .query<{ event_name: string; c7: number; c30: number }>(`
+          SELECT
+            event_name,
+            COALESCE(SUM(CASE WHEN day_utc >= CURRENT_DATE - INTERVAL '6 days' THEN count ELSE 0 END), 0)::int AS c7,
+            COALESCE(SUM(count), 0)::int AS c30
+          FROM funnel_daily_counts
+          WHERE day_utc >= CURRENT_DATE - INTERVAL '29 days'
+          GROUP BY event_name
+        `)
+        .then((res) => {
+          const last_7d: Record<string, number> = {};
+          const last_30d: Record<string, number> = {};
+          for (const r of res.rows) {
+            last_7d[String(r.event_name)] = Number(r.c7 ?? 0);
+            last_30d[String(r.event_name)] = Number(r.c30 ?? 0);
+          }
+          return { last_7d, last_30d };
+        })
+        .catch(() => ({ last_7d: {} as Record<string, number>, last_30d: {} as Record<string, number> })),
     ]);
     const row = countsResult.rows[0] ?? {};
     return {
@@ -110,6 +130,7 @@ export function registerAdminOps(app: FastifyInstance, db: QueryConnection, now:
         receipts_total: Number(row.receipts_total ?? 0),
       },
       modules,
+      funnel,
     };
   });
 

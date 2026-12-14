@@ -27,17 +27,19 @@ import type {
   PredecessorEvaluation,
   PredecessorScenario,
 } from './predecessor-mission.js';
-import AccountPanel from './AccountPanel.vue';
 import FirstObservationModal from './FirstObservationModal.vue';
-import LightLetterShareModal from './LightLetterShareModal.vue';
 import type { ShareableLightLetter } from './light-letter-card.js';
+import { reportDay2ReturnIfDue, reportFunnelEvent } from './funnel.js';
 import ObservatoryPanel from './ObservatoryPanel.vue';
 import SeatPanel from './SeatPanel.vue';
-import DysonPanel from './DysonPanel.vue';
-import SpacetimeDiagramPanel from './SpacetimeDiagramPanel.vue';
-import ConstructionPanel from './ConstructionPanel.vue';
 import SurveyPanel from './SurveyPanel.vue';
-import HazardPanel from './HazardPanel.vue';
+
+const AccountPanel = defineAsyncComponent(() => import('./AccountPanel.vue'));
+const LightLetterShareModal = defineAsyncComponent(() => import('./LightLetterShareModal.vue'));
+const DysonPanel = defineAsyncComponent(() => import('./DysonPanel.vue'));
+const SpacetimeDiagramPanel = defineAsyncComponent(() => import('./SpacetimeDiagramPanel.vue'));
+const ConstructionPanel = defineAsyncComponent(() => import('./ConstructionPanel.vue'));
+const HazardPanel = defineAsyncComponent(() => import('./HazardPanel.vue'));
 import {
   UiField,
   UiSegmented,
@@ -840,6 +842,9 @@ async function send(action?: SeatCommandEnvelope['action']): Promise<boolean> {
   accepted.value = result;
   if (result && action) {
     audio.playClick();
+    if (action.type === 'classify_photometry_target') {
+      reportFunnelEvent('photometry_classify');
+    }
     const yrUnit = locale.value === 'zh-CN' ? '年' : 'yr';
     if (action.type === 'dispatch_expedition' && activeRoute) {
       const etaYr = activeRoute.distanceLy * 10 + activeRoute.distanceLy;
@@ -897,6 +902,7 @@ async function syncPredecessorMission(autoOpenIfFresh = false) {
   }
   if (autoOpenIfFresh && scenario && !record.completed && !inReplayModule.value) {
     firstObsOpen.value = true;
+    reportFunnelEvent('first_obs_open');
   }
 }
 
@@ -904,6 +910,10 @@ async function onSubmitFirstObs(decision: PredecessorDecision) {
   audio.unlockIfEnabled();
   const ev = await submitLocalPredecessorDecision(decision);
   if (!ev) return;
+  reportFunnelEvent(decision.kind === 'predict_window' ? 'first_obs_submit_transit' : 'first_obs_submit_dust');
+  if (ev.accurate) {
+    reportFunnelEvent('first_obs_hit');
+  }
   audio.playArrival();
   firstObsEvaluation.value = ev;
   firstObsDone.value = true;
@@ -912,6 +922,18 @@ async function onSubmitFirstObs(decision: PredecessorDecision) {
   if (firstObsScenario.value) {
     selected.value = firstObsScenario.value.target.catalog_id;
   }
+}
+
+function onCloseFirstObs() {
+  if (!firstObsDone.value) {
+    reportFunnelEvent('first_obs_skip');
+  }
+  firstObsOpen.value = false;
+}
+
+function openLightLetterShare(card: ShareableLightLetter) {
+  sharedLightLetter.value = card;
+  reportFunnelEvent('light_letter_share');
 }
 
 function onFirstObsOpenRegister() {
@@ -927,6 +949,7 @@ async function connectLocalSeat(autoOpenMission = true) {
     account.value = false;
     accountProfile.value = undefined;
     selected.value = undefined;
+    reportFunnelEvent('app_enter_local');
     await refreshLocalSaveFlag();
     await syncPredecessorMission(autoOpenMission);
   }
@@ -941,6 +964,7 @@ async function onResetLocalSeat() {
 }
 
 async function onLocalSeatImported() {
+  reportFunnelEvent('local_to_cloud_convert');
   await session.refresh();
   await refreshLocalSaveFlag();
 }
@@ -1154,6 +1178,7 @@ onMounted(() => {
   window.addEventListener('popstate', onPopState);
   window.addEventListener('beforeunload', persistLastSeen);
   void syncGameplayDictionary();
+  reportDay2ReturnIfDue();
   void bootstrapSession();
 });
 onUnmounted(() => {
@@ -1507,8 +1532,8 @@ onUnmounted(() => {
               :route="route"
               @select="selectStar"
               @dispatch="dispatch"
-              @wager="(exp_id, choice) => send({ type: 'commit_blackout_wager', exp_id, choice })"
-              @share-light-letter="sharedLightLetter = $event"
+              @wager="(exp_id, choice) => { reportFunnelEvent('blackout_wager'); return send({ type: 'commit_blackout_wager', exp_id, choice }); }"
+              @share-light-letter="openLightLetterShare"
               @go-observatory="jumpTo('works', 'queue')"
               @go-survey="jumpTo('network', 'survey')"
             />
@@ -1801,8 +1826,8 @@ onUnmounted(() => {
       @coordinate="coordinate"
       @abandon="send({ type: 'abandon_node', node_id: $event })"
       @analyze="(node_id, site) => send({ type: 'analyze_survey', node_id, site, survey_revision: view?.['self.exploration']?.revision })"
-      @wager="(exp_id, choice) => send({ type: 'commit_blackout_wager', exp_id, choice })"
-      @share-light-letter="sharedLightLetter = $event"
+      @wager="(exp_id, choice) => { reportFunnelEvent('blackout_wager'); return send({ type: 'commit_blackout_wager', exp_id, choice }); }"
+      @share-light-letter="openLightLetterShare"
     />
     </Transition>
     <!-- Shareable Causal Light-Letter Postmark Modal -->
@@ -1821,7 +1846,7 @@ onUnmounted(() => {
       :is-signed-in="account"
       :locale="locale"
       :t="t"
-      @close="firstObsOpen = false"
+      @close="onCloseFirstObs"
       @submit="onSubmitFirstObs"
       @open-register="onFirstObsOpenRegister"
     />

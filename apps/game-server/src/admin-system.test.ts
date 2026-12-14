@@ -41,7 +41,7 @@ describe('multi-module admin config, version governance, and ops monitoring APIs
   beforeAll(async () => {
     db = new PGlite();
     const migDir = new URL('../../../packages/database/migrations/', import.meta.url);
-    for (const file of ['0001_foundation.sql', '0002_web_accounts.sql', '0003_gameplay_releases.sql']) {
+    for (const file of ['0001_foundation.sql', '0002_web_accounts.sql', '0003_gameplay_releases.sql', '0008_funnel_metrics.sql']) {
       await db.exec(await readFile(new URL(file, migDir), 'utf8'));
     }
 
@@ -311,5 +311,33 @@ describe('multi-module admin config, version governance, and ops monitoring APIs
     const dict = (await app.inject({ url: '/api/gameplay/dictionary' })).json();
     expect(dict.phenomena_revision).toBe(1);
     expect(dict.crises_revision).toBe(1);
+  });
+
+  it('records zero-PII funnel telemetry events and aggregates them in admin overview', async () => {
+    const bad = await app.inject({
+      method: 'POST',
+      url: '/api/telemetry/funnel',
+      payload: { event: 'unknown_event' },
+    });
+    expect(bad.statusCode).toBe(400);
+
+    for (const event of ['app_enter_local', 'first_obs_open', 'first_obs_submit_dust', 'first_obs_hit', 'return_day2']) {
+      const ok = await app.inject({
+        method: 'POST',
+        url: '/api/telemetry/funnel',
+        payload: { event },
+      });
+      expect(ok.statusCode).toBe(204);
+    }
+
+    const overview = (await app.inject({ url: '/api/admin/ops/overview', headers: adminHeaders })).json();
+    expect(overview.funnel.last_7d).toMatchObject({
+      app_enter_local: 1,
+      first_obs_open: 1,
+      first_obs_submit_dust: 1,
+      first_obs_hit: 1,
+      return_day2: 1,
+    });
+    expect(overview.funnel.last_30d.first_obs_hit).toBe(1);
   });
 });
