@@ -5,6 +5,7 @@ import {
   anglesFromDirection,
   directionFromAngles,
   dysonPlanSchema,
+  foldExposuresByPeriod,
   HOURS_PER_SIM_YEAR,
   campaignPlanSchema,
   kardashevFromWatts,
@@ -15,6 +16,7 @@ import {
   radiatorAreaRatio,
   swarmOutput,
   directionalSignature,
+  type PhotometryClassificationKind,
   type PublicCatalog,
   type DysonPlan,
   type DysonBatch,
@@ -331,21 +333,118 @@ function observe() {
 const samples = computed(() =>
   (data.value?.samples ?? []).filter((p) => p.station === station.value && p.target === target.value),
 );
+const allTargetSamples = computed(() =>
+  (data.value?.samples ?? []).filter((p) => p.target === target.value),
+);
 const hasSpectrum = computed(() => samples.value.some((s) => s.spectrum !== undefined));
 const period = computed(() => measuredPeriod(samples.value));
+const plotMode = ref<'time' | 'phase'>('time');
+const foldPeriod = ref(1.0);
+const selectedClassification = ref<PhotometryClassificationKind>('exoplanet_biosphere');
+
+watch(
+  [target, period],
+  ([, detected], [prevTarget]) => {
+    if (target.value !== prevTarget && detected) {
+      foldPeriod.value = Number(Math.max(0.05, Math.min(8, detected)).toFixed(3));
+    }
+  },
+);
+
+function applyAutoPeriod() {
+  if (period.value) {
+    foldPeriod.value = Number(Math.max(0.05, Math.min(8, period.value)).toFixed(4));
+    plotMode.value = 'phase';
+  }
+}
+
+function scaleFoldPeriod(mult: number) {
+  foldPeriod.value = Number(Math.max(0.02, Math.min(12, foldPeriod.value * mult)).toFixed(4));
+  plotMode.value = 'phase';
+}
+
+const foldedData = computed(() => foldExposuresByPeriod(samples.value, foldPeriod.value));
+
 const dots = computed(() => {
   const s = samples.value;
   if (!s.length) return [];
   const lo = Math.min(...s.map((v) => v.optical - v.sigma));
   const hi = Math.max(...s.map((v) => v.optical + v.sigma));
+  if (plotMode.value === 'phase') {
+    return foldedData.value.points.map((pt) => ({
+      x: 5 + 290 * pt.phase,
+      y: 4 + (52 * (hi - pt.sample.optical)) / (hi - lo || 1),
+      err: (52 * pt.sample.sigma) / (hi - lo || 1),
+      hasIr: pt.sample.infrared !== undefined && pt.sample.ir_sigma !== undefined && pt.sample.infrared > 3 * pt.sample.ir_sigma,
+      hasSpec: pt.sample.spectrum != null && (pt.sample.spectrum.oxygen_ppm > 3 * pt.sample.spectrum.sigma_ppm || pt.sample.spectrum.water_ppm > 3 * pt.sample.spectrum.sigma_ppm),
+    }));
+  }
   const first = s[0]!.source_year;
   const last = s[s.length - 1]!.source_year;
   return s.map((v) => ({
     x: 5 + (290 * (v.source_year - first)) / (last - first || 1),
     y: 4 + (52 * (hi - v.optical)) / (hi - lo || 1),
     err: (52 * v.sigma) / (hi - lo || 1),
+    hasIr: v.infrared !== undefined && v.ir_sigma !== undefined && v.infrared > 3 * v.ir_sigma,
+    hasSpec: v.spectrum != null && (v.spectrum.oxygen_ppm > 3 * v.spectrum.sigma_ppm || v.spectrum.water_ppm > 3 * v.spectrum.sigma_ppm),
   }));
 });
+
+const multiBandDiagnostics = computed(() => {
+  const s = allTargetSamples.value;
+  if (!s.length) return null;
+  const sortedOpt = s.map((v) => v.optical).sort((a, b) => a - b);
+  const baseOpt = sortedOpt[Math.floor(sortedOpt.length * 0.75)] ?? 0;
+  let maxDipSigma = 0;
+  let maxIrSigma = 0;
+  let peakIrLabel = '—';
+  let maxSpecSigma = 0;
+  for (const item of s) {
+    if (item.sigma > 0) {
+      maxDipSigma = Math.max(maxDipSigma, (baseOpt - item.optical) / item.sigma);
+    }
+    if (item.infrared !== undefined && item.ir_sigma && item.ir_sigma > 0) {
+      const irSnr = item.infrared / item.ir_sigma;
+      if (irSnr > maxIrSigma) {
+        maxIrSigma = irSnr;
+        peakIrLabel = `${item.ir_band === 'mid' ? '12' : '70'} μm · ${irSnr.toFixed(1)}σ`;
+      }
+    }
+    if (item.spectrum && item.spectrum.sigma_ppm > 0) {
+      const spSnr = Math.max(item.spectrum.oxygen_ppm, item.spectrum.water_ppm) / item.spectrum.sigma_ppm;
+      maxSpecSigma = Math.max(maxSpecSigma, spSnr);
+    }
+  }
+  return {
+    maxDipSigma,
+    peakIrLabel,
+    maxSpecSigma,
+  };
+});
+
+const tentativeStatus = computed(() => (target.value ? data.value?.tentative_targets?.[target.value] : undefined));
+const targetVerdict = computed(() => (target.value ? data.value?.classifications?.[target.value] : undefined));
+const classificationOptions = computed<UiSelectOption<PhotometryClassificationKind>[]>(() =>
+  (['exoplanet_biosphere', 'circumstellar_dust', 'stellar_variable', 'artificial_swarm'] as const).map((k) => ({
+    value: k,
+    label: props.t(`swClass_${k}`),
+  })),
+);
+const canSubmitClassification = computed(() => {
+  if (!props.writable || !target.value || allTargetSamples.value.length < 3) return false;
+  const v = targetVerdict.value;
+  if (!v) return true;
+  if (v.accurate) return false;
+  return allTargetSamples.value.length >= v.sample_count_at_submit + 4;
+});
+async function submitClassification() {
+  if (!canSubmitClassification.value || !target.value) return;
+  await props.send({
+    type: 'classify_photometry_target',
+    target: target.value,
+    classification: selectedClassification.value,
+  });
+}
 const format = (n: number) => n.toPrecision(4);
 
 const refitOptions = computed<UiSelectOption<number>[]>(() => [
@@ -625,7 +724,7 @@ const bandOptions = computed<UiSelectOption<'optical' | 'mid' | 'far' | 'spectru
           <ul class="gal-list">
             <li v-for="c in galacticSurvey.candidates" :key="c.catalog_id" :class="{ 'is-selected': target === c.catalog_id }">
               <div class="gal-item-meta">
-                <strong>{{ c.label }}</strong>
+                <strong>{{ c.label }} {{ data.classifications?.[c.catalog_id]?.accurate ? '✓' : data.tentative_targets?.[c.catalog_id] ? '◈' : '' }}</strong>
                 <span>{{ c.distance_ly.toFixed(1) }} ly · {{ c.sector_id }} · {{ t(`galTier_${c.tier}`) }} · {{ t(`galClue_${c.clue}`) }}</span>
               </div>
               <button type="button" @click="target = c.catalog_id">{{ t('galSurveySelect') }}</button>
@@ -633,16 +732,94 @@ const bandOptions = computed<UiSelectOption<'optical' | 'mid' | 'far' | 'spectru
           </ul>
         </fieldset>
         <h3>{{ t('swReadings') }} · {{ station }} → {{ target }}</h3>
+        <p v-if="tentativeStatus" class="tentative-banner" role="status">
+          ◈ {{ t(`swTentative_${tentativeStatus}`) }}
+        </p>
         <p v-if="!samples.length">{{ t('swEmpty') }}</p>
         <template v-else>
+          <div class="fold-toolbar">
+            <div class="fold-mode-btns">
+              <button type="button" :aria-pressed="plotMode === 'time'" @click="plotMode = 'time'">
+                {{ t('swViewTimeSeries') }}
+              </button>
+              <button type="button" :aria-pressed="plotMode === 'phase'" @click="plotMode = 'phase'">
+                {{ t('swViewPhaseFold') }}
+              </button>
+              <button v-if="period" type="button" @click="applyAutoPeriod">
+                {{ t('swFoldUseAuto') }} ({{ format(period) }})
+              </button>
+            </div>
+            <div v-if="plotMode === 'phase'" class="fold-slider-row">
+              <label class="fold-slider-label">
+                <span>{{ t('swFoldPeriod') }}</span>
+                <input v-model.number="foldPeriod" type="range" min="0.05" max="6" step="0.005" />
+              </label>
+              <input v-model.number="foldPeriod" class="fold-num" type="number" min="0.02" max="12" step="0.005" />
+              <button type="button" @click="scaleFoldPeriod(0.5)">×0.5</button>
+              <button type="button" @click="scaleFoldPeriod(2)">×2</button>
+            </div>
+          </div>
+
           <svg viewBox="0 0 300 64" role="img" :aria-label="t('swReadings')">
+            <line
+              v-if="plotMode === 'phase'"
+              x1="150"
+              x2="150"
+              y1="2"
+              y2="62"
+              stroke="rgba(229, 184, 105, 0.38)"
+              stroke-dasharray="2 3"
+            />
             <g v-for="(d, i) in dots" :key="i">
-              <line :x1="d.x" :x2="d.x" :y1="d.y - d.err" :y2="d.y + d.err" stroke="currentColor" />
-              <circle :cx="d.x" :cy="d.y" r="1.6" fill="currentColor" />
+              <line :x1="d.x" :x2="d.x" :y1="d.y - d.err" :y2="d.y + d.err" stroke="currentColor" opacity="0.65" />
+              <circle
+                :cx="d.x"
+                :cy="d.y"
+                :r="d.hasSpec || d.hasIr ? 2.1 : 1.6"
+                :fill="d.hasSpec ? '#7be0b8' : d.hasIr ? '#e5b869' : 'currentColor'"
+              />
             </g>
           </svg>
-          <p>{{ t('swPeriod') }} · {{ period ? format(period) + ' ' + t('simulationYears') : t('swUnresolved') }}</p>
+          <p class="gal-summary">
+            {{ t('swPeriod') }} · {{ period ? format(period) + ' ' + t('simulationYears') : t('swUnresolved') }}
+            <template v-if="plotMode === 'phase'">
+              · {{ t('swFoldSnr') }} <strong>{{ foldedData.trough_snr.toFixed(2) }}σ</strong>
+            </template>
+          </p>
+          <p v-if="multiBandDiagnostics" class="gal-summary">
+            {{ t('swDiagOptical') }}: <strong>{{ multiBandDiagnostics.maxDipSigma.toFixed(1) }}σ</strong>
+            · {{ t('swDiagIr') }}: <strong>{{ multiBandDiagnostics.peakIrLabel }}</strong>
+            <template v-if="multiBandDiagnostics.maxSpecSigma > 0">
+              · {{ t('swDiagSpec') }}: <strong>{{ multiBandDiagnostics.maxSpecSigma.toFixed(1) }}σ</strong>
+            </template>
+          </p>
           <p v-if="band === 'spectrum' || hasSpectrum">{{ t('transitContrast') }}</p>
+
+          <fieldset class="gal-survey classify-box">
+            <legend>{{ t('swClassifyHeading') }}</legend>
+            <p v-if="targetVerdict" class="verdict-line" :class="targetVerdict.accurate ? 'is-hit' : 'is-miss'" role="status">
+              <template v-if="targetVerdict.accurate">
+                ✓ {{ t(`swClass_${targetVerdict.classification}`) }} · {{ t('swVerdictHit') }} +{{ targetVerdict.reward_points.toFixed(1) }}
+              </template>
+              <template v-else>
+                ✗ {{ t(`swClass_${targetVerdict.classification}`) }} · {{ t('swVerdictMiss') }}
+              </template>
+            </p>
+            <template v-if="!targetVerdict?.accurate">
+              <div class="classify-controls">
+                <UiSelect
+                  v-model="selectedClassification"
+                  :label="t('swClassifyHeading')"
+                  :options="classificationOptions"
+                  size="sm"
+                />
+                <button type="button" :disabled="!canSubmitClassification" @click="submitClassification">
+                  {{ t('swClassifySubmit') }}
+                </button>
+              </div>
+              <p v-if="allTargetSamples.length < 3" class="gal-caption">{{ t('swClassifyNeedSamples') }}</p>
+            </template>
+          </fieldset>
           <div class="swarm-log">
             <table>
               <thead>
@@ -781,5 +958,56 @@ const bandOptions = computed<UiSelectOption<'optical' | 'mid' | 'far' | 'spectru
 .gal-item-meta span {
   opacity: 0.78;
   font-variant-numeric: tabular-nums;
+}
+.fold-toolbar {
+  display: grid;
+  gap: 0.4rem;
+}
+.fold-mode-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+.fold-mode-btns button[aria-pressed='true'] {
+  border-color: var(--accent, #56cac3);
+  color: var(--accent, #56cac3);
+}
+.fold-slider-row {
+  display: grid;
+  grid-template-columns: 1fr 4.8rem auto auto;
+  align-items: end;
+  gap: 0.35rem;
+}
+.fold-slider-label {
+  font-size: 0.82em;
+}
+.fold-num {
+  font-variant-numeric: tabular-nums;
+}
+.tentative-banner {
+  margin: 0;
+  padding: 0.38rem 0.5rem;
+  font-size: 0.84em;
+  border-left: 2px solid #e5b869;
+  background: rgba(229, 184, 105, 0.09);
+}
+.classify-box {
+  margin-top: 0.25rem;
+}
+.classify-controls {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.45rem;
+  align-items: center;
+}
+.verdict-line {
+  margin: 0;
+  font-size: 0.85em;
+}
+.verdict-line.is-hit {
+  color: #7be0b8;
+}
+.verdict-line.is-miss {
+  color: #e5b869;
 }
 </style>

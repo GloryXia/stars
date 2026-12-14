@@ -29,6 +29,8 @@ import type {
 } from './predecessor-mission.js';
 import AccountPanel from './AccountPanel.vue';
 import FirstObservationModal from './FirstObservationModal.vue';
+import LightLetterShareModal from './LightLetterShareModal.vue';
+import type { ShareableLightLetter } from './light-letter-card.js';
 import ObservatoryPanel from './ObservatoryPanel.vue';
 import SeatPanel from './SeatPanel.vue';
 import DysonPanel from './DysonPanel.vue';
@@ -108,6 +110,7 @@ const languageOptions: readonly UiSelectOption<'zh-CN' | 'en'>[] = [
 ];
 const viewModeOptions = computed<UiSegmentOption<MapMode>[]>(() => [
   { value: 'bubble', label: t('bubble'), id: 'bubble' },
+  { value: 'system', label: t('systemView'), id: 'system-view' },
   { value: 'celestial', label: t('celestial'), id: 'celestial' },
 ]);
 
@@ -167,6 +170,7 @@ const firstObsOpen = ref(false);
 const firstObsScenario = shallowRef<PredecessorScenario>();
 const firstObsDone = ref(false);
 const firstObsEvaluation = shallowRef<PredecessorEvaluation>();
+const sharedLightLetter = shallowRef<ShareableLightLetter | null>(null);
 
 // Viewport & HUD state
 const mapMode = ref<MapMode>('bubble');
@@ -1502,6 +1506,8 @@ onUnmounted(() => {
               :route="route"
               @select="selectStar"
               @dispatch="dispatch"
+              @wager="(exp_id, choice) => send({ type: 'commit_blackout_wager', exp_id, choice })"
+              @share-light-letter="sharedLightLetter = $event"
               @go-observatory="jumpTo('works', 'queue')"
               @go-survey="jumpTo('network', 'survey')"
             />
@@ -1782,8 +1788,18 @@ onUnmounted(() => {
       @coordinate="coordinate"
       @abandon="send({ type: 'abandon_node', node_id: $event })"
       @analyze="(node_id, site) => send({ type: 'analyze_survey', node_id, site, survey_revision: view?.['self.exploration']?.revision })"
+      @wager="(exp_id, choice) => send({ type: 'commit_blackout_wager', exp_id, choice })"
+      @share-light-letter="sharedLightLetter = $event"
     />
     </Transition>
+    <!-- Shareable Causal Light-Letter Postmark Modal -->
+    <LightLetterShareModal
+      :open="!!sharedLightLetter && !stargaze"
+      :card="sharedLightLetter"
+      :locale="locale"
+      :t="t"
+      @close="sharedLightLetter = null"
+    />
     <!-- 5-Minute Zero-Signup Predecessor Light-Curve Prediction Workbench -->
     <FirstObservationModal
       :open="firstObsOpen && !stargaze"

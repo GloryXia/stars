@@ -89,7 +89,7 @@ export {
 export { KAPPA_T, SIM_SECONDS_PER_YEAR };
 export { powerReading, currentObservatoryTier, canDeflectImpacts } from './evolution.js';
 export { migrateLegacySnapshotToV12, type SnapshotMigrationResult } from './migration.js';
-export { unrotate, externalArray } from './photometry.js';
+export { unrotate, externalArray, evaluateTargetBiosignature, classifyPhotometryTarget } from './photometry.js';
 export { applyRotation } from './galaxy.js';
 export type { SharedField, SharedStarlight } from './photometry.js';
 
@@ -102,6 +102,8 @@ import {
   nextPhotometryTime,
   settlePhotometry,
   projectCampaign,
+  projectTentativePhotometryTargets,
+  classifyPhotometryTarget,
 } from './photometry.js';
 import { SimError } from './errors.js';
 import { stabilityNetwork, projectStability } from './stability.js';
@@ -136,6 +138,7 @@ import {
   haltEvolution,
   setCradleWorlds,
   commitHomeFreight,
+  depotCapacity,
   homeFreight,
   investCapability,
   productivity,
@@ -714,11 +717,25 @@ function acceptCommandInternal(
   } else if (command.action.type === 'set_defense_policy') {
     if (command.action.auto_deflect !== undefined) state.defense_policy.auto_deflect = command.action.auto_deflect;
     if (command.action.auto_detach_overload !== undefined) state.defense_policy.auto_detach_overload = command.action.auto_detach_overload;
+  } else if (command.action.type === 'commit_blackout_wager') {
+    commitBlackoutWager(state, command.action.exp_id, command.action.choice);
+    detectImpactIfDue(state.hazards, state.evolution, state.t_sim_ms, state.defense_policy.auto_deflect);
+    settleInstability(state);
   } else if (command.action.type === 'observe_star') {
     const { type: _, ...plan } = command.action;
     startPhotometry(state, publicCatalog(state), plan);
   } else if (command.action.type === 'stop_photometry') {
     stopPhotometry(state);
+  } else if (command.action.type === 'classify_photometry_target') {
+    classifyPhotometryTarget(
+      state,
+      publicCatalog(state),
+      command.action.target,
+      command.action.classification,
+      confirmedStarCount(state),
+    );
+    detectImpactIfDue(state.hazards, state.evolution, state.t_sim_ms, state.defense_policy.auto_deflect);
+    settleInstability(state);
   } else if (command.action.type === 'send_beacon_ping') {
     if (!state.beacon) throw new SimError('BEACON_UNAVAILABLE', 409);
     sendBeaconPing(
@@ -764,6 +781,87 @@ function acceptCommandInternal(
 
   state.view_version++;
   return recordAccepted({ command_id: command.command_id, accepted: true, view_version: state.view_version });
+}
+
+function commitBlackoutWager(
+  state: SimulationState,
+  expId: string,
+  choice: 'defense_reserve' | 'blind_resupply',
+): void {
+  if (state.mode !== 'frontier') throw new SimError('BLACKOUT_WAGER_UNAVAILABLE', 409);
+  const expedition = state.expeditions.find(({ route }) => route.exp_id === expId);
+  if (
+    !expedition ||
+    (expedition.route.status !== 'in_flight' && expedition.route.status !== 'awaiting_receipt')
+  ) {
+    throw new SimError('EXPEDITION_NOT_IN_BLACKOUT', 409);
+  }
+  if (expedition.route.blackout_wager) {
+    throw new SimError('BLACKOUT_WAGER_ALREADY_COMMITTED', 409);
+  }
+  const committed_t = choice === 'defense_reserve' ? 8 : 12;
+  const stockBefore = homeFreight(state.evolution, state.t_sim_ms).stock;
+  if (stockBefore + 1e-9 < committed_t) {
+    throw new SimError('INSUFFICIENT_FREIGHT', 409);
+  }
+  commitHomeFreight(state.evolution, state.t_sim_ms);
+  state.evolution.home_freight.stock = Math.max(0, state.evolution.home_freight.stock - committed_t);
+  if (choice === 'defense_reserve') {
+    state.evolution.defense_magazine_t = (state.evolution.defense_magazine_t ?? 0) + committed_t;
+  }
+  settleEvolution(state.evolution, state.t_sim_ms, confirmedStarCount(state));
+  expedition.route.blackout_wager = {
+    choice,
+    committed_t,
+    decided_sim_s: state.t_sim_ms / 1000,
+    stock_at_decision_t: Number(stockBefore.toFixed(2)),
+    resolved_outcome: 'pending',
+  };
+}
+
+function resolveExpeditionBlackoutWager(
+  state: SimulationState,
+  expedition: ExpeditionState,
+  arrivedMs: number,
+): void {
+  const wager = expedition.route.blackout_wager;
+  if (!wager || wager.resolved_outcome !== 'pending') return;
+  wager.resolved_sim_s = arrivedMs / 1000;
+  const stars = confirmedStarCount(state);
+
+  if (wager.choice === 'defense_reserve') {
+    wager.resolved_outcome = 'defense_shielded';
+    commitHomeFreight(state.evolution, arrivedMs);
+    if ((state.evolution.defense_magazine_t ?? 0) >= 8 - 1e-9) {
+      const remMag = Math.max(0, (state.evolution.defense_magazine_t ?? 0) - 8);
+      if (remMag > 1e-9) state.evolution.defense_magazine_t = remMag;
+      else delete state.evolution.defense_magazine_t;
+      state.evolution.home_freight.stock = Math.min(
+        depotCapacity(state.evolution),
+        state.evolution.home_freight.stock + 4,
+      );
+    }
+    state.evolution.initial_points += 1.0;
+    investCapability(state.evolution, 'survival', 1.0, arrivedMs, stars);
+    return;
+  }
+
+  if (expedition.outcome === 'success') {
+    wager.resolved_outcome = 'colony_boosted';
+    const capT = activeMechanics().expedition.freight_capacity_t;
+    const targetId = expedition.route.target_node_id;
+    const curRem = state.freight_remainders?.[targetId] ?? 0;
+    (state.freight_remainders ??= {})[targetId] = Math.min(capT, curRem + 18);
+    state.evolution.initial_points += 2.0;
+    investCapability(state.evolution, 'organization', 2.0, arrivedMs, stars);
+  } else if (expedition.outcome === 'incomplete' || expedition.outcome === 'station_failed') {
+    wager.resolved_outcome = 'followup_staged';
+    const boosted = Math.min(0.95, (expedition.result_progress ?? 0) + 0.3);
+    expedition.result_progress = boosted;
+    expedition.route.reported_progress = boosted;
+  } else {
+    wager.resolved_outcome = 'wasted_on_lost_ship';
+  }
 }
 
 function dispatchExpedition(state: SimulationState, command: SeatCommandEnvelope): CommandResult {
@@ -1134,6 +1232,10 @@ function receiveReport(state: SimulationState, event: z.infer<typeof eventSchema
         else state.links.push({ from_node_id, to_node_id, ...timings });
       }
       unlockAchievement(state.beacon, 'steady_survivor', next.t_arrive_sim_s);
+      if (expedition?.route.blackout_wager?.resolved_outcome === 'pending') {
+        settleNetworkEvolution(state, event.due_sim_ms);
+        resolveExpeditionBlackoutWager(state, expedition, event.due_sim_ms);
+      }
     }
   }
   state.view_version++;
@@ -1550,6 +1652,10 @@ function advanceSimulationInternal(
           if (request.status === 'pending' || request.status === 'timeout') {
             request.status = expedition.route.status = expedition.outcome;
             if (expedition.result_progress !== undefined) expedition.route.reported_progress = expedition.result_progress;
+            if (expedition.route.blackout_wager?.resolved_outcome === 'pending') {
+              settleNetworkEvolution(state, event.due_sim_ms);
+              resolveExpeditionBlackoutWager(state, expedition, event.due_sim_ms);
+            }
             state.view_version++;
           }
           break;
@@ -1889,6 +1995,8 @@ function projectSeatInternal(state: SimulationState, surveyRelease = LAUNCH_SURV
               state.evolution.growth?.seed ?? 'reference',
             )?.survey
           : undefined;
+      const tentativeTargets = projectTentativePhotometryTargets(state);
+      const classifications = state.photometry.classifications;
       return {
         'self.dyson': {
           ...(state.photometry.fields && {
@@ -1907,6 +2015,8 @@ function projectSeatInternal(state: SimulationState, surveyRelease = LAUNCH_SURV
           stations: photometryStations(state),
           samples: state.photometry.samples,
           campaign: projectCampaign(state),
+          ...(tentativeTargets && { tentative_targets: tentativeTargets }),
+          ...(classifications && Object.keys(classifications).length > 0 && { classifications }),
         },
       };
     })()),

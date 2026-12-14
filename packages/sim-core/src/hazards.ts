@@ -12,7 +12,11 @@ import { SimError } from './errors.js';
 import { hashSeed, uniform, YEAR_MS } from './growth.js';
 import {
   canDeflectImpacts,
+  consumeDeflectionResources,
   currentObservatoryTier,
+  deflectionCostStatus,
+  hasDeflectionHardware,
+  homeFreight,
   interruptHomeGrid,
   observationPowerFraction,
   setHabitatLoadMultiplier,
@@ -277,12 +281,20 @@ export function projectHazards(
   nowMs = 0,
 ) {
   const can_detect = currentObservatoryTier(evolution) >= 1 && observationPowerFraction(evolution) > 0;
-  const can_deflect = canDeflectImpacts(evolution);
+  const can_deflect = canDeflectImpacts(evolution, nowMs);
+  const cost = deflectionCostStatus(evolution, nowMs);
+  const deflection_cost = {
+    required_stock_t: Number(cost.required_stock_t.toFixed(2)),
+    discharge_py: Number(cost.discharge_py.toFixed(2)),
+    current_stock_t: Number(cost.current_stock_t.toFixed(2)),
+    shortage_t: Number(cost.shortage_t.toFixed(2)),
+  };
   if (!state) {
     return {
       enabled: false,
       can_detect,
       can_deflect,
+      deflection_cost,
       warning: null,
       last_outcome: null,
       recent_events: [],
@@ -314,6 +326,7 @@ export function projectHazards(
     enabled: true,
     can_detect,
     can_deflect,
+    deflection_cost,
     warning,
     last_outcome: state.last_outcome,
     recent_events: state.recent_events,
@@ -327,18 +340,32 @@ export function deflectImpact(
   nowMs: number,
   eventId: string,
   auto = false,
-): void {
+): { freight_spent_t: number; storage_spent_py: number; used_magazine: boolean } {
   const view = projectHazards(state, evolution, false, nowMs);
   if (!state || view.warning?.event_id !== eventId || view.warning.t_impact_sim_s <= nowMs / 1000) {
     throw new SimError('IMPACT_WARNING_NOT_ACTIVE', 409);
   }
-  if (!canDeflectImpacts(evolution)) {
+  if (!hasDeflectionHardware(evolution)) {
     throw new SimError(observationPowerFraction(evolution) === 0 ? 'HOME_POWER_UNAVAILABLE' : 'DEFLECTION_LOCKED', 409);
   }
+  const spent = consumeDeflectionResources(evolution, nowMs);
   state.deflected = true;
   state.auto_deflected = auto;
-  state.last_outcome = { event_id: eventId, outcome: 'deflected', t_sim_s: nowMs / 1000, ...(auto && { auto: true }) };
-  recordHazardEvent(state, { kind: 'impact_deflected', t_sim_s: nowMs / 1000 });
+  state.last_outcome = {
+    event_id: eventId,
+    outcome: 'deflected',
+    t_sim_s: nowMs / 1000,
+    ...(auto && { auto: true }),
+    freight_spent_t: spent.freight_spent_t,
+    ...(spent.storage_spent_py > 0 && { storage_spent_py: spent.storage_spent_py }),
+  };
+  recordHazardEvent(state, {
+    kind: 'impact_deflected',
+    t_sim_s: nowMs / 1000,
+    freight_spent_t: spent.freight_spent_t,
+    ...(spent.storage_spent_py > 0 && { storage_spent_py: spent.storage_spent_py }),
+  });
+  return spent;
 }
 
 export function detectImpactIfDue(
@@ -359,7 +386,13 @@ export function detectImpactIfDue(
     state.detected_sim_ms = nowMs;
     changed = true;
   }
-  if (state.detected_sim_ms !== null && !state.deflected && autoDeflect && nowMs < state.impact_sim_ms && canDeflectImpacts(evolution)) {
+  if (
+    state.detected_sim_ms !== null &&
+    !state.deflected &&
+    autoDeflect &&
+    nowMs < state.impact_sim_ms &&
+    canDeflectImpacts(evolution, nowMs)
+  ) {
     deflectImpact(state, evolution, nowMs, currentImpactEventId(state), true);
     changed = true;
   }
@@ -386,6 +419,23 @@ export function nextHazardTime(
       next = Math.min(next, Math.max(nowMs, state.impact_sim_ms - impactWarningWindowMs(evolution)));
     } else {
       next = Math.min(next, state.impact_sim_ms);
+      if (
+        state.detected_sim_ms !== null &&
+        !state.deflected &&
+        nowMs < state.impact_sim_ms &&
+        hasDeflectionHardware(evolution)
+      ) {
+        const cost = deflectionCostStatus(evolution, nowMs);
+        if (cost.shortage_t > 1e-9) {
+          const freight = homeFreight(evolution, nowMs);
+          if (freight.packing_rate > 0) {
+            const waitMs = Math.max(1, Math.ceil((cost.shortage_t / freight.packing_rate) * YEAR_MS));
+            if (Number.isSafeInteger(nowMs + waitMs) && nowMs + waitMs < state.impact_sim_ms) {
+              next = Math.min(next, nowMs + waitMs);
+            }
+          }
+        }
+      }
     }
   }
   if (cfg.stellar_storm.enabled && state.next_storm_sim_ms !== null) {

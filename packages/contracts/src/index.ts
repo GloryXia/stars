@@ -1,7 +1,13 @@
 import { z } from 'zod';
 import { speciesIdSchema, speciesProfileSchema } from './species.js';
 export * from './species.js';
-import { dysonOrderSchema, dysonPlanSchema, dysonViewSchema, campaignPlanSchema } from './dyson.js';
+import {
+  dysonOrderSchema,
+  dysonPlanSchema,
+  dysonViewSchema,
+  campaignPlanSchema,
+  photometryClassificationKindSchema,
+} from './dyson.js';
 export * from './dyson.js';
 import { capabilityMultiplier, capabilityNameSchema, capabilityPointsSchema } from './civilization.js';
 export * from './civilization.js';
@@ -230,7 +236,14 @@ export const impactWarningSchema = z.object({
 }).strict();
 
 export const impactOutcomeSchema = z.discriminatedUnion('outcome', [
-  z.object({ event_id: eventId, t_sim_s: nonnegative, outcome: z.literal('deflected'), auto: z.boolean().optional() }).strict(),
+  z.object({
+    event_id: eventId,
+    t_sim_s: nonnegative,
+    outcome: z.literal('deflected'),
+    auto: z.boolean().optional(),
+    freight_spent_t: nonnegative.optional(),
+    storage_spent_py: nonnegative.optional(),
+  }).strict(),
   z.object({ event_id: eventId, t_sim_s: nonnegative, outcome: z.literal('absorbed') }).strict(),
   z.object({ event_id: eventId, t_sim_s: nonnegative, outcome: z.literal('damaged'), sdi_added: nonnegative }).strict(),
 ]);
@@ -268,13 +281,24 @@ export const hazardRecordSchema = z.object({
   k_lost: nonnegative.optional(),
   repair_years: nonnegative.optional(),
   duration_years: nonnegative.optional(),
+  freight_spent_t: nonnegative.optional(),
+  storage_spent_py: nonnegative.optional(),
   edition: hazardRecordEditionSchema.optional(),
 }).strict();
+
+export const deflectionCostViewSchema = z.object({
+  required_stock_t: nonnegative,
+  discharge_py: nonnegative,
+  current_stock_t: nonnegative,
+  shortage_t: nonnegative,
+}).strict();
+export type DeflectionCostView = z.infer<typeof deflectionCostViewSchema>;
 
 export const hazardViewSchema = z.object({
   enabled: z.boolean(),
   can_detect: z.boolean(),
   can_deflect: z.boolean(),
+  deflection_cost: deflectionCostViewSchema.optional(),
   warning: impactWarningSchema.nullable(),
   last_outcome: impactOutcomeSchema.nullable(),
   recent_events: z.array(hazardRecordSchema).max(12),
@@ -510,6 +534,11 @@ export const seatActionSchema = z.discriminatedUnion('type', [
   campaignPlanSchema.extend({ type: z.literal('observe_star') }),
   z.object({ type: z.literal('stop_photometry') }).strict(),
   z.object({
+    type: z.literal('classify_photometry_target'),
+    target: z.string().min(1).max(128),
+    classification: photometryClassificationKindSchema,
+  }).strict(),
+  z.object({
     type: z.literal('send_beacon_ping'),
     local_dir_vec3: vec3,
     message: z.string().max(280).optional(),
@@ -522,6 +551,11 @@ export const seatActionSchema = z.discriminatedUnion('type', [
     type: z.literal('set_defense_policy'),
     auto_deflect: z.boolean().optional(),
     auto_detach_overload: z.boolean().optional(),
+  }).strict(),
+  z.object({
+    type: z.literal('commit_blackout_wager'),
+    exp_id: z.string().min(1).max(128),
+    choice: z.enum(['defense_reserve', 'blind_resupply']),
   }).strict(),
 ]);
 
@@ -586,6 +620,28 @@ export const frontierRequestSchema = z.object({
   target_node_id: z.string().optional(),
 }).strict();
 
+export const blackoutWagerChoiceSchema = z.enum(['defense_reserve', 'blind_resupply']);
+export type BlackoutWagerChoice = z.infer<typeof blackoutWagerChoiceSchema>;
+
+export const blackoutWagerOutcomeSchema = z.enum([
+  'pending',
+  'colony_boosted',
+  'followup_staged',
+  'wasted_on_lost_ship',
+  'defense_shielded',
+]);
+export type BlackoutWagerOutcome = z.infer<typeof blackoutWagerOutcomeSchema>;
+
+export const blackoutWagerSchema = z.object({
+  choice: blackoutWagerChoiceSchema,
+  committed_t: finite.positive(),
+  decided_sim_s: nonnegative,
+  stock_at_decision_t: nonnegative,
+  resolved_outcome: blackoutWagerOutcomeSchema,
+  resolved_sim_s: nonnegative.optional(),
+}).strict();
+export type BlackoutWager = z.infer<typeof blackoutWagerSchema>;
+
 export const expeditionSchema = z.object({
   exp_id: z.string(),
   target_node_id: z.string(),
@@ -596,6 +652,7 @@ export const expeditionSchema = z.object({
   speed_c: finite.positive().max(0.95),
   payload_t: finite.positive().optional(),
   reported_progress: z.number().min(0).max(1).optional(),
+  blackout_wager: blackoutWagerSchema.optional(),
   status: z.enum(['scheduled', 'in_flight', 'awaiting_receipt', 'confirmed', 'timeout', 'incomplete', ...expeditionFailures]),
 }).strict();
 

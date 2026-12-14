@@ -30,6 +30,8 @@ const grid = computed(() => telemetry.value?.home_grid);
 const powered = computed(() => (telemetry.value?.home_facilities.power_capacity ?? 1) > 0);
 const canDetect = computed(() => hazard.value?.can_detect ?? false);
 const canDeflect = computed(() => hazard.value?.can_deflect ?? false);
+const deflectionCost = computed(() => hazard.value?.deflection_cost);
+const hasDefenseArray = computed(() => (telemetry.value?.home_facilities.planetary_defense.installed_t ?? 0) >= 15);
 const extinct = computed(() => props.view?.['extinction.report'].extinct ?? false);
 
 const countdown = computed(() => {
@@ -105,16 +107,37 @@ const eventText = computed(() => {
             @click="emit('deflect', warning.event_id)"
           >
             {{ t('deflectB1') }}
+            <template v-if="deflectionCost"> ({{ deflectionCost.required_stock_t.toFixed(1) }} t)</template>
           </button>
-          <p v-if="!canDeflect" class="meta-line">{{ t(powered ? 'b1RequiresDefense' : 'gridNoPower') }}</p>
+          <p v-if="!canDeflect" class="warn-line">
+            <template v-if="!powered">{{ t('gridNoPower') }}</template>
+            <template v-else-if="!hasDefenseArray">{{ t('b1RequiresDefense') }}</template>
+            <template v-else-if="deflectionCost && deflectionCost.shortage_t > 0">
+              {{ t('b1StockShortageWarn') }} {{ deflectionCost.shortage_t.toFixed(1) }} t
+            </template>
+          </p>
         </template>
 
         <p v-else class="meta-line">
-          {{ t(canDeflect ? 'hazardStandby' : canDetect ? 'hazardPrepNeedDefense' : 'hazardPrepNeedBoth') }}
+          {{ t(canDeflect ? 'hazardStandby' : canDetect ? (hasDefenseArray && deflectionCost?.shortage_t ? 'b1StockShortageWarn' : 'hazardPrepNeedDefense') : 'hazardPrepNeedBoth') }}
+          <template v-if="hasDefenseArray && deflectionCost && deflectionCost.shortage_t > 0">
+            {{ deflectionCost.shortage_t.toFixed(1) }} t
+          </template>
+        </p>
+
+        <p v-if="deflectionCost && hasDefenseArray && !extinct" class="meta-line">
+          {{ t('b1DeflectionCostLabel') }}: <strong>{{ deflectionCost.required_stock_t.toFixed(1) }} t</strong>
+          / {{ deflectionCost.current_stock_t.toFixed(1) }} t
+          <template v-if="deflectionCost.discharge_py > 0">
+            · {{ t('b1PulseDiscountNote') }} (-{{ deflectionCost.discharge_py.toFixed(2) }} py)
+          </template>
         </p>
 
         <p v-if="outcome" id="b1-outcome" class="status-line" role="status">
           {{ t(outcomeKeys[outcome.outcome]) }}
+          <template v-if="outcome.outcome === 'deflected' && outcome.freight_spent_t !== undefined">
+            · -{{ outcome.freight_spent_t.toFixed(1) }} t
+          </template>
           <template v-if="outcome.outcome === 'damaged'"> · SDI +{{ outcome.sdi_added.toFixed(1) }}%</template>
         </p>
 
@@ -166,6 +189,7 @@ const eventText = computed(() => {
               {{ ev.edition ? ev.edition.name[locale] : t(`hazardEvent_${ev.kind}`) }}
               · T+ {{ (ev.t_sim_s / SIM_SECONDS_PER_YEAR).toFixed(1) }} {{ t('simYearUnit') }}
               <template v-if="ev.node_id"> · {{ ev.node_id }}</template>
+              <template v-if="ev.freight_spent_t !== undefined"> · -{{ ev.freight_spent_t.toFixed(1) }} t</template>
               <template v-if="ev.sdi_added"> · SDI +{{ ev.sdi_added.toFixed(1) }}%</template>
               <template v-if="ev.repair_years"> · +{{ ev.repair_years }} {{ t('simYearUnit') }}</template>
               <template v-if="ev.duration_years"> · {{ ev.duration_years }} {{ t('simYearUnit') }}</template>

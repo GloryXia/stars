@@ -96,6 +96,32 @@ export const galacticSurveySchema = z
   })
   .strict();
 export type GalacticSurvey = z.infer<typeof galacticSurveySchema>;
+export const photometryClassificationKindSchema = z.enum([
+  'exoplanet_biosphere',
+  'circumstellar_dust',
+  'stellar_variable',
+  'artificial_swarm',
+]);
+export type PhotometryClassificationKind = z.infer<typeof photometryClassificationKindSchema>;
+
+export const photometryVerdictRecordSchema = z
+  .object({
+    classification: photometryClassificationKindSchema,
+    accurate: z.boolean(),
+    resolved_year: epoch,
+    sample_count_at_submit: z.number().int().nonnegative(),
+    reward_points: epoch,
+  })
+  .strict();
+export type PhotometryVerdictRecord = z.infer<typeof photometryVerdictRecordSchema>;
+
+export const tentativeAnomalyStatusSchema = z.enum([
+  'tentative_biosignature',
+  'tentative_periodic_dip',
+  'tentative_ir_excess',
+]);
+export type TentativeAnomalyStatus = z.infer<typeof tentativeAnomalyStatusSchema>;
+
 export const dysonViewSchema = z
   .object({
     fields: z.array(z.object({
@@ -111,6 +137,8 @@ export const dysonViewSchema = z
     stations: z.array(z.string()),
     samples: z.array(exposureSchema),
     campaign: campaignPlanSchema.extend({ remaining: z.number().int(), finishes_year: epoch }).nullable(),
+    tentative_targets: z.record(tentativeAnomalyStatusSchema).optional(),
+    classifications: z.record(photometryVerdictRecordSchema).optional(),
   })
   .strict();
 
@@ -395,4 +423,59 @@ export function measuredPeriod(samples: readonly Exposure[]) {
   const first = b.sample_year - a.sample_year,
     second = c.sample_year - b.sample_year;
   if (first > 0 && Math.abs(first - second) <= 0.15 * Math.min(first, second)) return (first + second) / 2;
+}
+
+export interface FoldedExposurePoint {
+  sample: Exposure;
+  /** Phase in [0, 1), anchored so the deepest optical minimum sits near phase 0.50. */
+  phase: number;
+  relative_flux: number;
+  relative_sigma: number;
+}
+
+/**
+ * Fold photometry exposures by a trial period `periodYr` (in simulation years),
+ * centering the deepest optical minimum at phase 0.50 and computing trough-vs-continuum SNR.
+ */
+export function foldExposuresByPeriod(samples: readonly Exposure[], periodYr: number): {
+  baseline: number;
+  anchor_source_year: number;
+  trough_snr: number;
+  points: FoldedExposurePoint[];
+} {
+  if (!samples.length || !Number.isFinite(periodYr) || periodYr <= 0) {
+    return { baseline: 1, anchor_source_year: 0, trough_snr: 0, points: [] };
+  }
+  const sortedFlux = samples.map((s) => s.optical).sort((a, b) => a - b);
+  const baseline = sortedFlux[Math.floor(sortedFlux.length * 0.75)] || 1;
+  let deepest = samples[0]!;
+  for (const s of samples) {
+    if (s.optical < deepest.optical) deepest = s;
+  }
+  const anchor_source_year = deepest.source_year;
+  const points: FoldedExposurePoint[] = samples.map((sample) => {
+    const raw = (sample.source_year - anchor_source_year) / periodYr + 0.5;
+    const phase = ((raw % 1) + 1) % 1;
+    return {
+      sample,
+      phase,
+      relative_flux: baseline > 0 ? sample.optical / baseline : 1,
+      relative_sigma: baseline > 0 ? sample.sigma / baseline : 0,
+    };
+  });
+  points.sort((a, b) => a.phase - b.phase);
+
+  const inTrough = points.filter((p) => Math.abs(p.phase - 0.5) <= 0.08);
+  const outTrough = points.filter((p) => Math.abs(p.phase - 0.5) > 0.14);
+  let trough_snr = 0;
+  if (inTrough.length >= 1 && outTrough.length >= 2) {
+    const meanIn = inTrough.reduce((acc, p) => acc + p.relative_flux, 0) / inTrough.length;
+    const meanOut = outTrough.reduce((acc, p) => acc + p.relative_flux, 0) / outTrough.length;
+    const scatterOut = Math.sqrt(
+      outTrough.reduce((acc, p) => acc + (p.relative_flux - meanOut) ** 2, 0) / outTrough.length +
+        (inTrough.reduce((acc, p) => acc + p.relative_sigma, 0) / inTrough.length) ** 2,
+    );
+    trough_snr = scatterOut > 0 ? Math.max(0, (meanOut - meanIn) / scatterOut) : 0;
+  }
+  return { baseline, anchor_source_year, trough_snr, points };
 }

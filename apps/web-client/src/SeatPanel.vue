@@ -5,11 +5,13 @@ import {
   SIM_SECONDS_PER_YEAR,
   propellantPerLyOf,
   stationFreightStock,
+  type BlackoutWagerChoice,
   type PublicCatalog,
   type SeatViewProjection,
   type SurveySite,
 } from '@stars/contracts';
 import type { Locale, TranslationKey } from '@stars/i18n';
+import type { ShareableLightLetter } from './light-letter-card.js';
 import SurveyPanel from './SurveyPanel.vue';
 
 const props = withDefaults(
@@ -44,6 +46,8 @@ const emit = defineEmits<{
   coordinate: [id: string, mode: 'detach_outer_node' | 'sync'];
   abandon: [id: string];
   analyze: [nodeId: string, site: SurveySite];
+  wager: [expId: string, choice: BlackoutWagerChoice];
+  shareLightLetter: [card: ShareableLightLetter];
   goObservatory: [];
   goSurvey: [];
 }>();
@@ -151,6 +155,120 @@ const hints: Partial<Record<TranslationKey, TranslationKey>> = {
   pending: 'pendingHint',
 };
 const yearShort = (seconds: number) => `T+ ${(seconds / SIM_SECONDS_PER_YEAR).toFixed(1)}`;
+
+const homeStockT = computed(() => props.view?.['self.network'].home_freight?.stock ?? 0);
+const isFrontierMode = computed(() => !!props.view?.['self.exploration']);
+
+const activeBlackoutExp = computed(() => {
+  const list = props.view?.['self.network'].active_expeditions ?? [];
+  return (
+    list.find((e) => e.status === 'awaiting_receipt') ??
+    list.find((e) => e.status === 'in_flight')
+  );
+});
+
+const latestSettledExp = computed(() => {
+  const list = props.view?.['self.network'].active_expeditions ?? [];
+  return [...list]
+    .reverse()
+    .find((e) => !['scheduled', 'in_flight', 'awaiting_receipt'].includes(e.status));
+});
+
+function buildExpeditionShareCard(
+  exp: SeatViewProjection['self.network']['active_expeditions'][number],
+): ShareableLightLetter {
+  const isZh = props.locale === 'zh-CN';
+  const targetStar = props.catalog.find((s) => s.catalog_id === exp.target_node_id);
+  const originStar = coreStar.value;
+  const distLy = Math.hypot(
+    exp.target_local_pos_vec3[0] - exp.origin_local_pos_vec3[0],
+    exp.target_local_pos_vec3[1] - exp.origin_local_pos_vec3[1],
+    exp.target_local_pos_vec3[2] - exp.origin_local_pos_vec3[2],
+  );
+  const launchYr = exp.t_launch_sim_s / SIM_SECONDS_PER_YEAR;
+  const emitYr = exp.eta_sim_s / SIM_SECONDS_PER_YEAR;
+  const nodeRep = props.view?.['self.network'].nodes.find((n) => n.node_id === exp.target_node_id);
+  const arriveYr = nodeRep
+    ? nodeRep.t_arrive_sim_s / SIM_SECONDS_PER_YEAR
+    : emitYr + distLy;
+  const sectorLabel = telemetry.value?.sector
+    ? `${telemetry.value.sector.sector_id} · G${props.view?.civ_gen ?? 1}`
+    : `G${props.view?.civ_gen ?? 1}`;
+  const routeLabel = `${originStar?.label ?? 'A'} (${originStar?.spectral_type ?? 'G'}) → ${targetStar?.label ?? exp.target_node_id} (${targetStar?.spectral_type ?? '?'}) · ${distLy.toFixed(2)} LY`;
+
+  const w = exp.blackout_wager;
+  const knownEvidence = w
+    ? isZh
+      ? `T+ ${(w.decided_sim_s / SIM_SECONDS_PER_YEAR).toFixed(1)} 年处于 ${distLy.toFixed(1)} 年光速黑障期；仅知 T+ ${launchYr.toFixed(1)} 年以 ${exp.speed_c.toFixed(2)}c 派舰${exp.payload_t ? `（载荷 ${exp.payload_t.toFixed(1)} t）` : ''}，母星库存余 ${w.stock_at_decision_t.toFixed(1)} t。`
+      : `At T+ ${(w.decided_sim_s / SIM_SECONDS_PER_YEAR).toFixed(1)} yr inside a ${distLy.toFixed(1)}-yr blackout; only knew ${exp.speed_c.toFixed(2)}c fleet launched at T+ ${launchYr.toFixed(1)} yr${exp.payload_t ? ` (${exp.payload_t.toFixed(1)} t payload)` : ''}, home stock ${w.stock_at_decision_t.toFixed(1)} t.`
+    : isZh
+      ? `T+ ${launchYr.toFixed(1)} 年以 ${exp.speed_c.toFixed(2)}c 派舰前往 ${distLy.toFixed(2)} 光年外目标；在 T+ ${emitYr.toFixed(1)}–${arriveYr.toFixed(1)} 年因果盲区内，母星无法获知远端生死。`
+      : `Dispatched ${exp.speed_c.toFixed(2)}c fleet at T+ ${launchYr.toFixed(1)} yr across ${distLy.toFixed(2)} ly; across T+ ${emitYr.toFixed(1)}–${arriveYr.toFixed(1)} yr causal blackout, remote fate was unknowable.`;
+
+  const wagerSummary = w
+    ? props.t(`blackoutLocked_${w.choice}`)
+    : isZh
+      ? '保持静默常规备货，未动用盲发预置舱与紧急防卫锁仓。'
+      : 'Held baseline depot reserves without committing a blind capsule or defense lock.';
+
+  const statusText = props.t(exp.status as TranslationKey);
+  const wagerOutcomeText =
+    w && w.resolved_outcome !== 'pending'
+      ? ` · ${props.t(`blackoutOutcome_${w.resolved_outcome}`)}`
+      : '';
+  const progressNote =
+    exp.reported_progress !== undefined && exp.status !== 'confirmed'
+      ? ` (${(exp.reported_progress * 100).toFixed(0)}%)`
+      : '';
+  const outcomeSummary = `${statusText}${progressNote}${wagerOutcomeText}`;
+
+  const quote = isZh
+    ? `跨越 ${distLy.toFixed(2)} 光年，这封回执在黑夜里走了 ${distLy.toFixed(1)} 年才抵达母星。`
+    : `Across ${distLy.toFixed(2)} light-years, this receipt traveled ${distLy.toFixed(1)} years through the dark to reach home.`;
+
+  return {
+    kind: 'expedition_receipt',
+    sector_label: sectorLabel,
+    route_label: routeLabel,
+    distance_ly: distLy,
+    launch_year: launchYr,
+    speed_c: exp.speed_c,
+    emit_year: emitYr,
+    arrive_year: arriveYr,
+    known_evidence: knownEvidence,
+    wager_summary: wagerSummary,
+    outcome_summary: outcomeSummary,
+    quote,
+  };
+}
+
+function shareFromInspector() {
+  if (lastShipment.value && !['scheduled', 'in_flight', 'awaiting_receipt'].includes(lastShipment.value.status)) {
+    emit('shareLightLetter', buildExpeditionShareCard(lastShipment.value));
+    return;
+  }
+  if (!star.value || !report.value) return;
+  const isZh = props.locale === 'zh-CN';
+  const emitYr = report.value.t_source_sim_s / SIM_SECONDS_PER_YEAR;
+  const arriveYr = report.value.t_arrive_sim_s / SIM_SECONDS_PER_YEAR;
+  const sectorLabel = telemetry.value?.sector
+    ? `${telemetry.value.sector.sector_id} · G${props.view?.civ_gen ?? 1}`
+    : `G${props.view?.civ_gen ?? 1}`;
+  emit('shareLightLetter', {
+    kind: 'expedition_receipt',
+    sector_label: sectorLabel,
+    route_label: `${coreStar.value?.label ?? 'A'} → ${star.value.label} (${star.value.spectral_type}) · ${starDistanceLy.value.toFixed(2)} LY`,
+    distance_ly: starDistanceLy.value,
+    emit_year: emitYr,
+    arrive_year: arriveYr,
+    known_evidence: isZh
+      ? `最新抵达报告采样自 ${ (reportAgeYr.value ?? starDistanceLy.value).toFixed(1) } 年前；当下真实现状仍处于光锥之外。`
+      : `Latest arrived report was sampled ${(reportAgeYr.value ?? starDistanceLy.value).toFixed(1)} yr ago; present reality lies outside our light cone.`,
+    wager_summary: props.t(starStatus.value),
+    outcome_summary: props.t(hints[starStatus.value] ?? 'confirmedHint'),
+    quote: lightLetterQuote.value,
+  });
+}
 </script>
 
 <template>
@@ -258,6 +376,62 @@ const yearShort = (seconds: number) => `T+ ${(seconds / SIM_SECONDS_PER_YEAR).to
         <p v-if="status" id="status" class="status-line" role="status">{{ status }}</p>
       </template>
     </div>
+
+    <!-- Causal Blackout Strategic Wager Box (in_flight / awaiting_receipt) -->
+    <div v-if="isFrontierMode && activeBlackoutExp" class="subblock stack-form">
+      <div class="subblock-title">
+        {{ t('blackoutHeading') }} · {{ activeBlackoutExp.target_node_id }}
+      </div>
+      <p class="meta-line">
+        {{ t(activeBlackoutExp.status === 'awaiting_receipt' ? 'blackoutAwaitingDesc' : 'blackoutInFlightDesc') }}
+      </p>
+      <template v-if="!activeBlackoutExp.blackout_wager">
+        <p class="meta-line">
+          {{ t('freightStock') }}: <strong>{{ tonnes.format(homeStockT) }} t</strong>
+        </p>
+        <div class="btn-row">
+          <button
+            type="button"
+            class="ghost-btn"
+            :disabled="!writable || homeStockT < 8"
+            :title="t('blackoutDefenseHint')"
+            @click="emit('wager', activeBlackoutExp.exp_id, 'defense_reserve')"
+          >
+            {{ t('blackoutBtnDefense') }}
+          </button>
+          <button
+            type="button"
+            class="primary"
+            :disabled="!writable || homeStockT < 12"
+            :title="t('blackoutResupplyHint')"
+            @click="emit('wager', activeBlackoutExp.exp_id, 'blind_resupply')"
+          >
+            {{ t('blackoutBtnResupply') }}
+          </button>
+        </div>
+        <p class="meta-line">{{ t('blackoutDefenseHint') }}</p>
+        <p class="meta-line">{{ t('blackoutResupplyHint') }}</p>
+      </template>
+      <template v-else>
+        <p class="status-line">
+          {{ t(`blackoutLocked_${activeBlackoutExp.blackout_wager.choice}`) }} · {{ t('blackoutOutcome_pending') }}
+        </p>
+      </template>
+    </div>
+
+    <!-- Settled Expedition Shareable Light-Letter Postmark Entry -->
+    <div v-if="latestSettledExp" class="subblock stack-form">
+      <p v-if="latestSettledExp.blackout_wager && latestSettledExp.blackout_wager.resolved_outcome !== 'pending'" class="status-line">
+        {{ t(`blackoutOutcome_${latestSettledExp.blackout_wager.resolved_outcome}`) }}
+      </p>
+      <button
+        type="button"
+        class="ghost-btn"
+        @click="emit('shareLightLetter', buildExpeditionShareCard(latestSettledExp))"
+      >
+        ✉ {{ t('shareLightLetterBtn') }} ({{ latestSettledExp.target_node_id }})
+      </button>
+    </div>
   </div>
 
   <!-- Mode 2: Right Context-Sensitive Star Inspector & Light-Letter Postmark Card -->
@@ -336,6 +510,21 @@ const yearShort = (seconds: number) => `T+ ${(seconds / SIM_SECONDS_PER_YEAR).to
           </dl>
 
           <p class="postmark-quote" :class="{ 'is-empty': !report }">{{ lightLetterQuote }}</p>
+          <p
+            v-if="lastShipment?.blackout_wager && lastShipment.blackout_wager.resolved_outcome !== 'pending'"
+            class="status-line"
+          >
+            {{ t(`blackoutOutcome_${lastShipment.blackout_wager.resolved_outcome}`) }}
+          </p>
+          <button
+            v-if="report || (lastShipment && !['scheduled', 'in_flight', 'awaiting_receipt'].includes(lastShipment.status))"
+            type="button"
+            class="ghost-btn"
+            style="margin-top: 0.45rem; width: 100%"
+            @click="shareFromInspector"
+          >
+            ✉ {{ t('shareLightLetterBtn') }}
+          </button>
         </div>
 
         <div v-if="coordination.canDetach || coordination.canSync || canAbandon" class="coordination-actions">

@@ -122,4 +122,84 @@ describe('unified cosmic hazards, autopilot defense, and resilience', () => {
     expect(at50['self.telemetry'].instability.last_event?.kind).toBe('core_handover');
     expect(() => restoreSimulation(serializeSimulation(survivor))).not.toThrow();
   });
+
+  it('consumes physical interceptor stock (or capacitor boost) on deflection and enforces causal blackout wager trade-offs', () => {
+    const scarce = createCivilization({
+      seed: 'haz-scarce',
+      humanReference: true,
+      instability: false,
+      hazards: true,
+      evolution: { facilities: { observatory: 15, planetary_defense: 15, energy_storage: 20 } },
+    });
+    scarce.hazards!.impact_sim_ms = 20 * YEAR_MS;
+    scarce.hazards!.next_storm_sim_ms = null;
+    send(scarce, 1, { type: 'set_defense_policy', auto_deflect: false });
+
+    // Drain freight stock to 2t right when warning is active at T+10 yr (storage has charged >= 0.4 py so cost is 4t instead of 8t)
+    advanceToRealSeconds(scarce, 10 * 60);
+    scarce.evolution.home_freight.stock = 2;
+    scarce.evolution.home_freight.at_ms = scarce.t_sim_ms;
+    const lowStockView = projectSeat(scarce);
+    expect(lowStockView['hazards.state'].deflection_cost).toMatchObject({
+      required_stock_t: 4,
+      discharge_py: 0.4,
+      shortage_t: 2,
+    });
+    expect(lowStockView['hazards.state'].can_deflect).toBe(false);
+    expect(() => send(scarce, 2, { type: 'deflect_impact', event_id: 'impact:1' })).toThrow(
+      'INSUFFICIENT_DEFENSE_STOCK',
+    );
+
+    // After 1.5 sim years of packing at 1.8 t/yr (10% power trickle-charging storage -> stock = 4.7t >= 4t), deflection spends 4t + 0.4 py!
+    advanceToRealSeconds(scarce, 11.5 * 60);
+    send(scarce, 3, { type: 'deflect_impact', event_id: 'impact:1' });
+    const afterDeflect = projectSeat(scarce);
+    expect(afterDeflect['hazards.state'].last_outcome).toMatchObject({
+      outcome: 'deflected',
+      freight_spent_t: 4,
+      storage_spent_py: 0.4,
+    });
+    expect(afterDeflect['self.network'].home_freight.stock).toBeCloseTo(0.7, 5);
+    expect(() => restoreSimulation(serializeSimulation(scarce))).not.toThrow();
+
+    // Causal Blackout Wager across confirmed ('flight-0') vs. ship_lost ('flight-10') with zero FTL leak before T+44 yr
+    const runBlackoutWager = (seed: string) => {
+      const s = createCivilization({
+        seed,
+        humanReference: true,
+        instability: false,
+        hazards: false,
+        evolution: { n_worlds: 2, capability_points: { space: 10 } },
+      });
+      const res = send(s, 1, { type: 'dispatch_expedition', target_node_id: 'B' });
+      // Advance into the 4-year causal blackout window (T+41 yr: ship arrived at T+40, receipt due at T+44)
+      const at41 = advanceToRealSeconds(s, 41 * 60);
+      expect(at41['self.network'].active_expeditions[0]?.status).toBe('awaiting_receipt');
+      // 41 yr * 2 t/yr -> stock capped at 80t? Actually dispatch at T=0 spent 60t, 41 yr * 2 t/yr = 80t (cap 60 + 20 = 80t)
+      send(s, 2, {
+        type: 'commit_blackout_wager',
+        exp_id: at41['self.network'].active_expeditions[0]!.exp_id,
+        choice: 'blind_resupply',
+      });
+      const at439 = advanceToRealSeconds(s, 43.99 * 60);
+      expect(at439['self.network'].active_expeditions[0]?.blackout_wager?.resolved_outcome).toBe('pending');
+      return { state: s, preReceiptWager: at439['self.network'].active_expeditions[0]?.blackout_wager };
+    };
+
+    const win = runBlackoutWager('flight-0');
+    const lost = runBlackoutWager('flight-10');
+    // Strictly identical projected wager state before the 1.00c receipt arrives at T+44!
+    expect(win.preReceiptWager).toEqual(lost.preReceiptWager);
+
+    const winAt44 = advanceToRealSeconds(win.state, 44 * 60);
+    const lostAt44 = advanceToRealSeconds(lost.state, 44 * 60);
+    expect(winAt44['self.network'].active_expeditions[0]?.blackout_wager?.resolved_outcome).toBe('colony_boosted');
+    expect(winAt44['self.telemetry'].capability_points.organization).toBeCloseTo(2, 5);
+    expect(winAt44['self.network'].freight_remainders?.B).toBe(18);
+    expect(lostAt44['self.network'].active_expeditions[0]?.blackout_wager?.resolved_outcome).toBe(
+      'wasted_on_lost_ship',
+    );
+    expect(() => restoreSimulation(serializeSimulation(win.state))).not.toThrow();
+    expect(() => restoreSimulation(serializeSimulation(lost.state))).not.toThrow();
+  });
 });
