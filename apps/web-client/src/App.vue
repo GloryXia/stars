@@ -34,6 +34,7 @@ import type { ShareableLightLetter } from './light-letter-card.js';
 import ObservatoryPanel from './ObservatoryPanel.vue';
 import SeatPanel from './SeatPanel.vue';
 import DysonPanel from './DysonPanel.vue';
+import SpacetimeDiagramPanel from './SpacetimeDiagramPanel.vue';
 import ConstructionPanel from './ConstructionPanel.vue';
 import SurveyPanel from './SurveyPanel.vue';
 import HazardPanel from './HazardPanel.vue';
@@ -415,7 +416,7 @@ watch(stargaze, enabled => {
 const activeMenu = ref<PrimaryMenu | null>(typeof window !== 'undefined' && window.innerWidth <= 860 ? null : 'works');
 watch(activeMenu, () => { drawerExpanded.value = false; });
 const networkTab = ref<'expedition' | 'survey'>('expedition');
-const observatoryTab = ref<'sky' | 'progress'>('sky');
+const observatoryTab = ref<'sky' | 'spacetime' | 'progress'>('sky');
 const worksTab = ref<'queue' | 'capabilities' | 'swarm'>('queue');
 const defenseTab = ref<'hazards' | 'stability'>('hazards');
 const systemTab = ref<'display' | 'account' | 'replay'>('display');
@@ -782,7 +783,7 @@ function jumpTo(menu: PrimaryMenu, sub?: string) {
   stargaze.value = false;
   activeMenu.value = menu;
   if (menu === 'network' && (sub === 'expedition' || sub === 'survey')) networkTab.value = sub;
-  if (menu === 'observatory' && (sub === 'sky' || sub === 'progress')) observatoryTab.value = sub;
+  if (menu === 'observatory' && (sub === 'sky' || sub === 'spacetime' || sub === 'progress')) observatoryTab.value = sub;
   if (menu === 'works' && (sub === 'queue' || sub === 'capabilities' || sub === 'swarm')) worksTab.value = sub;
   if (menu === 'defense' && (sub === 'hazards' || sub === 'stability')) defenseTab.value = sub;
   if (menu === 'system' && (sub === 'display' || sub === 'account' || sub === 'replay')) systemTab.value = sub;
@@ -1522,6 +1523,7 @@ onUnmounted(() => {
                 :locale="locale"
                 :exploration="view['self.exploration']"
                 :node-id="surveyNode"
+                :star="visibleCatalog.find((entry) => entry.catalog_id === surveyNode)"
                 :writable="writable"
                 :t="t"
                 @analyze="(node_id, site) => send({ type: 'analyze_survey', node_id, site, survey_revision: view?.['self.exploration']?.revision })"
@@ -1538,10 +1540,21 @@ onUnmounted(() => {
         <template v-else-if="activeMenu === 'observatory'">
           <div class="drawer-subtabs" role="tablist">
             <button type="button" role="tab" :aria-selected="observatoryTab === 'sky'" @click="observatoryTab = 'sky'">{{ t('tabSky') }}</button>
+            <button type="button" role="tab" :aria-selected="observatoryTab === 'spacetime'" @click="observatoryTab = 'spacetime'">{{ t('tabSpacetime') }}</button>
             <button type="button" role="tab" :aria-selected="observatoryTab === 'progress'" @click="observatoryTab = 'progress'">{{ t('tabProgress') }}</button>
           </div>
           <div class="drawer-body">
             <DysonPanel v-if="observatoryTab === 'sky' && view" mode="observe" :locale="locale" :key="constructionKey" :catalog="visibleCatalog" :view="view" :writable="writable" :send="send" :t="t"/>
+            <SpacetimeDiagramPanel
+              v-else-if="observatoryTab === 'spacetime'"
+              :view="view"
+              :catalog="visibleCatalog"
+              :now-sim="nowSim"
+              :reduced-motion="reducedMotion"
+              :locale="locale"
+              :t="t"
+              @select-star="selectStar"
+            />
             <div v-else class="hud-section">
               <div class="subblock journey-card">
                 <span class="subblock-title">{{ t('nextObjective') }}</span>
@@ -1740,7 +1753,7 @@ onUnmounted(() => {
     <!-- Bottom-Center Light-Cone Causality Arc / 5-Slot Build Queue Axis (§9.2) -->
     <div v-if="!stargaze && connected" class="causality-dock">
       <div v-if="activeCausality" class="causality-arc" role="button" tabindex="0"
-        @click="jumpTo('network', 'expedition')" @keydown.enter="jumpTo('network', 'expedition')">
+        @click="jumpTo('observatory', 'spacetime')" @keydown.enter="jumpTo('observatory', 'spacetime')">
         <svg class="arc-svg" viewBox="0 0 460 18" preserveAspectRatio="none" aria-hidden="true">
           <path d="M 16 14 Q 230 2 444 14" fill="none" stroke="var(--rule)" stroke-width="1.1"/>
           <path d="M 16 14 Q 230 2 444 14" fill="none" stroke="var(--self)" stroke-width="1.3"

@@ -584,6 +584,7 @@ function shareFromInspector() {
           :locale="locale"
           :exploration="view['self.exploration']"
           :node-id="star.catalog_id"
+          :star="star"
           :writable="writable"
           :t="t"
           @analyze="(nid, site) => emit('analyze', nid, site)"

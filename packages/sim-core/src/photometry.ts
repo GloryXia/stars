@@ -10,6 +10,7 @@ import {
   starDistanceLy,
   seatContextSchema,
   stellarLuminosity,
+  surveySystemDividends,
   swarmSignature,
   type CatalogStar,
   type DysonBatch,
@@ -275,7 +276,8 @@ function takeSample(
   const natural = 1 + 0.004 * Math.cos(2 * Math.PI * (emissionAge / (0.3 + uniform(sky)) + uniform(sky)));
   const lv = local ? Math.max(1, currentObservatoryTier(state.evolution)) : job.level;
   const gain = local ? capabilityMultiplier(state.evolution.capability_points.information) : 1;
-  const apertureGain = 4 ** (lv - 1) * gain * Math.sqrt(power);
+  const surveyGain = surveySystemDividends(state.survey_journal, job.station, station).observatory_snr_mult;
+  const apertureGain = 4 ** (lv - 1) * gain * Math.sqrt(power) * surveyGain;
   const shotSigma = (0.002 * Math.sqrt(nominal)) / apertureGain;
   // Physical galactic sky background noise floor in quadrature so ultra-faint targets drown naturally.
   const bgFloorSigma = 1e-11 / apertureGain;

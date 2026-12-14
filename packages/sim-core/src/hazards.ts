@@ -4,6 +4,7 @@ import {
   hazardRecordEditionSchema,
   hazardRecordSchema,
   impactOutcomeSchema,
+  swarmThermalExposure,
   type ActiveHazardRegimeView,
   type CatalogStar,
   type CustomHazardTemplate,
@@ -776,7 +777,11 @@ export function settleImpactAndStorms(
       changed = true;
     }
     state.sequence++;
-    const regimeMult = activeImpactRateMultiplier(state, nowMs);
+    const activeBatches = evolution.swarm.batches.filter(
+      b => b.host === evolution.swarm.host && b.end_year === undefined,
+    );
+    const thermalMult = activeBatches.length ? swarmThermalExposure(activeBatches).impact_perturbation_mult : 1;
+    const regimeMult = activeImpactRateMultiplier(state, nowMs) * thermalMult;
     state.impact_sim_ms = drawWaitMs(
       state,
       nowMs,

@@ -15,6 +15,7 @@ import {
   orbitalThermalBounds,
   radiatorAreaRatio,
   swarmOutput,
+  swarmThermalExposure,
   directionalSignature,
   type PhotometryClassificationKind,
   type PublicCatalog,
@@ -46,6 +47,7 @@ const interceptedK = computed(() => {
   return w > 0 ? kardashevFromWatts(w) : null;
 });
 const activeLedger = computed(() => orbitalSwarmLedger(batches.value.map((b) => b.batch)));
+const activeThermalExposure = computed(() => swarmThermalExposure(batches.value.map((b) => b.batch)));
 
 const data = computed(() => props.view['self.dyson']);
 const telemetry = computed(() => props.view['self.telemetry']);
@@ -119,6 +121,8 @@ const preview = computed(() => {
   return {
     ...swarmOutput(forecast),
     ledger: orbitalSwarmLedger(forecast),
+    thermalExposure: swarmThermalExposure(forecast),
+    wienPeakUm: Number((2898 / config.data.temperature_k).toFixed(2)),
     period,
     minimum,
     mid: curve[0]!.mid,
@@ -488,6 +492,11 @@ const bandOptions = computed<UiSelectOption<'optical' | 'mid' | 'far' | 'spectru
         {{ formatSci(activeLedger.insitu_mass_mt) }} {{ t('swInsituUnit') }} →
         {{ formatSci(activeLedger.collector_area_km2) }} {{ t('swAreaUnit') }}
       </p>
+      <p v-if="batches.length && activeThermalExposure.dominant_peak_um !== null" class="gal-summary">
+        {{ t('swWienPeak') }} {{ activeThermalExposure.dominant_peak_um.toFixed(1) }} μm ·
+        {{ t('swEclipticExposure') }} {{ (activeThermalExposure.exposure_index * 100).toFixed(1) }}% ·
+        {{ t('swPerturbRate') }} ×{{ activeThermalExposure.impact_perturbation_mult.toFixed(2) }}
+      </p>
       <UiField :label="t('swProject')">
         <UiSelect v-model="refit" :label="t('swProject')" :options="refitOptions" @change="loadBatch" />
       </UiField>
@@ -525,6 +534,12 @@ const bandOptions = computed<UiSelectOption<'optical' | 'mid' | 'far' | 'spectru
             {{ (100 * preview.minimum).toFixed(2) }}%
           </p>
           <p>{{ t('swHeat') }} · 12 μm {{ format(preview.mid) }} · 70 μm {{ format(preview.far) }}</p>
+          <p class="gal-summary">
+            {{ t('swWienPeak') }} {{ preview.wienPeakUm.toFixed(1) }} μm ·
+            {{ t('swEclipticExposure') }} {{ (preview.thermalExposure.exposure_index * 100).toFixed(1) }}% ·
+            {{ t('swPerturbRate') }} ×{{ preview.thermalExposure.impact_perturbation_mult.toFixed(2) }}
+          </p>
+          <p class="gal-summary">{{ t('swPolarStealthTip') }}</p>
           <p v-if="thermal" class="gal-summary">
             {{ t('swThermalBounds') }} {{ thermal.t_bb_k.toFixed(1) }} K ·
             {{ t('swMinRadiator') }} {{ thermal.min_radiator_k }} K ·

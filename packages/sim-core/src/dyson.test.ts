@@ -5,8 +5,10 @@ import {
   orbitalPeriod,
   orbitalThermalBounds,
   radiatorAreaRatio,
+  relaxBatchToColdRuin,
   swarmOutput,
   swarmSignature,
+  swarmThermalExposure,
   type DysonBatch,
   type SeatCommandEnvelope,
 } from '@stars/contracts';
@@ -203,5 +205,68 @@ describe('directional orbital collectors and stellar photometry', () => {
     expect(view(s).batches[0]!.end_year).toBeCloseTo(12, 8);
     expect(() => send(s, 4, { type: 'decommission_dyson_batch', batch_index: 0 })).toThrow('INVALID_DYSON_BATCH');
     expect(restoreSimulation(serializeSimulation(s))).toEqual(s);
+  });
+
+  it('rewards polar waste-heat venting and cold outer radiator shells while relaxing dead swarms to passive T_bb ruins', () => {
+    expect(swarmThermalExposure([])).toEqual({
+      dominant_peak_um: null,
+      ecliptic_mid_ir: 0,
+      mean_far_ir: 0,
+      exposure_index: 0,
+      impact_perturbation_mult: 1,
+    });
+
+    const hotEcliptic: DysonBatch = {
+      host: 'A',
+      spectral_type: 'G',
+      online_year: 0,
+      plan: { ...plan, mass_t: 40, radius_au: 1, temperature_k: 300, vent_lon: 0, vent_lat: 0 },
+    };
+    const polarVented: DysonBatch = {
+      ...hotEcliptic,
+      plan: { ...hotEcliptic.plan, vent_lat: 85 },
+    };
+    const coldOuterShell: DysonBatch = {
+      ...hotEcliptic,
+      plan: { ...hotEcliptic.plan, radius_au: 4, radiator_share: 0.65, temperature_k: 110, vent_lat: 75 },
+    };
+
+    const hotExp = swarmThermalExposure([hotEcliptic]);
+    const polarExp = swarmThermalExposure([polarVented]);
+    const coldExp = swarmThermalExposure([coldOuterShell]);
+
+    expect(hotExp.dominant_peak_um).toBeCloseTo(2898 / 300, 1);
+    expect(hotExp.impact_perturbation_mult).toBeGreaterThan(1.3);
+    expect(polarExp.ecliptic_mid_ir).toBeLessThan(hotExp.ecliptic_mid_ir * 0.45);
+    expect(polarExp.impact_perturbation_mult).toBeLessThan(hotExp.impact_perturbation_mult);
+    expect(coldExp.dominant_peak_um!).toBeGreaterThan(25);
+    expect(coldExp.ecliptic_mid_ir).toBeLessThan(hotExp.ecliptic_mid_ir * 0.15);
+
+    const activeOuterClump: DysonBatch = {
+      host: 'A',
+      spectral_type: 'G',
+      online_year: 10,
+      plan: {
+        ...plan,
+        layout: 'clump',
+        mass_t: 25,
+        radius_au: 3,
+        radiator_share: 0.35,
+        temperature_k: 360,
+        vent_lon: 0,
+        vent_lat: 0,
+      },
+    };
+    const aliveCapture = swarmOutput([activeOuterClump]).capture;
+    const earlyRuin = relaxBatchToColdRuin(activeOuterClump, 2);
+    const ancientRuin = relaxBatchToColdRuin(activeOuterClump, 150);
+
+    // Passive equilibrium at 3 AU around 1 L_sun is ~161 K, well below active 360 K heat-pump temperature
+    expect(earlyRuin.plan.temperature_k).toBe(Math.round(orbitalThermalBounds(3, 'G').t_bb_k));
+    expect(earlyRuin.plan.layout).toBe('clump');
+    // Physical collector cross-section (starlight capture) is conserved right after extinction
+    expect(swarmOutput([earlyRuin]).capture).toBeCloseTo(aliveCapture, 3);
+    // After >= 15 unmaintained Keplerian orbits (15 * 3^1.5 ≈ 77.9 yr), differential shear disperses clump -> ring
+    expect(ancientRuin.plan.layout).toBe('ring');
   });
 });
