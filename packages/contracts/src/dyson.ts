@@ -96,6 +96,32 @@ export const galacticSurveySchema = z
   })
   .strict();
 export type GalacticSurvey = z.infer<typeof galacticSurveySchema>;
+export const photometryClassificationKindSchema = z.enum([
+  'exoplanet_biosphere',
+  'circumstellar_dust',
+  'stellar_variable',
+  'artificial_swarm',
+]);
+export type PhotometryClassificationKind = z.infer<typeof photometryClassificationKindSchema>;
+
+export const photometryVerdictRecordSchema = z
+  .object({
+    classification: photometryClassificationKindSchema,
+    accurate: z.boolean(),
+    resolved_year: epoch,
+    sample_count_at_submit: z.number().int().nonnegative(),
+    reward_points: epoch,
+  })
+  .strict();
+export type PhotometryVerdictRecord = z.infer<typeof photometryVerdictRecordSchema>;
+
+export const tentativeAnomalyStatusSchema = z.enum([
+  'tentative_biosignature',
+  'tentative_periodic_dip',
+  'tentative_ir_excess',
+]);
+export type TentativeAnomalyStatus = z.infer<typeof tentativeAnomalyStatusSchema>;
+
 export const dysonViewSchema = z
   .object({
     fields: z.array(z.object({
@@ -111,6 +137,8 @@ export const dysonViewSchema = z
     stations: z.array(z.string()),
     samples: z.array(exposureSchema),
     campaign: campaignPlanSchema.extend({ remaining: z.number().int(), finishes_year: epoch }).nullable(),
+    tentative_targets: z.record(tentativeAnomalyStatusSchema).optional(),
+    classifications: z.record(photometryVerdictRecordSchema).optional(),
   })
   .strict();
 
@@ -275,6 +303,43 @@ export function swarmOutput(batches: readonly DysonBatch[]) {
   };
 }
 
+/** Representative ultra-thin statite collector + structural frame areal density: 50 g/m^2 = 50 t/km^2. */
+export const STATITE_AREAL_DENSITY_T_PER_KM2 = 50;
+
+/**
+ * Physical bridge from launched seed-fabrication kits (`mass_t`) to in-situ asteroid-mined
+ * orbital collector area (`km^2`), total orbital structure mass (`Mt`), and intercepted stellar power (`W`).
+ */
+export function orbitalSwarmLedger(batches: readonly DysonBatch[]) {
+  const shares = harvest(batches);
+  let seed_kits_t = 0;
+  let collector_area_km2 = 0;
+  let insitu_mass_mt = 0;
+  let capture = 0;
+  for (const b of batches) {
+    const share = shares.get(b) ?? 0;
+    capture += share;
+    seed_kits_t += b.plan.mass_t;
+    if (share <= 0) continue;
+    const rKm = (b.plan.radius_au * AU_M) / 1_000;
+    const batchAreaKm2 = 4 * Math.PI * rKm * rKm * share;
+    collector_area_km2 += batchAreaKm2;
+    const structuralMult = 1 / Math.max(0.05, 1 - b.plan.radiator_share);
+    insitu_mass_mt += (batchAreaKm2 * STATITE_AREAL_DENSITY_T_PER_KM2 * structuralMult) / 1e6;
+  }
+  const lumSolar = batches[0] ? stellarLuminosity(batches[0].spectral_type) : 0;
+  const intercepted_w = capture * lumSolar * SOLAR_LUMINOSITY_W;
+  return {
+    seed_kits_t,
+    capture,
+    collector_area_km2,
+    insitu_mass_mt,
+    grid_power_units: capture * GRID_UNITS_PER_SOLAR_LUMINOSITY * lumSolar,
+    intercepted_w,
+    orbital_k: kardashevFromWatts(intercepted_w),
+  };
+}
+
 /** Gough (1981) main-sequence luminosity evolution & habitable-zone drift for a host star at ageGyr. */
 export function mainSequenceEvolution(type: DysonBatch['spectral_type'], ageGyr: number) {
   const mass = stellarMass(type);
@@ -334,6 +399,124 @@ export function swarmSignature(batches: readonly DysonBatch[], direction: Vec, y
   return directionalSignature(active, direction)(year);
 }
 
+export interface SwarmThermalExposure {
+  dominant_peak_um: number | null;
+  ecliptic_mid_ir: number;
+  mean_far_ir: number;
+  exposure_index: number;
+  impact_perturbation_mult: number;
+}
+
+const ECLIPTIC_WATCH_DIRS: readonly Vec[] = Array.from({ length: 16 }, (_, i) => {
+  const lon = (i / 16) * Math.PI * 2;
+  return [Math.cos(lon), Math.sin(lon), 0] as const;
+});
+
+/**
+ * Evaluates directional 12-micron mid-IR vs. 70-micron far-IR waste-heat exposure.
+ * Hot inner-orbit radiators vented along the ecliptic plane (|vent_lat| ~ 0) produce strong
+ * 12-um thermal contrast and radiation-pressure / sentinel perturbation; outer-orbit cold
+ * radiators (T <= 150 K, shifting Wien peak toward 70 um) and polar venting (|vent_lat| >= 65 deg)
+ * suppress mid-IR exposure by > 85%.
+ */
+export function swarmThermalExposure(
+  batches: readonly DysonBatch[],
+  watchDirections: readonly Vec[] = ECLIPTIC_WATCH_DIRS,
+): SwarmThermalExposure {
+  if (!batches.length) {
+    return {
+      dominant_peak_um: null,
+      ecliptic_mid_ir: 0,
+      mean_far_ir: 0,
+      exposure_index: 0,
+      impact_perturbation_mult: 1,
+    };
+  }
+  const captured = harvest(batches);
+  let totalCap = 0;
+  let weightedPeak = 0;
+  for (const b of batches) {
+    const share = captured.get(b) ?? 0;
+    totalCap += share;
+    weightedPeak += share * (2898 / b.plan.temperature_k);
+  }
+  const dirs = watchDirections.length ? watchDirections : ECLIPTIC_WATCH_DIRS;
+  let sumMid = 0;
+  let peakMid = 0;
+  let sumFar = 0;
+  for (const dir of dirs) {
+    let mid = 0;
+    let far = 0;
+    for (const b of batches) {
+      const share = captured.get(b) ?? 0;
+      if (share <= 0) continue;
+      const p = b.plan;
+      const heat = share * (0.2 + 3.2 * Math.max(0, dot(dir, axis(p.vent_lon, p.vent_lat))));
+      const peak = 2898 / p.temperature_k;
+      const resp12 = Math.exp(-0.5 * (Math.log(peak / 12) / 0.65) ** 2);
+      const resp70 = Math.exp(-0.5 * (Math.log(peak / 70) / 0.65) ** 2);
+      mid += heat * resp12;
+      far += heat * resp70;
+    }
+    sumMid += mid;
+    peakMid = Math.max(peakMid, mid);
+    sumFar += far;
+  }
+  const meanMid = sumMid / dirs.length;
+  // Blend mean ecliptic waste heat and worst-case beamed vent lobe
+  const effMid = 0.65 * meanMid + 0.35 * peakMid;
+  const meanFar = sumFar / dirs.length;
+  const exposure_index = Number((1 - Math.exp(-effMid / 0.014)).toFixed(4));
+  const impact_perturbation_mult = Number((1 + 1.2 * exposure_index).toFixed(3));
+  return {
+    dominant_peak_um: totalCap > 0 ? Number((weightedPeak / totalCap).toFixed(2)) : Number((2898 / batches[0]!.plan.temperature_k).toFixed(2)),
+    ecliptic_mid_ir: Number(effMid.toFixed(6)),
+    mean_far_ir: Number(meanFar.toFixed(6)),
+    exposure_index,
+    impact_perturbation_mult,
+  };
+}
+
+/**
+ * Relaxes an unpowered Dyson swarm batch belonging to an extinct civilization
+ * (observed after its extinction light-cone `emissionAge >= t_extinct_yr`) into a
+ * passive orbital blackbody ruin:
+ * - Active heat-pump cooling ceases, so radiator temperature relaxes to passive local
+ *   spherical blackbody equilibrium `T_bb(r, spectral_type)` (clamped to [40, 600] K),
+ *   conserving physical collector cross-section (with slow millennia-scale micrometeorite erosion).
+ * - After >= 15 unmaintained Keplerian orbits, differential orbital shear disperses
+ *   coherent `clump` / `pair` clusters into a uniform `ring` belt.
+ */
+export function relaxBatchToColdRuin(batch: DysonBatch, deadYears: number): DysonBatch {
+  const safeDeadYr = Math.max(0, deadYears);
+  const aliveArea = batchArea(batch);
+  const erosion = Math.exp(-safeDeadYr / 5_000);
+  const targetArea = aliveArea * erosion;
+  const bounds = orbitalThermalBounds(batch.plan.radius_au, batch.spectral_type);
+  const eqTempK = Math.max(40, Math.min(600, Math.round(bounds.t_bb_k)));
+  const lum = stellarLuminosity(batch.spectral_type);
+  const mPanels = targetArea * 20 * batch.plan.radius_au ** 2;
+  const mCooling = (targetArea * 5 * lum) / (eqTempK / 300) ** 4;
+  const totalMass = Math.max(0.1, Math.min(1000, mPanels + mCooling));
+  const share = mPanels + mCooling > 0 ? Math.max(0.01, Math.min(0.99, mCooling / (mPanels + mCooling))) : 0.5;
+  const periodYr = orbitalPeriod(batch.plan, batch.spectral_type);
+  const shearedToRing = safeDeadYr >= 15 * periodYr;
+
+  return {
+    ...batch,
+    plan: {
+      ...batch.plan,
+      mass_t: Number(totalMass.toFixed(3)),
+      radiator_share: Number(share.toFixed(4)),
+      temperature_k: eqTempK,
+      layout: shearedToRing ? 'ring' : batch.plan.layout,
+      // Passive tumbling foil loses active directional heat-pump aiming and vents along its orbital axis
+      vent_lon: batch.plan.pole_lon,
+      vent_lat: batch.plan.pole_lat,
+    },
+  };
+}
+
 // Require three resolved, separated troughs and samples of recovery in between.
 // Report a cadence of measured minima; it may be a harmonic of an orbit.
 export function measuredPeriod(samples: readonly Exposure[]) {
@@ -358,4 +541,59 @@ export function measuredPeriod(samples: readonly Exposure[]) {
   const first = b.sample_year - a.sample_year,
     second = c.sample_year - b.sample_year;
   if (first > 0 && Math.abs(first - second) <= 0.15 * Math.min(first, second)) return (first + second) / 2;
+}
+
+export interface FoldedExposurePoint {
+  sample: Exposure;
+  /** Phase in [0, 1), anchored so the deepest optical minimum sits near phase 0.50. */
+  phase: number;
+  relative_flux: number;
+  relative_sigma: number;
+}
+
+/**
+ * Fold photometry exposures by a trial period `periodYr` (in simulation years),
+ * centering the deepest optical minimum at phase 0.50 and computing trough-vs-continuum SNR.
+ */
+export function foldExposuresByPeriod(samples: readonly Exposure[], periodYr: number): {
+  baseline: number;
+  anchor_source_year: number;
+  trough_snr: number;
+  points: FoldedExposurePoint[];
+} {
+  if (!samples.length || !Number.isFinite(periodYr) || periodYr <= 0) {
+    return { baseline: 1, anchor_source_year: 0, trough_snr: 0, points: [] };
+  }
+  const sortedFlux = samples.map((s) => s.optical).sort((a, b) => a - b);
+  const baseline = sortedFlux[Math.floor(sortedFlux.length * 0.75)] || 1;
+  let deepest = samples[0]!;
+  for (const s of samples) {
+    if (s.optical < deepest.optical) deepest = s;
+  }
+  const anchor_source_year = deepest.source_year;
+  const points: FoldedExposurePoint[] = samples.map((sample) => {
+    const raw = (sample.source_year - anchor_source_year) / periodYr + 0.5;
+    const phase = ((raw % 1) + 1) % 1;
+    return {
+      sample,
+      phase,
+      relative_flux: baseline > 0 ? sample.optical / baseline : 1,
+      relative_sigma: baseline > 0 ? sample.sigma / baseline : 0,
+    };
+  });
+  points.sort((a, b) => a.phase - b.phase);
+
+  const inTrough = points.filter((p) => Math.abs(p.phase - 0.5) <= 0.08);
+  const outTrough = points.filter((p) => Math.abs(p.phase - 0.5) > 0.14);
+  let trough_snr = 0;
+  if (inTrough.length >= 1 && outTrough.length >= 2) {
+    const meanIn = inTrough.reduce((acc, p) => acc + p.relative_flux, 0) / inTrough.length;
+    const meanOut = outTrough.reduce((acc, p) => acc + p.relative_flux, 0) / outTrough.length;
+    const scatterOut = Math.sqrt(
+      outTrough.reduce((acc, p) => acc + (p.relative_flux - meanOut) ** 2, 0) / outTrough.length +
+        (inTrough.reduce((acc, p) => acc + p.relative_sigma, 0) / inTrough.length) ** 2,
+    );
+    trough_snr = scatterOut > 0 ? Math.max(0, (meanOut - meanIn) / scatterOut) : 0;
+  }
+  return { baseline, anchor_source_year, trough_snr, points };
 }

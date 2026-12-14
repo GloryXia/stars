@@ -1,6 +1,21 @@
 import { describe, expect, it } from 'vitest';
-import { LAUNCH_SURVEY, SURVEY_WEIGHT_TOTAL, type SurveySite } from '@stars/contracts';
-import { acceptCommand, createCivilization, createSimulation, fixtureCommand, projectSeat, restoreSimulation, type SimulationState } from './index.js';
+import {
+  LAUNCH_SURVEY,
+  SURVEY_WEIGHT_TOTAL,
+  stellarSystemProfile,
+  surveySystemDividends,
+  type SurveySite,
+} from '@stars/contracts';
+import {
+  acceptCommand,
+  advanceToRealSeconds,
+  createCivilization,
+  createSimulation,
+  fixtureCommand,
+  projectSeat,
+  restoreSimulation,
+  type SimulationState,
+} from './index.js';
 
 import { surveyOutcome } from './exploration.js';
 const SURVEY_SITES = LAUNCH_SURVEY.catalog.sites.map(site => site.id);
@@ -70,5 +85,76 @@ describe('system surveys', () => {
     expect(archive.journal[0]?.finding).toBe('ancient_array');
     expect(archive.journal[1]?.edition).toMatchObject({revision:1,site_name:site.name});
     expect(archive.sites?.some(item => item.id === site.id)).toBe(false);
+  });
+
+  it('computes astrophysical system profiles and boosts station photometry SNR from completed surveys without mutating growth RNG', () => {
+    const gProfile = stellarSystemProfile({ catalog_id: 'A', spectral_type: 'G', local_pos_vec3: [0, 0, 0] });
+    expect(gProfile.teff_k).toBe(5780);
+    expect(gProfile.radius_solar).toBeCloseTo(1.0, 2);
+    expect(gProfile.hz_inner_au).toBeCloseTo(0.95, 2);
+    expect(gProfile.hz_outer_au).toBeCloseTo(1.67, 2);
+    expect(gProfile.snow_line_au).toBeCloseTo(2.7, 2);
+    expect(gProfile.hz_tidally_locked).toBe(false);
+
+    const mProfile = stellarSystemProfile({ catalog_id: 'M-1', spectral_type: 'M', local_pos_vec3: [3.1, -1.2, 0.4] });
+    expect(mProfile.teff_k).toBe(3200);
+    expect(mProfile.hz_outer_au).toBeLessThan(0.4);
+    expect(mProfile.hz_tidally_locked).toBe(true);
+
+    expect(surveySystemDividends([], 'A').observatory_snr_mult).toBe(1);
+    const ruinDiv = surveySystemDividends(
+      [
+        { node_id: 'A', site: 'debris_belt', finding: 'ancient_array', t_analyzed_sim_s: 10 },
+        { node_id: 'A', site: 'ice_ocean', finding: 'single_cells', t_analyzed_sim_s: 20 },
+      ],
+      'A',
+      { catalog_id: 'A', spectral_type: 'G' },
+    );
+    expect(ruinDiv.has_ancient_ruin).toBe(true);
+    expect(ruinDiv.has_biosignature_baseline).toBe(true);
+    expect(ruinDiv.observatory_snr_mult).toBeCloseTo(1.27, 2);
+
+    // Compare station photometry noise sigma with vs. without completed system surveys
+    const unsurveyed = createCivilization({
+      seed: 'survey-snr-check',
+      instability: false,
+      humanReference: true,
+      evolution: { facilities: { observatory: 20 } },
+    });
+    const surveyed = createCivilization({
+      seed: 'survey-snr-check',
+      instability: false,
+      humanReference: true,
+      evolution: { facilities: { observatory: 20 } },
+    });
+    acceptCommand(surveyed, survey(surveyed, 'ice_ocean', 1));
+    acceptCommand(surveyed, survey(surveyed, 'dry_basin', 2));
+
+    const startPlan = {
+      type: 'observe_star' as const,
+      station: 'A',
+      target: 'B',
+      interval_years: 0.1,
+      count: 3,
+      band: 'optical' as const,
+    };
+    acceptCommand(unsurveyed, {
+      ...fixtureCommand(),
+      base_view_version: unsurveyed.view_version,
+      command_id: '019a8700-0000-7000-8000-000000000091',
+      action: startPlan,
+    });
+    acceptCommand(surveyed, {
+      ...fixtureCommand(),
+      base_view_version: surveyed.view_version,
+      command_id: '019a8700-0000-7000-8000-000000000091',
+      action: startPlan,
+    });
+    advanceToRealSeconds(unsurveyed, 60);
+    advanceToRealSeconds(surveyed, 60);
+
+    const sigmaBase = projectSeat(unsurveyed)['self.dyson']!.samples[0]!.sigma;
+    const sigmaCalibrated = projectSeat(surveyed)['self.dyson']!.samples[0]!.sigma;
+    expect(sigmaCalibrated).toBeLessThan(sigmaBase * 0.9);
   });
 });

@@ -11,6 +11,8 @@ import {
   kardashevFromWatts,
   lorentzGamma,
   mainSequenceEvolution,
+  orbitalSwarmLedger,
+  propellantPerLyOf,
   resolvePropulsionTier,
   swarmOutput,
   type CrisesRelease,
@@ -79,8 +81,13 @@ describe('Milky Way scientific ground-truth calibration & extended astrophysical
       },
     };
     const out = swarmOutput([batch]);
+    const ledger = orbitalSwarmLedger([batch]);
     expect(out.power_w).toBeCloseTo(out.capture * SOLAR_LUMINOSITY_W, -10);
     expect(out.power_w).toBeGreaterThan(1e24);
+    expect(ledger.seed_kits_t).toBe(20);
+    expect(ledger.collector_area_km2).toBeGreaterThan(1e14);
+    expect(ledger.insitu_mass_mt).toBeGreaterThan(1e9);
+    expect(ledger.orbital_k).toBeCloseTo(kardashevFromWatts(out.power_w)!, 6);
     expect(kardashevFromWatts(SOLAR_LUMINOSITY_W)!).toBeCloseTo(2.058, 2);
   });
 
@@ -232,21 +239,65 @@ describe('Milky Way scientific ground-truth calibration & extended astrophysical
       edition: { revision: 1 },
     });
 
-    // Sublight propulsion paradigm unlocks laser_sail (0.22c) at space=35, energy=25 (strictly < c)
+    // Sublight propulsion ladder: capability lookup yields laser_sail (0.22c) at space=35, energy=25,
+    // while actual dispatch without an active Dyson swarm falls back to icf_fusion (0.15c, 11.5 t/ly > 10 t/ly).
     const tier = resolvePropulsionTier(35, 25);
     expect(tier.id).toBe('laser_sail');
     expect(tier.speed_c).toBe(0.22);
     expect(lorentzGamma(tier.speed_c)).toBeGreaterThan(1.02);
     expect(gmcErosionMultiplier(0.004, 150)).toBeCloseTo(1.6, 5);
 
-    // Dispatched expedition uses unlocked 0.22c speed_c cleanly
+    const fusion010 = resolvePropulsionTier(0, 0);
+    const icf015 = resolvePropulsionTier(20, 15);
+    const torch035 = resolvePropulsionTier(80, 60);
+    expect(propellantPerLyOf(icf015)).toBeGreaterThan(propellantPerLyOf(fusion010));
+    expect(propellantPerLyOf(torch035)).toBeGreaterThan(propellantPerLyOf(icf015));
+
+    // Without Dyson swarm online, dispatch falls back to onboard icf_fusion (0.15c, 46t consumables for 4 ly)
+    expect(resolvePropulsionTier(35, 25, undefined, 0).id).toBe('icf_fusion');
+    acceptCommand(state, {
+      ...fixtureCommand(state.context),
+      command_id: '019a8700-0000-7000-8000-000000000776',
+      base_view_version: state.view_version,
+      action: { type: 'dispatch_expedition', target_node_id: 'B' },
+    });
+    expect(state.expeditions.at(-1)!.route.speed_c).toBe(0.15);
+    // Initial 60t stock minus 4t planetary_thermal_overshoot repair parts = 56t; minus 4 ly * 11.5 t/ly = 10t payload!
+    expect(state.expeditions.at(-1)!.route.payload_t).toBeCloseTo(56 - 4 * 11.5, 5);
+
+    // Once an active Dyson batch is online in orbit, beamed laser_sail (0.22c, 7.5 t/ly) engages
+    // and energy_balance exposes orbital_intercepted_w alongside planetary grid generated_w!
+    state.evolution.home_freight.stock = 100;
+    state.evolution.swarm.batches.push({
+      host: 'A',
+      spectral_type: 'G',
+      online_year: 0,
+      plan: {
+        mass_t: 15,
+        radius_au: 1,
+        pole_lon: 0,
+        pole_lat: 90,
+        phase_deg: 0,
+        layout: 'pair',
+        radiator_share: 0.25,
+        temperature_k: 300,
+        vent_lon: 0,
+        vent_lat: 0,
+      },
+    });
+    const withSwarmView = projectSeat(state);
+    expect(withSwarmView['self.telemetry'].energy_balance.orbital_intercepted_w).toBeCloseTo(
+      withSwarmView['self.dyson']!.intercepted_w!,
+      -10,
+    );
     acceptCommand(state, {
       ...fixtureCommand(state.context),
       command_id: '019a8700-0000-7000-8000-000000000777',
       base_view_version: state.view_version,
-      action: { type: 'dispatch_expedition', target_node_id: 'B' },
+      action: { type: 'dispatch_expedition', target_node_id: 'C' },
     });
     expect(state.expeditions.at(-1)!.route.speed_c).toBe(0.22);
+    expect(state.expeditions.at(-1)!.route.payload_t).toBeCloseTo(100 - 4.5 * 7.5, 5);
   });
 
   it('couples GMC habitat_load_mult into live habitat wattage, simulates autonomous branch speciation & radio wavefronts, and enforces Gough MS evolution & crustal reserve limits', () => {

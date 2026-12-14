@@ -8,6 +8,7 @@ import {
   expeditionRisk,
   permitsFollowup,
   knownStationProgress,
+  propellantPerLyOf,
   resolvePropulsionTier,
   lorentzGamma,
   gmcErosionMultiplier,
@@ -85,10 +86,18 @@ export function expeditionRoute(
   const target = catalog.find(star => star.catalog_id === targetId);
   if (!core || !target) return;
   const activeIds = network.nodes.filter(node => node.last_confirmed_status === 'confirmed').map(node => node.node_id);
-  const propulsion = resolvePropulsionTier(
+  const dysonW = view['self.dyson']?.intercepted_w ?? telemetry.energy_balance.orbital_intercepted_w ?? 0;
+  const unlockedWithoutDyson = resolvePropulsionTier(
     telemetry.capability_points.space,
     telemetry.capability_points.energy,
   );
+  const propulsion = resolvePropulsionTier(
+    telemetry.capability_points.space,
+    telemetry.capability_points.energy,
+    undefined,
+    dysonW,
+  );
+  const laserSailNeedsDyson = unlockedWithoutDyson.speed_c > propulsion.speed_c;
   const gmcExt = (view['hazards.state'].active_regimes ?? []).reduce(
     (sum, r) => sum + r.extinction_delta_per_ly,
     0,
@@ -103,7 +112,13 @@ export function expeditionRoute(
       network.freight_draws,
       view.t_sim_s,
       network.home_freight.stock,
-      { requestedPayload, remainders: network.freight_remainders, coreId, speedC: propulsion.speed_c },
+      {
+        requestedPayload,
+        remainders: network.freight_remainders,
+        coreId,
+        speedC: propulsion.speed_c,
+        propellantPerLyT: propellantPerLyOf(propulsion),
+      },
     );
   const origin = freight?.origin ?? nearestExpeditionOrigin(catalog, target, activeIds);
   if (!origin) return;
@@ -121,6 +136,7 @@ export function expeditionRoute(
     load: freight?.load,
     distanceLy: timing.distanceLy,
     propulsion,
+    laserSailNeedsDyson,
     speedC: propulsion.speed_c,
     lorentzGamma: lorentzGamma(propulsion.speed_c),
     gmcErosionMult: gmcErosionMultiplier(gmcExt),

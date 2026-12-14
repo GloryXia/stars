@@ -24,6 +24,7 @@ import {
   workingSeconds,
   dysonOrderSchema,
   dysonBatchSchema,
+  kardashevFromWatts,
   orbitalThermalBounds,
   swarmOutput,
   type CivilizationCapability,
@@ -94,6 +95,7 @@ export const evolutionStateSchema = z.object({
     at_ms: integer,
     stock: nonnegative,
   }).strict(),
+  defense_magazine_t: nonnegative.optional(),
   capability_points: capabilityPointsSchema,
   birth_k: z.number().finite().min(MIN_START_K).max(2).optional(),
   inputs: evolutionInputsSchema,
@@ -187,6 +189,13 @@ export function createEvolution(anchorSimMs = 0, options: EvolutionOptions = {})
 
 export function swarmPower(state: EvolutionState): number {
   return state.swarm.power;
+}
+
+export function activeSwarmPowerW(state: EvolutionState): number {
+  if (state.halted_sim_ms !== null) return 0;
+  return swarmOutput(
+    state.swarm.batches.filter(b => b.host === state.swarm.host && b.end_year === undefined),
+  ).power_w;
 }
 
 function updateSwarmPower(state: EvolutionState): void {
@@ -287,6 +296,7 @@ function energyBalance(state: EvolutionState, now: number) {
   const unit = wattsPerUnit(state);
   const unitWh = unit * (SIM_SECONDS_PER_YEAR / 3600);
   const rating = storageRating(state.home_facilities.energy_storage.installed_t);
+  const orbitalW = activeSwarmPowerW(state);
   return {
     generated_w: rates.generated * unit,
     production_w: rates.production * unit,
@@ -295,6 +305,10 @@ function energyBalance(state: EvolutionState, now: number) {
     unused_w: rates.unused * unit,
     stored_wh: storedEnergy(state, now) * unitWh,
     capacity_wh: rating.capacity * unitWh,
+    ...(orbitalW > 0 && {
+      orbital_intercepted_w: orbitalW,
+      orbital_k_value: kardashevFromWatts(orbitalW),
+    }),
     ...(state.habitat && state.halted_sim_ms === null && {
       habitat: {
         residents: state.habitat.residents,
@@ -338,13 +352,78 @@ export function currentObservatoryTier(state: EvolutionState): 0 | 1 | 2 | 3 | 4
   );
 }
 
-export function canDeflectImpacts(state: EvolutionState): boolean {
+export function hasDeflectionHardware(state: EvolutionState): boolean {
   const minT = activeMechanics().construction.instrument_reference_t;
   return (
     currentObservatoryTier(state) >= 1 &&
     hasPlanetaryDefense(state.home_facilities.planetary_defense.installed_t, minT) &&
     observationPowerFraction(state) > 0
   );
+}
+
+export function deflectionCostStatus(state: EvolutionState, now = state.home_freight.at_ms) {
+  const cfg = activeHazardsConfig().impact;
+  const baseT = cfg.interceptor_cost_t ?? 8;
+  const magazineT = state.defense_magazine_t ?? 0;
+  const current_stock_t = homeFreight(state, now).stock;
+  if (magazineT >= baseT) {
+    return {
+      required_stock_t: 0,
+      discharge_py: 0,
+      magazine_used_t: baseT,
+      current_stock_t,
+      shortage_t: 0,
+    };
+  }
+  const remBaseT = Math.max(0, baseT - magazineT);
+  const pulsePy = cfg.pulse_storage_discount_py ?? 0.4;
+  const storedPy = storedEnergy(state, now);
+  const usePulse = pulsePy > 0 && storedPy + 1e-9 >= pulsePy;
+  const required_stock_t = usePulse ? remBaseT * 0.5 : remBaseT;
+  const discharge_py = usePulse ? pulsePy : 0;
+  const shortage_t = Math.max(0, required_stock_t - current_stock_t);
+  return {
+    required_stock_t,
+    discharge_py,
+    magazine_used_t: magazineT,
+    current_stock_t,
+    shortage_t,
+  };
+}
+
+export function canDeflectImpacts(state: EvolutionState, now = state.home_freight.at_ms): boolean {
+  return hasDeflectionHardware(state) && deflectionCostStatus(state, now).shortage_t <= 1e-9;
+}
+
+export function consumeDeflectionResources(
+  state: EvolutionState,
+  now: number,
+  confirmedStars = state.growth?.confirmed_stars ?? 1,
+): { freight_spent_t: number; storage_spent_py: number; used_magazine: boolean } {
+  const cost = deflectionCostStatus(state, now);
+  if (cost.shortage_t > 1e-9) {
+    throw new SimError('INSUFFICIENT_DEFENSE_STOCK', 409);
+  }
+  commitHomeFreight(state, now);
+  commitStorage(state, now);
+  const used_magazine = cost.magazine_used_t > 0;
+  if (cost.magazine_used_t > 0) {
+    const remMag = Math.max(0, (state.defense_magazine_t ?? 0) - cost.magazine_used_t);
+    if (remMag > 1e-9) state.defense_magazine_t = remMag;
+    else delete state.defense_magazine_t;
+  }
+  if (cost.required_stock_t > 0) {
+    state.home_freight.stock = Math.max(0, state.home_freight.stock - cost.required_stock_t);
+  }
+  if (cost.discharge_py > 0) {
+    state.storage.stored = Math.max(0, state.storage.stored - cost.discharge_py);
+  }
+  settleEvolution(state, now, confirmedStars);
+  return {
+    freight_spent_t: Number((cost.required_stock_t + cost.magazine_used_t).toFixed(3)),
+    storage_spent_py: Number(cost.discharge_py.toFixed(3)),
+    used_magazine,
+  };
 }
 
 function gridRepairRate(state: EvolutionState): number {
@@ -441,9 +520,16 @@ export function interruptHomeGrid(
   const recovery = activeHazardsConfig().recovery;
   const requiredParts = override?.requiredPartsT ?? recovery.grid_parts_per_impact_t;
   const baseRepairYears = override?.baseRepairYears ?? recovery.base_repair_years;
-  const fromDepot = Math.min(requiredParts, state.home_freight.stock);
+  const fromMagazine = Math.min(requiredParts, state.defense_magazine_t ?? 0);
+  if (fromMagazine > 0) {
+    const remMag = Math.max(0, (state.defense_magazine_t ?? 0) - fromMagazine);
+    if (remMag > 1e-9) state.defense_magazine_t = remMag;
+    else delete state.defense_magazine_t;
+  }
+  const afterMag = requiredParts - fromMagazine;
+  const fromDepot = Math.min(afterMag, state.home_freight.stock);
   state.home_freight.stock -= fromDepot;
-  const missingParts = requiredParts - fromDepot;
+  const missingParts = afterMag - fromDepot;
   const extraWorkMs = missingParts * recovery.rebuild_years_per_t * YEAR_MS;
 
   state.grid_repair = {
@@ -913,7 +999,7 @@ export function projectEvolution(state: EvolutionState, now: number, confirmedSt
 
   return {
     observatory_tier: currentObservatoryTier(state),
-    can_deflect: canDeflectImpacts(state),
+    can_deflect: canDeflectImpacts(state, effectiveNow),
     home_grid: {
       independent_capacity: islandPowerCapacity(
         state.home_facilities.island_power.installed_t,

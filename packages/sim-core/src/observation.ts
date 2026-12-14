@@ -6,6 +6,7 @@ import {
   observationSchema,
   peerSignalSchema,
   type CatalogStar,
+  type EchoReplyKind,
   type PeerSignal,
   type PhenomenonEdition,
 } from '@stars/contracts';
@@ -224,8 +225,15 @@ export interface RemoteStationCandidate {
   synchronized: boolean;
 }
 
+export interface ObservationEchoLock {
+  arrive_sim_ms: number;
+  outcome?: EchoReplyKind | 'silent';
+  message?: string;
+  reply_payload?: string;
+}
+
 export interface ObservationExtras {
-  echoLocks?: Record<string, { arrive_sim_ms: number; message?: string }>;
+  echoLocks?: Record<string, ObservationEchoLock>;
   extraSources?: readonly WaveSource[];
   /** Additional ISM EM extinction (e.g. during Giant Molecular Cloud passage). */
   extraExtinctionPerLy?: number;
@@ -355,7 +363,11 @@ export function projectWavefronts(
     }
 
     const echo = extras.echoLocks?.[source.source_id];
-    const hasEcho = !!echo && echo.arrive_sim_ms <= effectiveMs;
+    const echoReplyKind: EchoReplyKind | undefined =
+      echo && echo.arrive_sim_ms <= effectiveMs && echo.outcome !== 'silent'
+        ? (echo.outcome ?? 'civilization_reply')
+        : undefined;
+    const hasEcho = echoReplyKind !== undefined;
     const bPerp = maxTransverse > 0 ? Math.max(0.01, maxTransverse) : 0.01;
     const baselineBoost = maxTransverse > 0 ? 1 + BETA_BASELINE[obsLevel]! * Math.log(Math.max(1, bPerp / 0.01)) : 1;
     const echoBoost = hasEcho ? Math.max(3.5, 5.2 / Math.max(0.1, primary.snr * baselineBoost)) : 1;
@@ -379,11 +391,19 @@ export function projectWavefronts(
       continue;
     }
     const posSigma = maxTransverse >= 0.1 ? distance * (distance / maxTransverse) * sigma : Infinity;
-    const decodedMsg = (hasEcho && echo.message) ? echo.message : source.peer_signal?.message;
+    const decodedMsg = hasEcho ? (echo?.reply_payload ?? echo?.message) : source.peer_signal?.message;
     const pingField = decodedMsg ? { ping_payload: decodedMsg } : {};
+    const echoField = echoReplyKind ? { echo_kind: echoReplyKind } : {};
     if (posSigma < distance * 0.5 || hasEcho) {
-      const evidence = posSigma < distance * 0.5 ? 'parallax' : 'two_way_echo';
-      const finalPosSigma = posSigma < distance * 0.5 ? posSigma : 0.02;
+      const evidence =
+        posSigma < distance * 0.5
+          ? 'parallax'
+          : echoReplyKind === 'transponder_echo'
+            ? 'transponder_echo'
+            : echoReplyKind === 'radar_reflection'
+              ? 'radar_reflection'
+              : 'two_way_echo';
+      const finalPosSigma = posSigma < distance * 0.5 ? posSigma : echoReplyKind === 'radar_reflection' ? 0.01 : 0.02;
       results.push(observationSchema.parse({
         kind: 'ranged',
         event_id: source.source_id,
@@ -396,6 +416,7 @@ export function projectWavefronts(
         dir_sigma_rad: sigma,
         local_dir_vec3: dir,
         ...pingField,
+        ...echoField,
         ranging_evidence: evidence,
         local_pos_vec3: source.local_pos_vec3,
         target_node_id: source.source_id,
@@ -417,6 +438,7 @@ export function projectWavefronts(
         dir_sigma_rad: sigma,
         local_dir_vec3: dir,
         ...pingField,
+        ...echoField,
         ...(source.phenomenon_edition ? { phenomenon_edition: source.phenomenon_edition } : {}),
         ...(source.peer_signal ? { peer_signal: source.peer_signal } : {}),
       }));

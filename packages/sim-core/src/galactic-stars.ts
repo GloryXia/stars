@@ -166,7 +166,8 @@ function buildCellStar(
       const s = uniform(rng);
       // Real transmission spectroscopy surveys (e.g. JWST) favor smaller K/M hosts and rocky super-Earths.
       spectral_type = s < 0.45 ? 'M' : s < 0.85 ? 'K' : 'G';
-      clue = 'transit_candidate';
+      // Coarse broadband screening cannot distinguish planetary transits from cometary dust occultations upfront.
+      clue = hashSeed('clue:' + catalog_id) % 2 === 0 ? 'transit_candidate' : 'optical_dip';
       luminosity_solar = stellarLuminosity(spectral_type);
       // Transit candidates are surfaced by the screening pipeline specifically because their
       // orbital plane is edge-on to the observer's sightline (normal orthogonal to star -> observer).
@@ -201,7 +202,8 @@ function buildCellStar(
       nature = 'dust_mimic';
       const s = uniform(rng);
       spectral_type = s < 0.4 ? 'K' : s < 0.78 ? 'G' : 'F';
-      clue = uniform(rng) < 0.55 ? 'optical_dip' : 'ir_excess';
+      const clueRoll = uniform(rng);
+      clue = clueRoll < 0.38 ? 'transit_candidate' : clueRoll < 0.72 ? 'optical_dip' : 'ir_excess';
       luminosity_solar = stellarLuminosity(spectral_type);
       dust_clumps = [
         { period_yr: 0.43 + 0.75 * uniform(rng), phase: uniform(rng), half_width: 0.06 + 0.06 * uniform(rng), optical_depth: 0.06 + 0.09 * uniform(rng) },
@@ -229,7 +231,7 @@ function buildCellStar(
     } else {
       nature = 'luminous_variable';
       spectral_type = uniform(rng) < 0.5 ? 'B' : 'A';
-      clue = 'luminous_variable';
+      clue = hashSeed('clue:' + catalog_id) % 3 === 0 ? 'optical_dip' : 'luminous_variable';
       luminosity_solar = spectral_type === 'B' ? 600 + 2_200 * uniform(rng) : 45 + 160 * uniform(rng);
       pulsation_modes = [
         { period_yr: 0.08 + 0.35 * uniform(rng), phase: uniform(rng), amplitude: 0.035 + 0.045 * uniform(rng) },
@@ -242,7 +244,7 @@ function buildCellStar(
       nature = 'luminous_variable';
       const s = uniform(rng);
       spectral_type = s < 0.45 ? 'O' : s < 0.8 ? 'B' : 'M';
-      clue = 'luminous_variable';
+      clue = hashSeed('clue:' + catalog_id) % 3 === 0 ? 'optical_dip' : 'luminous_variable';
       luminosity_solar =
         spectral_type === 'O'
           ? 40_000 + 90_000 * uniform(rng)

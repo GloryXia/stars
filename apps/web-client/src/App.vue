@@ -12,11 +12,29 @@ import {
 import { applyTranslationOverrides, detectLocale, saveLocale, translate, type TranslationKey } from '@stars/i18n';
 import type { MapMode, ObservatoryEvent } from './presentation.js';
 import { ObservatoryAudio } from './audio.js';
-import { gameTransport, readJson, uuidv7 } from './transport.js';
+import {
+  LOCAL_SEAT_TOKEN,
+  gameTransport,
+  hasLocalCivilizationSave,
+  readJson,
+  readLocalPredecessorMission,
+  resetLocalCivilization,
+  submitLocalPredecessorDecision,
+  uuidv7,
+} from './transport.js';
+import type {
+  PredecessorDecision,
+  PredecessorEvaluation,
+  PredecessorScenario,
+} from './predecessor-mission.js';
 import AccountPanel from './AccountPanel.vue';
+import FirstObservationModal from './FirstObservationModal.vue';
+import LightLetterShareModal from './LightLetterShareModal.vue';
+import type { ShareableLightLetter } from './light-letter-card.js';
 import ObservatoryPanel from './ObservatoryPanel.vue';
 import SeatPanel from './SeatPanel.vue';
 import DysonPanel from './DysonPanel.vue';
+import SpacetimeDiagramPanel from './SpacetimeDiagramPanel.vue';
 import ConstructionPanel from './ConstructionPanel.vue';
 import SurveyPanel from './SurveyPanel.vue';
 import HazardPanel from './HazardPanel.vue';
@@ -93,6 +111,7 @@ const languageOptions: readonly UiSelectOption<'zh-CN' | 'en'>[] = [
 ];
 const viewModeOptions = computed<UiSegmentOption<MapMode>[]>(() => [
   { value: 'bubble', label: t('bubble'), id: 'bubble' },
+  { value: 'system', label: t('systemView'), id: 'system-view' },
   { value: 'celestial', label: t('celestial'), id: 'celestial' },
 ]);
 
@@ -119,7 +138,10 @@ const state = shallowRef(session.state);
 const unsubscribe = session.subscribe(() => { state.value = session.state; });
 
 const connected = computed(() => state.value.status === 'connected');
-const isRemoteOnline = computed(() => connected.value);
+const sessionOrigin = ref<'none' | 'local' | 'server' | 'dev'>('none');
+const isLocalSeat = computed(() => connected.value && sessionOrigin.value === 'local');
+const isRemoteOnline = computed(() => connected.value && (sessionOrigin.value === 'server' || sessionOrigin.value === 'dev'));
+const hasLocalSave = ref(false);
 const connecting = computed(() => state.value.status === 'connecting');
 const authBusy = ref(false);
 const blocked = computed(() => state.value.busy || state.value.pending || authBusy.value);
@@ -140,8 +162,16 @@ const accountLabel = computed(() => {
       || accountProfile.value?.email
       || t('onlineSeat');
   }
+  if (isLocalSeat.value) return `${t('localSandbox')} · ${t('accountSignInAction')}`;
   return t('accountSignInAction');
 });
+
+// 5-Minute Predecessor Light-Curve Prediction Mission State
+const firstObsOpen = ref(false);
+const firstObsScenario = shallowRef<PredecessorScenario>();
+const firstObsDone = ref(false);
+const firstObsEvaluation = shallowRef<PredecessorEvaluation>();
+const sharedLightLetter = shallowRef<ShareableLightLetter | null>(null);
 
 // Viewport & HUD state
 const mapMode = ref<MapMode>('bubble');
@@ -207,8 +237,11 @@ const warpEntry = ref(detectedWarpEntry && !reducedMotion.value);
 const warpHudHidden = ref(warpEntry.value);
 let warpHudTimer: number | undefined;
 
-// Loading quote veil (§11.3) — shows one calm serif quote while 3D initializes (skipped seamlessly on warp entry)
-const LOGIN_REDIRECT_PATH = import.meta.env.VITE_LOGIN_PATH || (import.meta.env.BASE_URL !== '/' ? '/login/' : '');
+// Loading quote veil (§11.3) — zero-signup local guest play is open by default unless VITE_FORCE_LOGIN='true'
+const LOGIN_REDIRECT_PATH =
+  import.meta.env.VITE_FORCE_LOGIN === 'true'
+    ? (import.meta.env.VITE_LOGIN_PATH || '/login/')
+    : '';
 const authGateReady = ref(!LOGIN_REDIRECT_PATH);
 const loadingQuotes: readonly TranslationKey[] = ['quote1', 'quote2', 'quote3', 'quote4', 'quote5', 'quote6'];
 const loadingQuoteKey = ref<TranslationKey>(loadingQuotes[Math.floor(Math.random() * loadingQuotes.length)] ?? 'quote1');
@@ -383,7 +416,7 @@ watch(stargaze, enabled => {
 const activeMenu = ref<PrimaryMenu | null>(typeof window !== 'undefined' && window.innerWidth <= 860 ? null : 'works');
 watch(activeMenu, () => { drawerExpanded.value = false; });
 const networkTab = ref<'expedition' | 'survey'>('expedition');
-const observatoryTab = ref<'sky' | 'progress'>('sky');
+const observatoryTab = ref<'sky' | 'spacetime' | 'progress'>('sky');
 const worksTab = ref<'queue' | 'capabilities' | 'swarm'>('queue');
 const defenseTab = ref<'hazards' | 'stability'>('hazards');
 const systemTab = ref<'display' | 'account' | 'replay'>('display');
@@ -566,13 +599,28 @@ const onboardingSteps = computed(() => {
   const hasSurvey = v['self.exploration'].journal.length >= 1;
   const hasTwoWorlds = tel.n_worlds >= 2;
   const hasExpedition = net.active_expeditions.length >= 1 || net.nodes.some(n => n.node_id !== core);
-  return [
+  const steps = [
+    ...(isLocalSeat.value && firstObsScenario.value
+      ? [
+          {
+            id: 'predict',
+            done: firstObsDone.value,
+            title: t('onboardingStepPredictTitle'),
+            desc: t('onboardingStepPredictDesc'),
+            cta: t('onboardingStepPredictCta'),
+            action: () => {
+              firstObsOpen.value = true;
+            },
+          },
+        ]
+      : []),
+    { id: 'survey', done: hasSurvey, title: t('onboardingStepSurveyTitle'), desc: t('onboardingStepSurveyDesc'), cta: t('onboardingStepSurveyCta'), action: () => jumpTo('network', 'survey') },
     { id: 'obs', done: hasObs, title: t('onboardingStepObsTitle'), desc: t('onboardingStepObsDesc'), cta: t('onboardingStepObsCta'), action: () => jumpTo('works', 'queue') },
     { id: 'discover', done: hasNeighbor, title: t('onboardingStepDiscoverTitle'), desc: t('onboardingStepDiscoverDesc'), cta: t('onboardingStepDiscoverCta'), action: () => jumpTo('network', 'expedition') },
-    { id: 'survey', done: hasSurvey, title: t('onboardingStepSurveyTitle'), desc: t('onboardingStepSurveyDesc'), cta: t('onboardingStepSurveyCta'), action: () => jumpTo('network', 'survey') },
     { id: 'world', done: hasTwoWorlds, title: t('onboardingStepWorldTitle'), desc: t('onboardingStepWorldDesc'), cta: t('onboardingStepWorldCta'), action: () => jumpTo('works', 'queue') },
     { id: 'expedition', done: hasExpedition, title: t('onboardingStepExpTitle'), desc: t('onboardingStepExpDesc'), cta: t('onboardingStepExpCta'), action: () => jumpTo('network', 'expedition') },
   ];
+  return steps;
 });
 
 const onboardingDoneCount = computed(() => onboardingSteps.value.filter(s => s.done).length);
@@ -735,7 +783,7 @@ function jumpTo(menu: PrimaryMenu, sub?: string) {
   stargaze.value = false;
   activeMenu.value = menu;
   if (menu === 'network' && (sub === 'expedition' || sub === 'survey')) networkTab.value = sub;
-  if (menu === 'observatory' && (sub === 'sky' || sub === 'progress')) observatoryTab.value = sub;
+  if (menu === 'observatory' && (sub === 'sky' || sub === 'spacetime' || sub === 'progress')) observatoryTab.value = sub;
   if (menu === 'works' && (sub === 'queue' || sub === 'capabilities' || sub === 'swarm')) worksTab.value = sub;
   if (menu === 'defense' && (sub === 'hazards' || sub === 'stability')) defenseTab.value = sub;
   if (menu === 'system' && (sub === 'display' || sub === 'account' || sub === 'replay')) systemTab.value = sub;
@@ -832,19 +880,87 @@ async function fetchAccountProfile() {
   }
 }
 
+async function refreshLocalSaveFlag() {
+  hasLocalSave.value = await hasLocalCivilizationSave();
+}
+
+async function syncPredecessorMission(autoOpenIfFresh = false) {
+  if (!isLocalSeat.value) {
+    firstObsOpen.value = false;
+    return;
+  }
+  const { scenario, record } = await readLocalPredecessorMission();
+  firstObsScenario.value = scenario;
+  firstObsDone.value = record.completed;
+  if (!record.completed) {
+    firstObsEvaluation.value = undefined;
+  }
+  if (autoOpenIfFresh && scenario && !record.completed && !inReplayModule.value) {
+    firstObsOpen.value = true;
+  }
+}
+
+async function onSubmitFirstObs(decision: PredecessorDecision) {
+  audio.unlockIfEnabled();
+  const ev = await submitLocalPredecessorDecision(decision);
+  if (!ev) return;
+  audio.playArrival();
+  firstObsEvaluation.value = ev;
+  firstObsDone.value = true;
+  await session.refresh();
+  await refreshLocalSaveFlag();
+  if (firstObsScenario.value) {
+    selected.value = firstObsScenario.value.target.catalog_id;
+  }
+}
+
+function onFirstObsOpenRegister() {
+  firstObsOpen.value = false;
+  jumpTo('system', 'account');
+}
+
+async function connectLocalSeat(autoOpenMission = true) {
+  if (connecting.value || blocked.value) return;
+  accepted.value = false;
+  if (await session.connect(LOCAL_SEAT_TOKEN)) {
+    sessionOrigin.value = 'local';
+    account.value = false;
+    accountProfile.value = undefined;
+    selected.value = undefined;
+    await refreshLocalSaveFlag();
+    await syncPredecessorMission(autoOpenMission);
+  }
+}
+
+async function onResetLocalSeat() {
+  if (connecting.value || blocked.value) return;
+  session.disconnect();
+  await resetLocalCivilization();
+  firstObsEvaluation.value = undefined;
+  await connectLocalSeat(true);
+}
+
+async function onLocalSeatImported() {
+  await session.refresh();
+  await refreshLocalSaveFlag();
+}
+
 async function connectDev(devToken: string) {
   if (connecting.value || blocked.value) return;
   accepted.value = false;
   if (await session.connect(devToken)) {
+    sessionOrigin.value = 'dev';
     selected.value = undefined;
   }
 }
 
 async function disconnect() {
   if (!session.disconnect()) return;
+  sessionOrigin.value = 'none';
   account.value = false;
   accountProfile.value = undefined;
   selected.value = undefined;
+  await connectLocalSeat(false);
   jumpTo('system', 'account');
 }
 
@@ -856,9 +972,12 @@ async function onAuthenticated(profile?: AccountProfile) {
     const ok = await session.connect();
     account.value = ok;
     if (ok) {
+      sessionOrigin.value = 'server';
+      firstObsOpen.value = false;
       selected.value = undefined;
       accountProfile.value = profile;
       if (!profile) await fetchAccountProfile();
+      await refreshLocalSaveFlag();
     }
   } finally {
     authBusy.value = false;
@@ -906,6 +1025,7 @@ async function bootstrapSession() {
     window.history.replaceState(null, '', page.href);
     jumpTo('system', 'account');
   }
+  await refreshLocalSaveFlag();
   try {
     const options = await readJson('/api/auth/options') as {
       google?: boolean;
@@ -924,6 +1044,7 @@ async function bootstrapSession() {
     if ((googleEnabled.value || passwordEnabled.value) && options?.resume === true) {
       account.value = await session.connect();
       if (account.value) {
+        sessionOrigin.value = 'server';
         selected.value = undefined;
         await fetchAccountProfile();
         authGateReady.value = true;
@@ -941,7 +1062,7 @@ async function bootstrapSession() {
     }
   }
   authGateReady.value = true;
-  jumpTo('system', 'account');
+  await connectLocalSeat(!shouldOpenAccount);
 }
 
 async function signIn() {
@@ -1386,6 +1507,8 @@ onUnmounted(() => {
               :route="route"
               @select="selectStar"
               @dispatch="dispatch"
+              @wager="(exp_id, choice) => send({ type: 'commit_blackout_wager', exp_id, choice })"
+              @share-light-letter="sharedLightLetter = $event"
               @go-observatory="jumpTo('works', 'queue')"
               @go-survey="jumpTo('network', 'survey')"
             />
@@ -1400,6 +1523,7 @@ onUnmounted(() => {
                 :locale="locale"
                 :exploration="view['self.exploration']"
                 :node-id="surveyNode"
+                :star="visibleCatalog.find((entry) => entry.catalog_id === surveyNode)"
                 :writable="writable"
                 :t="t"
                 @analyze="(node_id, site) => send({ type: 'analyze_survey', node_id, site, survey_revision: view?.['self.exploration']?.revision })"
@@ -1416,10 +1540,21 @@ onUnmounted(() => {
         <template v-else-if="activeMenu === 'observatory'">
           <div class="drawer-subtabs" role="tablist">
             <button type="button" role="tab" :aria-selected="observatoryTab === 'sky'" @click="observatoryTab = 'sky'">{{ t('tabSky') }}</button>
+            <button type="button" role="tab" :aria-selected="observatoryTab === 'spacetime'" @click="observatoryTab = 'spacetime'">{{ t('tabSpacetime') }}</button>
             <button type="button" role="tab" :aria-selected="observatoryTab === 'progress'" @click="observatoryTab = 'progress'">{{ t('tabProgress') }}</button>
           </div>
           <div class="drawer-body">
             <DysonPanel v-if="observatoryTab === 'sky' && view" mode="observe" :locale="locale" :key="constructionKey" :catalog="visibleCatalog" :view="view" :writable="writable" :send="send" :t="t"/>
+            <SpacetimeDiagramPanel
+              v-else-if="observatoryTab === 'spacetime'"
+              :view="view"
+              :catalog="visibleCatalog"
+              :now-sim="nowSim"
+              :reduced-motion="reducedMotion"
+              :locale="locale"
+              :t="t"
+              @select-star="selectStar"
+            />
             <div v-else class="hud-section">
               <div class="subblock journey-card">
                 <span class="subblock-title">{{ t('nextObjective') }}</span>
@@ -1537,6 +1672,8 @@ onUnmounted(() => {
               :account="account"
               :profile="accountProfile"
               :is-remote-online="isRemoteOnline"
+              :is-local-seat="isLocalSeat"
+              :has-local-save="hasLocalSave"
               :connecting="connecting"
               :blocked="blocked"
               :google-enabled="googleEnabled"
@@ -1551,6 +1688,8 @@ onUnmounted(() => {
               :t="t"
               @authenticated="onAuthenticated"
               @profile-updated="profile => { accountProfile = profile; }"
+              @local-imported="onLocalSeatImported"
+              @reset-local="onResetLocalSeat"
               @sign-in-google="signIn"
               @link-google="linkGoogle"
               @sign-out="signOut"
@@ -1614,7 +1753,7 @@ onUnmounted(() => {
     <!-- Bottom-Center Light-Cone Causality Arc / 5-Slot Build Queue Axis (§9.2) -->
     <div v-if="!stargaze && connected" class="causality-dock">
       <div v-if="activeCausality" class="causality-arc" role="button" tabindex="0"
-        @click="jumpTo('network', 'expedition')" @keydown.enter="jumpTo('network', 'expedition')">
+        @click="jumpTo('observatory', 'spacetime')" @keydown.enter="jumpTo('observatory', 'spacetime')">
         <svg class="arc-svg" viewBox="0 0 460 18" preserveAspectRatio="none" aria-hidden="true">
           <path d="M 16 14 Q 230 2 444 14" fill="none" stroke="var(--rule)" stroke-width="1.1"/>
           <path d="M 16 14 Q 230 2 444 14" fill="none" stroke="var(--self)" stroke-width="1.3"
@@ -1662,7 +1801,29 @@ onUnmounted(() => {
       @coordinate="coordinate"
       @abandon="send({ type: 'abandon_node', node_id: $event })"
       @analyze="(node_id, site) => send({ type: 'analyze_survey', node_id, site, survey_revision: view?.['self.exploration']?.revision })"
+      @wager="(exp_id, choice) => send({ type: 'commit_blackout_wager', exp_id, choice })"
+      @share-light-letter="sharedLightLetter = $event"
     />
     </Transition>
+    <!-- Shareable Causal Light-Letter Postmark Modal -->
+    <LightLetterShareModal
+      :open="!!sharedLightLetter && !stargaze"
+      :card="sharedLightLetter"
+      :locale="locale"
+      :t="t"
+      @close="sharedLightLetter = null"
+    />
+    <!-- 5-Minute Zero-Signup Predecessor Light-Curve Prediction Workbench -->
+    <FirstObservationModal
+      :open="firstObsOpen && !stargaze"
+      :scenario="firstObsScenario"
+      :evaluation="firstObsEvaluation"
+      :is-signed-in="account"
+      :locale="locale"
+      :t="t"
+      @close="firstObsOpen = false"
+      @submit="onSubmitFirstObs"
+      @open-register="onFirstObsOpenRegister"
+    />
   </div>
 </template>

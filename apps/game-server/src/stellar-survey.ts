@@ -1,5 +1,13 @@
 import { createHash } from 'node:crypto';
-import { KAPPA_T, SIM_SECONDS_PER_YEAR, starDistanceLy, type PublicCatalog, type SeatContext } from '@stars/contracts';
+import {
+  KAPPA_T,
+  SIM_SECONDS_PER_YEAR,
+  relaxBatchToColdRuin,
+  starDistanceLy,
+  type DysonBatch,
+  type PublicCatalog,
+  type SeatContext,
+} from '@stars/contracts';
 import {
   advanceSimulation,
   applyRotation,
@@ -21,6 +29,34 @@ export interface StellarNeighborhood extends SeatContext {
   seed: string;
   environment: GalacticEnvironment;
   catalog: PublicCatalog | null;
+}
+
+/**
+ * Projects a neighboring civilization's Dyson swarm batches onto the observer's past light cone
+ * at `emissionAge` (source simulation years).
+ * - Before the source civilization's extinction epoch (`emissionAge < t_extinct_yr`), the observer
+ *   still receives pre-extinction photons showing an active, heat-pumped Dyson swarm.
+ * - Once `emissionAge >= t_extinct_yr`, surviving megastructures relax to passive local orbital
+ *   blackbody equilibrium (`T_bb`) and gradually shear into an unmaintained ring ruin.
+ */
+export function projectObservedSwarmBatches(
+  source: SimulationState,
+  host: string,
+  emissionAge: number,
+): DysonBatch[] {
+  const hostBatches = source.evolution.swarm.batches.filter((b) => b.host === host);
+  if (
+    source.extinction.extinct &&
+    source.extinction.t_extinct_sim_s !== null &&
+    emissionAge >= source.extinction.t_extinct_sim_s / SIM_SECONDS_PER_YEAR
+  ) {
+    const extinctYr = source.extinction.t_extinct_sim_s / SIM_SECONDS_PER_YEAR;
+    const deadYears = Math.max(0, emissionAge - extinctYr);
+    return hostBatches
+      .filter((b) => b.online_year <= extinctYr && (b.end_year === undefined || b.end_year > extinctYr))
+      .map((b) => relaxBatchToColdRuin(b, deadYears));
+  }
+  return hostBatches;
 }
 
 function position(env: GalacticEnvironment): [number, number, number] {
@@ -94,7 +130,7 @@ export async function prepareStellarSurvey(
   const source = migrateLegacySnapshotToV12(saved.simulation).state;
   const sourceRealS = (emissionAge * SIM_SECONDS_PER_YEAR) / KAPPA_T;
   if (sourceRealS > source.t_real_s) advanceSimulation(source, sourceRealS);
-  light.batches = source.evolution.swarm.batches.filter(b => b.host === field.host);
+  light.batches = projectObservedSwarmBatches(source, field.host, emissionAge);
   const sky = publicCatalog(source);
   const star = sky.find(s => s.catalog_id === field.host);
   if (star) light.batches.push(...externalArray(field.frame_seed, sky, star));

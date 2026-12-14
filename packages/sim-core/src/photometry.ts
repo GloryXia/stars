@@ -4,18 +4,24 @@ import {
   campaignPlanSchema,
   capabilityMultiplier,
   exposureSchema,
+  measuredPeriod,
+  photometryVerdictRecordSchema,
   publicCatalogSchema,
   starDistanceLy,
   seatContextSchema,
   stellarLuminosity,
+  surveySystemDividends,
   swarmSignature,
   type CatalogStar,
   type DysonBatch,
   type Exposure,
+  type PhotometryClassificationKind,
+  type PhotometryVerdictRecord,
   type PublicCatalog,
+  type TentativeAnomalyStatus,
 } from '@stars/contracts';
 import { unlockAchievement } from './beacon.js';
-import { currentObservatoryTier, observationPowerFraction } from './evolution.js';
+import { currentObservatoryTier, investCapability, observationPowerFraction } from './evolution.js';
 import { applyRotation, sampleRotationSO3 } from './galaxy.js';
 import { activeExtinctionDelta } from './hazards.js';
 import {
@@ -52,6 +58,7 @@ export const photometrySchema = z
     fields_checked_ms: clock.optional(),
     samples: z.array(exposureSchema).max(512),
     pending: z.array(z.object({ to: z.string(), due: clock, sample: exposureSchema }).strict()),
+    classifications: z.record(photometryVerdictRecordSchema).optional(),
     campaign: campaignPlanSchema
       .extend({
         core: z.string(),
@@ -269,7 +276,8 @@ function takeSample(
   const natural = 1 + 0.004 * Math.cos(2 * Math.PI * (emissionAge / (0.3 + uniform(sky)) + uniform(sky)));
   const lv = local ? Math.max(1, currentObservatoryTier(state.evolution)) : job.level;
   const gain = local ? capabilityMultiplier(state.evolution.capability_points.information) : 1;
-  const apertureGain = 4 ** (lv - 1) * gain * Math.sqrt(power);
+  const surveyGain = surveySystemDividends(state.survey_journal, job.station, station).observatory_snr_mult;
+  const apertureGain = 4 ** (lv - 1) * gain * Math.sqrt(power) * surveyGain;
   const shotSigma = (0.002 * Math.sqrt(nominal)) / apertureGain;
   // Physical galactic sky background noise floor in quadrature so ultra-faint targets drown naturally.
   const bgFloorSigma = 1e-11 / apertureGain;
@@ -308,6 +316,149 @@ function takeSample(
   return sample;
 }
 
+/**
+ * Two-stage biosignature verification:
+ * - A single >3σ spectral point (or an uncalibrated in-transit burst with zero out-of-transit baseline
+ *   and zero repeat epoch) is flagged as `'tentative'` ("待复测") rather than awarding the milestone immediately.
+ * - Confirmed status requires >= 2 >3σ spectral detections backed by EITHER an out-of-transit continuum
+ *   baseline (< 2.5σ) OR a repeat detection separated by >= 0.02 sim yr (~7.3 days).
+ */
+export function evaluateTargetBiosignature(targetSamples: readonly Exposure[]): 'none' | 'tentative' | 'confirmed' {
+  const withSpec = targetSamples.filter((s) => s.spectrum != null);
+  if (!withSpec.length) return 'none';
+  const strong = withSpec.filter((s) => {
+    const sp = s.spectrum!;
+    return sp.oxygen_ppm > 3 * sp.sigma_ppm || sp.water_ppm > 3 * sp.sigma_ppm;
+  });
+  if (!strong.length) return 'none';
+  if (strong.length < 2) return 'tentative';
+
+  const hasBaseline = withSpec.some((s) => {
+    const sp = s.spectrum!;
+    return Math.abs(sp.oxygen_ppm) < 2.5 * sp.sigma_ppm && Math.abs(sp.water_ppm) < 2.5 * sp.sigma_ppm;
+  });
+  const sortedEpochs = strong.map((s) => s.source_year).sort((a, b) => a - b);
+  const hasRepeatEpoch = sortedEpochs[sortedEpochs.length - 1]! - sortedEpochs[0]! >= 0.02;
+
+  return hasBaseline || hasRepeatEpoch ? 'confirmed' : 'tentative';
+}
+
+export function projectTentativePhotometryTargets(
+  state: SimulationState,
+): Record<string, TentativeAnomalyStatus> | undefined {
+  const log = state.photometry;
+  if (!log || !log.samples.length) return undefined;
+  const byTarget = new Map<string, Exposure[]>();
+  for (const s of log.samples) {
+    const arr = byTarget.get(s.target);
+    if (arr) arr.push(s);
+    else byTarget.set(s.target, [s]);
+  }
+  const out: Record<string, TentativeAnomalyStatus> = {};
+  for (const [targetId, arr] of byTarget.entries()) {
+    if (log.classifications?.[targetId]?.accurate) continue;
+    const bioState = evaluateTargetBiosignature(arr);
+    if (bioState === 'tentative') {
+      out[targetId] = 'tentative_biosignature';
+      continue;
+    }
+    if (arr.some((s) => s.infrared !== undefined && s.ir_sigma !== undefined && s.infrared > 3.5 * s.ir_sigma)) {
+      out[targetId] = 'tentative_ir_excess';
+      continue;
+    }
+    if (arr.length >= 4) {
+      const flux = arr.map((s) => s.optical).sort((a, b) => a - b);
+      const base = flux[Math.floor(flux.length * 0.75)] ?? 0;
+      if (arr.some((s) => base - s.optical > 3.5 * s.sigma)) {
+        out[targetId] = 'tentative_periodic_dip';
+      }
+    }
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+export function classifyPhotometryTarget(
+  state: SimulationState,
+  catalog: PublicCatalog,
+  targetId: string,
+  classification: PhotometryClassificationKind,
+  confirmedStars: number,
+): PhotometryVerdictRecord {
+  const log = state.photometry;
+  if (!log) throw new SimError('OBSERVATION_UNAVAILABLE', 409);
+  const targetSamples = log.samples.filter((s) => s.target === targetId);
+  if (targetSamples.length < 3) {
+    throw new SimError('INSUFFICIENT_PHOTOMETRY_SAMPLES', 409);
+  }
+  const existing = log.classifications?.[targetId];
+  if (existing) {
+    if (existing.accurate) throw new SimError('TARGET_ALREADY_CLASSIFIED', 409);
+    if (targetSamples.length < existing.sample_count_at_submit + 4) {
+      throw new SimError('FOLLOWUP_SAMPLES_REQUIRED', 409);
+    }
+  }
+
+  const seed = state.evolution.growth?.seed ?? 'reference';
+  const galacticStar = resolveGalacticStarById(targetId, state.sector_env, seed);
+  const field = log.fields?.find((f) => f.star.catalog_id === targetId);
+  const localStar = catalog.find((s) => s.catalog_id === targetId);
+  if (!galacticStar && !field && !localStar) {
+    throw new SimError('INVALID_PHOTOMETRY_TARGET', 422);
+  }
+
+  let accurate = false;
+  if (galacticStar) {
+    const expected: PhotometryClassificationKind =
+      galacticStar.nature === 'biosphere_candidate'
+        ? 'exoplanet_biosphere'
+        : galacticStar.nature === 'dust_mimic'
+          ? 'circumstellar_dust'
+          : 'stellar_variable';
+    accurate = classification === expected;
+  } else if (field) {
+    const hasIrAnomaly = targetSamples.some(
+      (s) => s.infrared !== undefined && s.ir_sigma !== undefined && s.infrared > 3 * s.ir_sigma,
+    );
+    accurate = hasIrAnomaly ? classification === 'artificial_swarm' : classification === 'exoplanet_biosphere';
+  } else if (localStar) {
+    const hasSwarm =
+      externalArray(seed, catalog, localStar).length > 0 ||
+      state.evolution.swarm.batches.some((b) => b.host === localStar.catalog_id && b.end_year === undefined);
+    if (classification === 'artificial_swarm') {
+      accurate = hasSwarm;
+    } else if (classification === 'exoplanet_biosphere') {
+      accurate = evaluateTargetBiosignature(targetSamples) !== 'none' || measuredPeriod(targetSamples) !== undefined;
+    }
+  }
+
+  const hasIr = targetSamples.some((s) => s.infrared !== undefined);
+  const hasSpec = targetSamples.some((s) => s.spectrum !== undefined);
+  const multiBand = (hasIr && hasSpec) || ((hasIr || hasSpec) && targetSamples.some((s) => s.infrared === undefined && s.spectrum === undefined));
+  const rewardPoints = accurate ? (multiBand ? 3.0 : 2.0) : 0;
+
+  const verdict: PhotometryVerdictRecord = {
+    classification,
+    accurate,
+    resolved_year: Number((state.t_sim_ms / YEAR_MS).toFixed(4)),
+    sample_count_at_submit: targetSamples.length,
+    reward_points: rewardPoints,
+  };
+  log.classifications = { ...(log.classifications ?? {}), [targetId]: verdict };
+
+  if (accurate) {
+    if (rewardPoints > 0) {
+      const evolution = structuredClone(state.evolution);
+      evolution.initial_points += rewardPoints;
+      investCapability(evolution, 'information', rewardPoints, state.t_sim_ms, confirmedStars);
+      state.evolution = evolution;
+    }
+    if (classification === 'exoplanet_biosphere' && evaluateTargetBiosignature(targetSamples) !== 'none') {
+      unlockAchievement(state.beacon, 'biosignature_spectrum', state.t_sim_ms / 1000);
+    }
+  }
+  return verdict;
+}
+
 export function settlePhotometry(state: SimulationState, catalog: PublicCatalog, shared?: SharedStarlight) {
   const log = state.photometry;
   if (!log) return false;
@@ -326,16 +477,20 @@ export function settlePhotometry(state: SimulationState, catalog: PublicCatalog,
     changed = true;
   }
   if (log.pending.some(packet => packet.due <= now)) {
+    const updatedTargets = new Set<string>();
     for (const packet of log.pending) {
       if (packet.due <= now && packet.to === core) {
         log.samples.push(packet.sample);
-        const spec = packet.sample.spectrum;
-        if (spec && (spec.oxygen_ppm > 3 * spec.sigma_ppm || spec.water_ppm > 3 * spec.sigma_ppm)) {
-          unlockAchievement(state.beacon, 'biosignature_spectrum', now / 1000);
-        }
+        if (packet.sample.spectrum) updatedTargets.add(packet.sample.target);
       }
     }
     log.samples = log.samples.slice(-512);
+    for (const targetId of updatedTargets) {
+      const targetSamples = log.samples.filter(s => s.target === targetId);
+      if (evaluateTargetBiosignature(targetSamples) === 'confirmed') {
+        unlockAchievement(state.beacon, 'biosignature_spectrum', now / 1000);
+      }
+    }
     log.pending = log.pending.filter(packet => packet.due > now);
     changed = true;
   }

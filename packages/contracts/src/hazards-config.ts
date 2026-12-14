@@ -56,6 +56,10 @@ export const hazardsCatalogSchema = z.object({
     repeat_min_lead_years: nonnegative.max(500),
     sdi_pulse_base: unitFraction,
     absorb_uncovered_threshold: unitFraction,
+    /** Kinetic interceptor / standoff vehicle mass drawn from home freight stock on deflection. */
+    interceptor_cost_t: nonnegative.max(200).default(8),
+    /** Stored capacitor energy (in power-years) that halves kinetic interceptor mass when discharged. */
+    pulse_storage_discount_py: nonnegative.max(20).default(0.4),
   }).strict(),
   stellar_storm: z.object({
     enabled: z.boolean(),
@@ -183,6 +187,8 @@ export const DEFAULT_HAZARDS_CATALOG: HazardsCatalog = hazardsCatalogSchema.pars
     repeat_min_lead_years: 20,
     sdi_pulse_base: 0.10,
     absorb_uncovered_threshold: 0.01,
+    interceptor_cost_t: 8,
+    pulse_storage_discount_py: 0.4,
   },
   stellar_storm: {
     enabled: true,

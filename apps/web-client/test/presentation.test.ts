@@ -71,6 +71,7 @@ class FakeObservatory {
   captureCamera() { return { position: [7, 5, 9], target: [2, 0, 0], skyTheta: -12, skyPhi: 20, skyFov: 80, gridStep: 15 }; }
   restoreCamera(): void {}
   setReducedMotion(): void {}
+  setLiveClock(): void {}
   setLocale(): void {}
   setMode(): void {}
   setDissipationRing(): void {}

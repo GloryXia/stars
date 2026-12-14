@@ -5,17 +5,20 @@ import type { PublicCatalog, SeatViewProjection } from '@stars/contracts';
 import type { Locale, TranslationKey } from '@stars/i18n';
 import { Presentation, type MapMode, type ObservatoryEvent } from './presentation.js';
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   catalog: PublicCatalog;
   view?: SeatViewProjection;
   selected?: string;
   nowSim: number;
+  liveClock?: boolean;
   stargaze?: boolean;
   reducedMotion?: boolean;
   warpEntry?: boolean;
   locale?: Locale;
   t: (key: TranslationKey) => string;
-}>();
+}>(), {
+  liveClock: true,
+});
 
 const mode = defineModel<MapMode>('mode', { default: 'bubble' });
 const dissRing = defineModel<boolean>('dissRing', { default: true });
@@ -76,6 +79,7 @@ onMounted(() => {
     emit('observatoryEvent', event);
   });
   presentation.setReducedMotion(Boolean(props.reducedMotion));
+  presentation.setLiveClock(props.liveClock);
   presentation.setLocale(props.locale ?? 'zh-CN');
   presentation.setMode(mode.value);
   presentation.setDissipationRing(dissRing.value);
@@ -91,6 +95,9 @@ watch(quality, value => {
 });
 watch(() => props.reducedMotion, value => {
   if (value !== undefined) presentation?.setReducedMotion(value);
+});
+watch(() => props.liveClock, value => {
+  presentation?.setLiveClock(value);
 });
 watch(() => props.locale, value => { if (value) presentation?.setLocale(value); });
 watch(mode, value => presentation?.setMode(value));
@@ -135,7 +142,7 @@ onBeforeUnmount(() => {
 
     <div v-if="!stargaze" class="viewport-footer">
       <p id="map-hint" class="viewport-hint" :class="{ 'is-faded': hasInteracted }">
-        <span>{{ t(mode === 'bubble' ? 'mapHint' : 'skyHint') }}</span>
+        <span>{{ t(mode === 'bubble' ? 'mapHint' : mode === 'system' ? 'systemHint' : 'skyHint') }}</span>
       </p>
 
       <div class="viewport-tools">
