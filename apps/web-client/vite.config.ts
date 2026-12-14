@@ -17,6 +17,14 @@ export default defineConfig({
         game: 'index.html',
         replay: 'replay/index.html',
       },
+      output: {
+        manualChunks(id) {
+          if (id.includes('/node_modules/three/')) return 'three-vendor';
+          if (id.includes('/node_modules/zod/')) return 'zod-vendor';
+          if (id.includes('/node_modules/vue/') || id.includes('/node_modules/@vue/')) return 'vue-vendor';
+          return undefined;
+        },
+      },
     },
   },
 });

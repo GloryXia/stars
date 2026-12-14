@@ -66,6 +66,30 @@ const moduleRows = computed(() => {
   }));
 });
 
+const funnelStats = computed(() => {
+  const d7 = overview.value?.funnel?.last_7d ?? {};
+  const d30 = overview.value?.funnel?.last_30d ?? {};
+  const g7 = (k: string) => d7[k] ?? 0;
+  const g30 = (k: string) => d30[k] ?? 0;
+  const pct = (num: number, den: number) => (den > 0 ? `${((100 * num) / den).toFixed(1)}%` : '—');
+  const sub7 = g7('first_obs_submit_transit') + g7('first_obs_submit_dust');
+  const sub30 = g30('first_obs_submit_transit') + g30('first_obs_submit_dust');
+  return {
+    rows: [
+      { label: '免注册本地开局进入', k7: g7('app_enter_local'), k30: g30('app_enter_local'), note: '直入 /app/ 本地席位' },
+      { label: '5 分钟首测弹窗曝光', k7: g7('first_obs_open'), k30: g30('first_obs_open'), note: '前任光变曲线预测任务' },
+      { label: '提交首测判断（凌日 / 尘埃）', k7: sub7, k30: sub30, note: `7日完成率 ${pct(sub7, g7('first_obs_open'))} · 30日 ${pct(sub30, g30('first_obs_open'))}` },
+      { label: '首测判断命中或精准证伪', k7: g7('first_obs_hit'), k30: g30('first_obs_hit'), note: `7日准确率 ${pct(g7('first_obs_hit'), sub7)} · 30日 ${pct(g30('first_obs_hit'), sub30)}` },
+      { label: '首测直接跳过 / 稍后研判', k7: g7('first_obs_skip'), k30: g30('first_obs_skip'), note: `7日跳过率 ${pct(g7('first_obs_skip'), g7('first_obs_open'))}` },
+      { label: '测光假阳性证伪与分类提交', k7: g7('photometry_classify'), k30: g30('photometry_classify'), note: '天文台深度研判动作' },
+      { label: '远征回执黑障盲区押注', k7: g7('blackout_wager'), k30: g30('blackout_wager'), note: '防卫备件 vs. 盲发补给舱' },
+      { label: '打开 / 导出可分享光信卡', k7: g7('light_letter_share'), k30: g30('light_letter_share'), note: '社区自传播动作' },
+      { label: '本地游客转正云端席位', k7: g7('local_to_cloud_convert'), k30: g30('local_to_cloud_convert'), note: '导入本地进度至正式账号' },
+      { label: '次日回访核对（UTC 跨日）', k7: g7('return_day2'), k30: g30('return_day2'), note: '零隐私本地跨日计数' },
+    ],
+  };
+});
+
 async function refresh() {
   loading.value = true;
   try {
@@ -184,6 +208,26 @@ defineExpose({ refresh });
             <el-button type="primary" link @click="emit('navigate', row.target)">进入管理 →</el-button>
           </template>
         </el-table-column>
+      </el-table>
+    </el-card>
+
+    <el-card v-if="overview" shadow="never">
+      <template #header>
+        <div class="card-header">
+          <span class="card-title">首局漏斗与次日回访统计（零隐私日聚合）</span>
+          <el-tag type="success" effect="plain" size="small">PostgreSQL · funnel_daily_counts</el-tag>
+        </div>
+      </template>
+
+      <el-table :data="funnelStats.rows" stripe size="small" style="width: 100%">
+        <el-table-column prop="label" label="漏斗指标" min-width="220">
+          <template #default="{ row }">
+            <strong>{{ row.label }}</strong>
+          </template>
+        </el-table-column>
+        <el-table-column prop="k7" label="近 7 天" width="110" align="center" />
+        <el-table-column prop="k30" label="近 30 天" width="110" align="center" />
+        <el-table-column prop="note" label="转化率 / 说明" min-width="240" />
       </el-table>
     </el-card>
   </div>

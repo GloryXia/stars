@@ -47,5 +47,16 @@ export default defineConfig({
     outDir: resolve(packageDir, 'dist-admin'),
     emptyOutDir: true,
     target: 'es2022',
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('/node_modules/element-plus/') || id.includes('/node_modules/@element-plus/')) {
+            return 'element-plus-vendor';
+          }
+          if (id.includes('/node_modules/vue/') || id.includes('/node_modules/@vue/')) return 'vue-vendor';
+          return undefined;
+        },
+      },
+    },
   },
 });

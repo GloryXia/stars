@@ -5,7 +5,7 @@ import { readPublicRuntimeDictionary, registerGameplayAdmin } from './gameplay-c
 import { registerAdminOps } from './admin-ops.js';
 import { SeatNotFoundError, type DatabasePool } from '@stars/database';
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { DEFAULT_MECHANICS, LAUNCH_CRISES, LAUNCH_HAZARDS, LAUNCH_PHENOMENA, LAUNCH_SURVEY, DEV_CONTEXT, HUMAN_SCOPES, restartCivilizationSchema, seatCommandSchema, type ArchivedExtinction, type CrisesRelease, type HazardsRelease, type MechanicsConfig, type PhenomenaRelease, type SeatContext, type SeatViewProjection, type PublicCatalog } from '@stars/contracts';
+import { DEFAULT_MECHANICS, LAUNCH_CRISES, LAUNCH_HAZARDS, LAUNCH_PHENOMENA, LAUNCH_SURVEY, DEV_CONTEXT, HUMAN_SCOPES, funnelEventRequestSchema, restartCivilizationSchema, seatCommandSchema, type ArchivedExtinction, type CrisesRelease, type HazardsRelease, type MechanicsConfig, type PhenomenaRelease, type SeatContext, type SeatViewProjection, type PublicCatalog } from '@stars/contracts';
 import { acceptCommand, advanceSimulation, createSimulation, createCivilization, migrateLegacySnapshotToV12, projectSeat, publicCatalog, SimError, withRuntimeConfig } from '@stars/sim-core';
 import { RepositoryError, type SeatRepository, type SeatTransaction, type StoredState } from './repository.js';
 import { GOOGLE_CALLBACK_PATH } from './google-oidc.js';
@@ -27,6 +27,7 @@ const publicAuthPaths = new Set([
   GOOGLE_CALLBACK_PATH,
   '/api/auth/logout',
   '/api/gameplay/dictionary',
+  '/api/telemetry/funnel',
 ]);
 const principalOf = (player: WebPlayer) => ({ ...DEV_PRINCIPAL, subject_id: player.accountId });
 const seatScope = ({epoch_id,seat_id}:SeatContext) => ({epoch_id,seat_id});
@@ -148,6 +149,35 @@ export function createApp(options:AppOptions){
     registerAdminOps(app, options.admin.db, now);
   }
   app.get('/api/gameplay/dictionary', async () => readPublicRuntimeDictionary(options.configDb ?? options.admin?.db));
+  const funnelRateMap = new Map<string, { windowStart: number; count: number }>();
+  app.post('/api/telemetry/funnel', async (req, reply) => {
+    const parsed = funnelEventRequestSchema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: { code: 'INVALID_FUNNEL_EVENT' } });
+    const ip = req.ip || 'unknown';
+    const ts = now();
+    const bucket = funnelRateMap.get(ip);
+    if (!bucket || ts - bucket.windowStart >= 60_000) {
+      if (funnelRateMap.size > 5_000) funnelRateMap.clear();
+      funnelRateMap.set(ip, { windowStart: ts, count: 1 });
+    } else if (bucket.count >= 40) {
+      return reply.code(204).send();
+    } else {
+      bucket.count += 1;
+    }
+    const telemetryDb = options.configDb ?? options.admin?.db;
+    if (telemetryDb) {
+      await telemetryDb
+        .query(
+          `INSERT INTO funnel_daily_counts (day_utc, event_name, count, updated_at)
+           VALUES (CURRENT_DATE, $1, 1, now())
+           ON CONFLICT (day_utc, event_name)
+           DO UPDATE SET count = funnel_daily_counts.count + 1, updated_at = now()`,
+          [parsed.data.event],
+        )
+        .catch(() => {});
+    }
+    return reply.code(204).send();
+  });
   const webAuth = options.webAuth && registerWebAuth(app, options.webAuth, now, options.repository);
   const currentSeat=<T>(player:WebPlayer,fn:(tx:SeatTransaction)=>Promise<T>)=>options.repository.transaction(seatScope(player.context),player.accountId,fn);
   const describeSeat=(state:ReturnType<typeof createCivilization>,anchor_real_ms:number,surveyRelease = LAUNCH_SURVEY,mechanics:MechanicsConfig = DEFAULT_MECHANICS,hazards:HazardsRelease = LAUNCH_HAZARDS,phenomena:PhenomenaRelease = LAUNCH_PHENOMENA,crises:CrisesRelease = LAUNCH_CRISES)=>({

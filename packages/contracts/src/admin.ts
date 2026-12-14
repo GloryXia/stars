@@ -49,6 +49,27 @@ export const runtimeDictionaryResponseSchema = z.object({
 }).strict();
 export type RuntimeDictionaryResponse = z.infer<typeof runtimeDictionaryResponseSchema>;
 
+export const funnelEventNames = [
+  'app_enter_local',
+  'first_obs_open',
+  'first_obs_submit_transit',
+  'first_obs_submit_dust',
+  'first_obs_hit',
+  'first_obs_skip',
+  'photometry_classify',
+  'blackout_wager',
+  'light_letter_share',
+  'local_to_cloud_convert',
+  'return_day2',
+] as const;
+export const funnelEventNameSchema = z.enum(funnelEventNames);
+export type FunnelEventName = z.infer<typeof funnelEventNameSchema>;
+
+export const funnelEventRequestSchema = z.object({
+  event: funnelEventNameSchema,
+}).strict();
+export type FunnelEventRequest = z.infer<typeof funnelEventRequestSchema>;
+
 export const adminOverviewSchema = z.object({
   counts: z.object({
     accounts: intNonnegative,
@@ -61,6 +82,10 @@ export const adminOverviewSchema = z.object({
     receipts_total: intNonnegative,
   }).strict(),
   modules: z.array(moduleSummarySchema),
+  funnel: z.object({
+    last_7d: z.record(intNonnegative),
+    last_30d: z.record(intNonnegative),
+  }).strict().optional(),
 }).strict();
 export type AdminOverview = z.infer<typeof adminOverviewSchema>;
 
