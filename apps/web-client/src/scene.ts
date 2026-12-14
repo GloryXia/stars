@@ -2,12 +2,31 @@ import * as THREE from 'three';
 import { discoveredCatalogIds, type PresentationProfile } from '@stars/client-core';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { color } from '@stars/ui-tokens';
-import { SIM_SECONDS_PER_YEAR, type PublicCatalog, type SeatViewProjection } from '@stars/contracts';
+import {
+  KAPPA_T,
+  SIM_SECONDS_PER_YEAR,
+  orbitalPeriod,
+  orbitalThermalBounds,
+  stellarLuminosity,
+  stellarMass,
+  type DysonBatch,
+  type PublicCatalog,
+  type SeatViewProjection,
+} from '@stars/contracts';
 import type { Locale } from '@stars/i18n';
 import { MilkyWaySky } from './milky-way.js';
 
-export type MapMode = 'bubble' | 'celestial';
-export interface CameraState { position: number[]; target: number[]; skyTheta: number; skyPhi: number; skyFov: number; gridStep: number; }
+export type MapMode = 'bubble' | 'celestial' | 'system';
+export interface CameraState {
+  position: number[];
+  target: number[];
+  systemPosition?: number[];
+  systemTarget?: number[];
+  skyTheta: number;
+  skyPhi: number;
+  skyFov: number;
+  gridStep: number;
+}
 export interface ObservatoryEvent {
   kind: 'receipt' | 'timeout' | 'wavefront';
   label: string;
@@ -46,8 +65,28 @@ interface TransitPhoton {
   tail: THREE.Line;
   start: THREE.Vector3;
   end: THREE.Vector3;
-  periodSec: number;
+  distLy: number;
   phase: number;
+}
+
+interface SystemPlanetEntry {
+  frame: THREE.Group;
+  body: THREE.Object3D;
+  wake: THREE.Line;
+  radiusScene: number;
+  radiusAu: number;
+  periodYr: number;
+  phase0Rad: number;
+  settled: boolean;
+  labelEntry?: StarLabelEntry;
+  worldPos: THREE.Vector3;
+}
+
+interface SystemSwarmEntry {
+  frame: THREE.Group;
+  rotor: THREE.Group;
+  batch: DysonBatch;
+  periodYr: number;
 }
 
 interface TransientEffect {
@@ -82,7 +121,34 @@ interface FocusGlide {
 }
 
 const DISTANCE_RINGS = [1, 2.5, 4, 6] as const;
+const SYSTEM_AU_RINGS = [0.25, 0.5, 1, 2, 4] as const;
 const BRIGHT_SPECTRAL = new Set(['O', 'B', 'A', 'F']);
+
+function hashStr32(input: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h || 1;
+}
+
+function nextRand(state: { s: number }): number {
+  let t = (state.s += 0x6d2b79f5);
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+
+function auToScene(au: number): number {
+  return 2.6 * Math.pow(Math.max(0.04, au), 0.62);
+}
+
+function dysonAxisVec(lonDeg: number, latDeg: number): THREE.Vector3 {
+  const lon = THREE.MathUtils.degToRad(lonDeg % 360);
+  const lat = THREE.MathUtils.degToRad(latDeg);
+  return new THREE.Vector3(Math.cos(lat) * Math.cos(lon), Math.cos(lat) * Math.sin(lon), Math.sin(lat));
+}
 
 export class Observatory {
   private renderer: THREE.WebGLRenderer;
@@ -106,6 +172,11 @@ export class Observatory {
   private selected: string | undefined;
   private hoveredId: string | undefined;
   private currentSimTime = 0;
+  private liveClockEnabled = true;
+  private authoritativeSimS = 0;
+  private simSyncedPerfMs = 0;
+  private lastLiveSimS = 0;
+  private simHalted = false;
   private raycaster = new THREE.Raycaster();
   private pointer = new THREE.Vector2();
   private press: { x: number; y: number } | undefined;
@@ -113,6 +184,12 @@ export class Observatory {
   private dragged = false;
   private bubblePosition = new THREE.Vector3(7, 5, 9);
   private bubbleTarget = new THREE.Vector3(2, 0, 0);
+  private systemPosition = new THREE.Vector3(0, -6.6, 5.0);
+  private systemTarget = new THREE.Vector3(0, 0, 0);
+  private systemFocusStar: PublicCatalog[number] | undefined;
+  private systemDelayLy = 0;
+  private systemPlanets: SystemPlanetEntry[] = [];
+  private systemSwarms: SystemSwarmEntry[] = [];
   private skyTheta = -12;
   private skyPhi = 20;
   private skyFov = 80;
@@ -455,6 +532,7 @@ export class Observatory {
       const begin = performance.now();
       const nowMs = begin;
       const allowMotion = this.profile.animateEffects && !this.reducedMotion;
+      const liveSimS = this.liveSimSeconds(nowMs);
 
       // 0. Relativistic warp deceleration arrival from homepage Milky Way -> home cradle
       if (this.warpArrival) {
@@ -482,7 +560,7 @@ export class Observatory {
           this.controls.update();
         }
       } else if (this.modeTransition) {
-        // 1. 900 ms camera transition between Network Map <-> Celestial Sphere
+        // 1. 900 ms camera transition between Network Map <-> Intra-System <-> Celestial Sphere
         const tr = this.modeTransition;
         const u = Math.min(1, (nowMs - tr.startMs) / tr.durationMs);
         const ease = 1 - Math.pow(1 - u, 3);
@@ -494,8 +572,17 @@ export class Observatory {
         if (u >= 1) {
           this.modeTransition = undefined;
           if (this.mode === 'bubble') {
+            this.controls.minDistance = 2;
+            this.controls.maxDistance = 40;
             this.camera.position.copy(this.bubblePosition);
             this.controls.target.copy(this.bubbleTarget);
+            this.controls.enabled = true;
+            this.controls.update();
+          } else if (this.mode === 'system') {
+            this.controls.minDistance = 1.1;
+            this.controls.maxDistance = 26;
+            this.camera.position.copy(this.systemPosition);
+            this.controls.target.copy(this.systemTarget);
             this.controls.enabled = true;
             this.controls.update();
           } else {
@@ -511,6 +598,8 @@ export class Observatory {
           this.controls.target.lerpVectors(g.startTarget, g.endTarget, ease);
           if (u >= 1) this.focusGlide = undefined;
         }
+        this.controls.update();
+      } else if (this.mode === 'system') {
         this.controls.update();
       }
 
@@ -544,11 +633,13 @@ export class Observatory {
         }
       }
 
-      // 5. Own expanding 1.00c wave shell & EMCON hollow cavity
-      this.updateWaveShell(time * 0.001, nowMs, allowMotion);
-
-      // 6. Linear 1.00c in-transit signal photons along active expedition / request links
-      this.updateTransitPhotons(time * 0.001, allowMotion);
+      // 5. Unified KAPPA_T kinematics: 1.00c wave shell, 1.00c photons, sublight craft, and intra-system Keplerian orbits
+      this.updateWaveShell(liveSimS, nowMs, allowMotion);
+      this.updateTransitPhotons(liveSimS, allowMotion);
+      this.updateExpeditionCraft(liveSimS);
+      if (this.mode === 'system') {
+        this.updateSystemKinematics(liveSimS);
+      }
 
       // 7. Arrival ripples & trace-back light beams
       this.updateTransientEffects(nowMs);
@@ -569,11 +660,11 @@ export class Observatory {
     const circlePts = (r: number) => Array.from({ length: 97 }, (_, i) =>
       new THREE.Vector3(Math.cos(i / 96 * Math.PI * 2) * r, Math.sin(i / 96 * Math.PI * 2) * r, 0));
 
-    for (let i = 0; i < 2; i++) {
+    for (let i = 0; i < 3; i++) {
       const mat = new THREE.LineBasicMaterial({ color: color.selfDim, transparent: true, opacity: 0.16, depthWrite: false });
       const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(circlePts(1)), mat);
       this.waveShellGroup.add(line);
-      this.waveShellRings.push({ line, mat, phase: i * 0.5 });
+      this.waveShellRings.push({ line, mat, phase: i / 3 });
     }
 
     // Hollow inner silence cavity ring (visible when EMCON / stealth is active)
@@ -587,13 +678,24 @@ export class Observatory {
     this.emconCavityRing = { line: cavityLine, mat: cavityMat };
   }
 
-  private updateWaveShell(tSec: number, nowMs: number, allowMotion: boolean): void {
+  private liveSimSeconds(nowPerfMs: number): number {
+    if (!this.liveClockEnabled || this.simHalted || !this.view || this.reducedMotion || !this.profile.animateEffects) {
+      return this.currentSimTime;
+    }
+    const elapsedRealS = Math.min(2.5, Math.max(0, (nowPerfMs - this.simSyncedPerfMs) / 1000));
+    const targetSimS = this.authoritativeSimS + elapsedRealS * KAPPA_T;
+    this.lastLiveSimS = Math.max(this.lastLiveSimS, targetSimS);
+    return this.lastLiveSimS;
+  }
+
+  private updateWaveShell(liveSimS: number, nowMs: number, allowMotion: boolean): void {
     this.waveShellGroup.visible = this.mode === 'bubble';
     if (!this.waveShellGroup.visible) return;
 
     const maxR = 6.6;
     const minR = 0.35;
-    const cycleSec = 16.0;
+    const spanLy = maxR - minR;
+    const liveSimYears = liveSimS / SIM_SECONDS_PER_YEAR;
 
     for (let i = 0; i < this.waveShellRings.length; i++) {
       const ring = this.waveShellRings[i];
@@ -605,12 +707,13 @@ export class Observatory {
         continue;
       }
       ring.line.visible = true;
-      const frac = ((tSec / cycleSec) + ring.phase) % 1;
-      const r = minR + (maxR - minR) * frac;
+      // Strict 1.00c expansion: dr / dt_sim = 1.00 LY / simulation year (1.00 LY per 60 real seconds).
+      const progressedLy = (((liveSimYears + ring.phase * spanLy) % spanLy) + spanLy) % spanLy;
+      const frac = progressedLy / spanLy;
+      const r = minR + progressedLy;
       ring.line.scale.setScalar(r);
       const fadeIn = Math.min(1, frac / 0.12);
       const fadeOut = Math.pow(Math.max(0, 1 - frac), 1.35);
-      // Dimmer outer shell when stealth/EMCON is engaged
       const peak = this.emconActive ? 0.13 : 0.22;
       ring.mat.opacity = peak * fadeIn * fadeOut;
     }
@@ -618,10 +721,8 @@ export class Observatory {
     if (this.emconCavityRing) {
       if (this.emconActive) {
         this.emconCavityRing.line.visible = true;
-        const cavityFrac = allowMotion
-          ? Math.min(1, ((nowMs - this.emconStartMs) * 0.001) / (cycleSec * 0.72))
-          : 0.42;
-        const cavityR = 0.45 + (maxR * 0.86 - 0.45) * (cavityFrac >= 1 ? ((tSec / cycleSec) % 1) : cavityFrac);
+        const cavityElapsedYr = allowMotion ? (((nowMs - this.emconStartMs) * 0.001) * KAPPA_T) / SIM_SECONDS_PER_YEAR : 2.1;
+        const cavityR = Math.min(maxR * 0.86, 0.45 + cavityElapsedYr);
         this.emconCavityRing.line.scale.setScalar(cavityR);
         this.emconCavityRing.mat.opacity = 0.32 * Math.max(0.15, 1 - cavityR / maxR);
       } else {
@@ -630,9 +731,11 @@ export class Observatory {
     }
   }
 
-  private updateTransitPhotons(tSec: number, allowMotion: boolean): void {
+  private updateTransitPhotons(liveSimS: number, allowMotion: boolean): void {
+    const liveSimYears = liveSimS / SIM_SECONDS_PER_YEAR;
     for (const p of this.transitPhotons) {
-      const u = allowMotion ? ((tSec / p.periodSec + p.phase) % 1) : 0.5;
+      // Exact 1.00c traversal: crosses p.distLy light-years in p.distLy simulation years.
+      const u = allowMotion ? ((((liveSimYears / p.distLy) + p.phase) % 1) + 1) % 1 : 0.5;
       p.dot.position.lerpVectors(p.start, p.end, u);
       const tailU = Math.max(0, u - 0.09);
       const posAttr = p.tail.geometry.getAttribute('position') as THREE.BufferAttribute;
@@ -640,6 +743,57 @@ export class Observatory {
       posAttr.setXYZ(0, tailPt.x, tailPt.y, tailPt.z);
       posAttr.setXYZ(1, p.dot.position.x, p.dot.position.y, p.dot.position.z);
       posAttr.needsUpdate = true;
+    }
+  }
+
+  private updateExpeditionCraft(liveSimS: number): void {
+    if (this.mode !== 'bubble') return;
+    for (const child of this.route.children) {
+      const exp = child.userData.expedition as SeatViewProjection['self.network']['active_expeditions'][number] | undefined;
+      if (!exp) continue;
+      const denom = Math.max(1, exp.eta_sim_s - exp.t_launch_sim_s);
+      const fraction = Math.max(0, Math.min(1, (liveSimS - exp.t_launch_sim_s) / denom));
+      const start = new THREE.Vector3(...exp.origin_local_pos_vec3).sub(this.origin);
+      const end = new THREE.Vector3(...exp.target_local_pos_vec3).sub(this.origin);
+      child.position.copy(start.lerp(end, fraction));
+      for (const trail of child.children) trail.scale.setScalar(Math.min(1, fraction * 20));
+    }
+  }
+
+  private updateSystemKinematics(liveSimS: number): void {
+    const obsYear = liveSimS / SIM_SECONDS_PER_YEAR - this.systemDelayLy;
+    for (const planet of this.systemPlanets) {
+      const angle = planet.phase0Rad + (2 * Math.PI * obsYear) / planet.periodYr;
+      const x = Math.cos(angle) * planet.radiusScene;
+      const y = Math.sin(angle) * planet.radiusScene;
+      planet.body.position.set(x, y, 0);
+      planet.wake.rotation.z = angle;
+      planet.worldPos.set(x, y, 0).applyMatrix4(planet.frame.matrixWorld);
+      if (planet.labelEntry) {
+        planet.labelEntry.pos.copy(planet.worldPos);
+      }
+    }
+    for (const sw of this.systemSwarms) {
+      const active = obsYear >= sw.batch.online_year && (sw.batch.end_year === undefined || obsYear < sw.batch.end_year);
+      sw.frame.visible = active;
+      if (active) {
+        const turns = sw.batch.plan.phase_deg / 360 + (obsYear - sw.batch.online_year) / sw.periodYr;
+        sw.rotor.rotation.z = turns * Math.PI * 2;
+      }
+    }
+    if (this.systemFocusStar && !this.skyReadout.hidden) {
+      const isZh = this.locale === 'zh-CN';
+      const mass = stellarMass(this.systemFocusStar.spectral_type);
+      const tStr = obsYear >= 0 ? `T+ ${obsYear.toFixed(2)}` : `T${obsYear.toFixed(2)}`;
+      const delayNote = this.systemDelayLy > 0.005
+        ? (isZh ? ` (光程推迟 -${this.systemDelayLy.toFixed(2)} yr)` : ` (retarded -${this.systemDelayLy.toFixed(2)} yr)`)
+        : '';
+      const text = isZh
+        ? `系内视图 · ${this.systemFocusStar.label} (${this.systemFocusStar.spectral_type} · ${mass.toFixed(2)} M☉) · ${tStr} 年${delayNote} · 统一流速 1m = 1yr`
+        : `SYSTEM · ${this.systemFocusStar.label} (${this.systemFocusStar.spectral_type} · ${mass.toFixed(2)} M☉) · ${tStr} yr${delayNote} · 1m = 1yr`;
+      if (this.skyReadout.textContent !== text) {
+        this.skyReadout.textContent = text;
+      }
     }
   }
 
@@ -788,6 +942,8 @@ export class Observatory {
     return {
       position: (this.mode === 'bubble' ? this.camera.position : this.bubblePosition).toArray(),
       target: (this.mode === 'bubble' ? this.controls.target : this.bubbleTarget).toArray(),
+      systemPosition: (this.mode === 'system' ? this.camera.position : this.systemPosition).toArray(),
+      systemTarget: (this.mode === 'system' ? this.controls.target : this.systemTarget).toArray(),
       skyTheta: this.skyTheta, skyPhi: this.skyPhi, skyFov: this.skyFov, gridStep: this.gridStep,
     };
   }
@@ -795,6 +951,8 @@ export class Observatory {
   restoreCamera(state: CameraState): void {
     this.bubblePosition.fromArray(state.position);
     this.bubbleTarget.fromArray(state.target);
+    if (state.systemPosition) this.systemPosition.fromArray(state.systemPosition);
+    if (state.systemTarget) this.systemTarget.fromArray(state.systemTarget);
     this.skyTheta = state.skyTheta;
     this.skyPhi = state.skyPhi;
     this.skyFov = state.skyFov;
@@ -802,8 +960,16 @@ export class Observatory {
     this.modeTransition = undefined;
     this.focusGlide = undefined;
     if (this.mode === 'bubble') {
+      this.controls.minDistance = 2;
+      this.controls.maxDistance = 40;
       this.camera.position.copy(this.bubblePosition);
       this.controls.target.copy(this.bubbleTarget);
+      this.controls.update();
+    } else if (this.mode === 'system') {
+      this.controls.minDistance = 1.1;
+      this.controls.maxDistance = 26;
+      this.camera.position.copy(this.systemPosition);
+      this.controls.target.copy(this.systemTarget);
       this.controls.update();
     } else {
       this.updateSkyCamera();
@@ -864,6 +1030,13 @@ export class Observatory {
     }
   }
 
+  setLiveClock(enabled: boolean): void {
+    this.liveClockEnabled = enabled;
+    if (!enabled) {
+      this.lastLiveSimS = this.currentSimTime;
+    }
+  }
+
   private skyLookDir(): THREE.Vector3 {
     const theta = THREE.MathUtils.degToRad(this.skyTheta);
     const phi = THREE.MathUtils.degToRad(this.skyPhi);
@@ -875,28 +1048,40 @@ export class Observatory {
     if (this.mode === 'bubble') {
       this.bubblePosition.copy(this.camera.position);
       this.bubbleTarget.copy(this.controls.target);
+    } else if (this.mode === 'system') {
+      this.systemPosition.copy(this.camera.position);
+      this.systemTarget.copy(this.controls.target);
     }
 
     const startPos = this.camera.position.clone();
     const startFov = this.camera.fov;
-    const startLook = this.mode === 'bubble'
+    const startLook = (this.mode === 'bubble' || this.mode === 'system')
       ? this.controls.target.clone()
       : this.skyLookDir().multiplyScalar(6);
 
     this.mode = mode;
     this.focusGlide = undefined;
-    this.skyReadout.hidden = mode !== 'celestial';
+    this.skyReadout.hidden = mode === 'bubble';
     this.skyPointers.clear();
     this.setHovered(undefined);
 
     const reduced = this.reducedMotion || !this.profile.animateEffects;
     if (reduced) {
       this.modeTransition = undefined;
-      this.controls.enabled = mode === 'bubble';
+      this.controls.enabled = mode === 'bubble' || mode === 'system';
       if (mode === 'bubble') {
+        this.controls.minDistance = 2;
+        this.controls.maxDistance = 40;
         this.camera.fov = 50;
         this.camera.position.copy(this.bubblePosition);
         this.controls.target.copy(this.bubbleTarget);
+        this.controls.update();
+      } else if (mode === 'system') {
+        this.controls.minDistance = 1.1;
+        this.controls.maxDistance = 26;
+        this.camera.fov = 46;
+        this.camera.position.copy(this.systemPosition);
+        this.controls.target.copy(this.systemTarget);
         this.controls.update();
       } else {
         this.updateSkyCamera();
@@ -915,9 +1100,17 @@ export class Observatory {
 
     // Smooth 900 ms cubic-out camera transition (§7)
     this.controls.enabled = false;
-    const endPos = mode === 'bubble' ? this.bubblePosition.clone() : new THREE.Vector3(0, 0, 0);
-    const endLook = mode === 'bubble' ? this.bubbleTarget.clone() : this.skyLookDir().multiplyScalar(6);
-    const endFov = mode === 'bubble' ? 50 : this.skyFov;
+    const endPos = mode === 'bubble'
+      ? this.bubblePosition.clone()
+      : mode === 'system'
+        ? this.systemPosition.clone()
+        : new THREE.Vector3(0, 0, 0);
+    const endLook = mode === 'bubble'
+      ? this.bubbleTarget.clone()
+      : mode === 'system'
+        ? this.systemTarget.clone()
+        : this.skyLookDir().multiplyScalar(6);
+    const endFov = mode === 'bubble' ? 50 : mode === 'system' ? 46 : this.skyFov;
     this.modeTransition = {
       targetMode: mode,
       startMs: performance.now(),
@@ -949,7 +1142,7 @@ export class Observatory {
   zoom(multiplier: number): void {
     this.focusGlide = undefined;
     this.modeTransition = undefined;
-    if (this.mode === 'bubble') {
+    if (this.mode === 'bubble' || this.mode === 'system') {
       this.controls.enabled = true;
       this.camera.position.sub(this.controls.target).multiplyScalar(multiplier).add(this.controls.target);
       this.controls.update();
@@ -1048,10 +1241,14 @@ export class Observatory {
     const expSig = net.active_expeditions.map(e => `${e.target_node_id}:${e.status}:${e.t_launch_sim_s}:${e.eta_sim_s}`).join(',');
     const wfSig = (view['lightcone.wavefronts'] ?? []).map(w => `${w.event_id}:${w.kind}:${w.messenger_class}`).join(',');
     const discSig = [...discoveredCatalogIds(view, this.catalog)].sort().join(',');
+    const dysonSig = (view['self.dyson']?.batches ?? [])
+      .map(b => `${b.host}:${b.online_year}:${b.end_year ?? ''}:${b.plan.radius_au}:${b.plan.layout}:${b.plan.pole_lon}:${b.plan.pole_lat}:${b.plan.phase_deg}`)
+      .join(',');
+    const worldsSig = `${tel.n_worlds}:${(tel.sector?.stellar_evolution?.luminosity_multiplier ?? 1).toFixed(3)}`;
     return [
       view.epoch_id, view.seat_id, view.civ_gen, coreId,
       this.selected ?? '', this.mode, this.showDissipation ? 1 : 0, this.gridStep,
-      discSig, nodeSig, linkSig, reqSig, expSig, wfSig,
+      discSig, nodeSig, linkSig, reqSig, expSig, wfSig, dysonSig, worldsSig,
     ].join('|');
   }
 
@@ -1081,7 +1278,16 @@ export class Observatory {
   }
 
   update(view: SeatViewProjection | undefined, selected: string | undefined, currentSimTime: number): void {
+    if (currentSimTime < this.authoritativeSimS - SIM_SECONDS_PER_YEAR * 0.05 || !view) {
+      this.lastLiveSimS = currentSimTime;
+    }
     this.currentSimTime = currentSimTime;
+    this.authoritativeSimS = currentSimTime;
+    this.simSyncedPerfMs = performance.now();
+    this.simHalted = Boolean(view?.['extinction.report'].extinct);
+    if (!this.liveClockEnabled || this.simHalted) {
+      this.lastLiveSimS = currentSimTime;
+    }
     if (view) {
       this.sky.setSeatContext(`${view.epoch_id}:${view.seat_id}:${view.civ_gen}`, this.renderer);
       const cid = view['self.telemetry'].core_node_id ?? 'A';
@@ -1116,17 +1322,12 @@ export class Observatory {
     const nextSig = this.computeSceneSignature(view);
     if (selectionChanged || nextSig !== this.lastSceneSignature) {
       this.rebuild();
-    } else {
+    } else if (this.mode !== 'system') {
       this.refreshLabelMeta();
     }
-    for (const child of this.route.children) {
-      const exp = child.userData.expedition as SeatViewProjection['self.network']['active_expeditions'][number] | undefined;
-      if (!exp) continue;
-      const fraction = Math.max(0, Math.min(1, (currentSimTime - exp.t_launch_sim_s) / (exp.eta_sim_s - exp.t_launch_sim_s)));
-      const start = new THREE.Vector3(...exp.origin_local_pos_vec3).sub(this.origin);
-      const end = new THREE.Vector3(...exp.target_local_pos_vec3).sub(this.origin);
-      child.position.copy(start.lerp(end, fraction));
-      for (const trail of child.children) trail.scale.setScalar(Math.min(1, fraction * 20));
+    this.updateExpeditionCraft(this.liveSimSeconds(performance.now()));
+    if (this.mode === 'system') {
+      this.updateSystemKinematics(this.liveSimSeconds(performance.now()));
     }
   }
 
@@ -1332,29 +1533,32 @@ export class Observatory {
     return undefined;
   }
 
-  private addTransitPhoton(start: THREE.Vector3, end: THREE.Vector3, phase: number): void {
-    const dist = Math.max(0.5, start.distanceTo(end));
-    const dot = this.glowTexture
-      ? new THREE.Sprite(new THREE.SpriteMaterial({
-        map: this.glowTexture, color: color.front, transparent: true, opacity: 0.92, depthWrite: false, blending: THREE.AdditiveBlending,
-      }))
-      : new THREE.Mesh(new THREE.SphereGeometry(0.03, 6, 6), new THREE.MeshBasicMaterial({ color: color.front }));
-    if (dot instanceof THREE.Sprite) dot.scale.setScalar(0.18);
-    dot.position.copy(start);
+  private addTransitPhoton(start: THREE.Vector3, end: THREE.Vector3, phaseOffset: number): void {
+    const distLy = Math.max(0.25, start.distanceTo(end));
+    const crests = Math.max(1, Math.min(4, Math.round(distLy)));
+    for (let k = 0; k < crests; k++) {
+      const dot = this.glowTexture
+        ? new THREE.Sprite(new THREE.SpriteMaterial({
+          map: this.glowTexture, color: color.front, transparent: true, opacity: 0.92, depthWrite: false, blending: THREE.AdditiveBlending,
+        }))
+        : new THREE.Mesh(new THREE.SphereGeometry(0.03, 6, 6), new THREE.MeshBasicMaterial({ color: color.front }));
+      if (dot instanceof THREE.Sprite) dot.scale.setScalar(0.18);
+      dot.position.copy(start);
 
-    const tail = new THREE.Line(
-      new THREE.BufferGeometry().setFromPoints([start.clone(), start.clone()]),
-      new THREE.LineBasicMaterial({ color: color.front, transparent: true, opacity: 0.55, depthWrite: false }),
-    );
-    this.route.add(tail, dot);
-    this.transitPhotons.push({
-      dot,
-      tail,
-      start: start.clone(),
-      end: end.clone(),
-      periodSec: Math.max(2.6, dist * 0.85),
-      phase,
-    });
+      const tail = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([start.clone(), start.clone()]),
+        new THREE.LineBasicMaterial({ color: color.front, transparent: true, opacity: 0.55, depthWrite: false }),
+      );
+      this.route.add(tail, dot);
+      this.transitPhotons.push({
+        dot,
+        tail,
+        start: start.clone(),
+        end: end.clone(),
+        distLy,
+        phase: (phaseOffset + k / crests) % 1,
+      });
+    }
   }
 
   private position(item: PublicCatalog[number]): THREE.Vector3 {
@@ -1367,6 +1571,12 @@ export class Observatory {
     this.ringLabelLayer.replaceChildren();
     this.starLabels = [];
     this.ringLabels = [];
+
+    if (this.mode === 'system') {
+      this.rebuildSystemLabels();
+      this.projectOverlayLabels();
+      return;
+    }
 
     const network = this.view?.['self.network'];
     const coreId = this.view?.['self.telemetry'].core_node_id ?? 'A';
@@ -1489,6 +1699,326 @@ export class Observatory {
     }
   }
 
+  private rebuildSystemLabels(): void {
+    const focus = this.systemFocusStar;
+    if (!focus) return;
+    const isZh = this.locale === 'zh-CN';
+    const coreId = this.view?.['self.telemetry'].core_node_id ?? 'A';
+    const isCore = focus.catalog_id === coreId;
+
+    // Host star center label
+    const hostEl = document.createElement('div');
+    hostEl.className = 'star-label';
+    if (isCore) hostEl.dataset.state = 'confirmed';
+    const hostName = document.createElement('span');
+    hostName.className = 'star-label-name';
+    hostName.textContent = `${focus.label} · ${focus.spectral_type}`;
+    const hostMeta = document.createElement('span');
+    hostMeta.className = 'star-label-meta';
+    hostMeta.textContent = isCore
+      ? (isZh ? '母恒星 · 0.00 AU' : 'HOST · 0.00 AU')
+      : (isZh ? `${this.systemDelayLy.toFixed(2)} LY · 推迟系内视图` : `${this.systemDelayLy.toFixed(2)} LY · RETARDED`);
+    hostEl.append(hostName, hostMeta);
+    this.labelLayer.append(hostEl);
+    this.starLabels.push({ id: focus.catalog_id, el: hostEl, metaEl: hostMeta, pos: new THREE.Vector3(0, 0, 0) });
+
+    // Planet orbital labels (bound dynamically to Keplerian worldPos)
+    this.systemPlanets.forEach((planet, idx) => {
+      const el = document.createElement('div');
+      el.className = 'star-label';
+      if (planet.settled) el.dataset.state = 'confirmed';
+      else el.style.opacity = '0.62';
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'star-label-name';
+      nameSpan.textContent = planet.settled
+        ? (isZh ? `栖居世界 W${idx + 1}` : `World W${idx + 1}`)
+        : (isZh ? `伴星天体 P${idx + 1}` : `Planet P${idx + 1}`);
+      const metaSpan = document.createElement('span');
+      metaSpan.className = 'star-label-meta';
+      metaSpan.textContent = `${planet.radiusAu.toFixed(2)} AU · P=${planet.periodYr.toFixed(2)} yr`;
+      el.append(nameSpan, metaSpan);
+      this.labelLayer.append(el);
+      const entry: StarLabelEntry = { id: `${focus.catalog_id}:W${idx + 1}`, el, metaEl: metaSpan, pos: planet.worldPos.clone() };
+      planet.labelEntry = entry;
+      this.starLabels.push(entry);
+    });
+
+    // AU radial reference ring labels
+    const angle = THREE.MathUtils.degToRad(28);
+    for (const au of SYSTEM_AU_RINGS) {
+      const r = auToScene(au);
+      const el = document.createElement('span');
+      el.className = 'ring-label';
+      el.textContent = `${au} AU`;
+      this.ringLabelLayer.append(el);
+      this.ringLabels.push({
+        radius: r,
+        el,
+        pos: new THREE.Vector3(Math.cos(angle) * r, Math.sin(angle) * r, 0),
+      });
+    }
+  }
+
+  private rebuildSystem(): void {
+    const tel = this.view?.['self.telemetry'];
+    const network = this.view?.['self.network'];
+    const coreId = tel?.core_node_id ?? 'A';
+    const discoveredIds = discoveredCatalogIds(this.view, this.catalog);
+    const coreStar = this.catalog.find(s => s.catalog_id === coreId) ?? this.catalog[0];
+    const focus =
+      (this.selected && discoveredIds.has(this.selected)
+        ? this.catalog.find(s => s.catalog_id === this.selected)
+        : undefined) ?? coreStar;
+
+    this.systemFocusStar = focus;
+    this.systemPlanets = [];
+    this.systemSwarms = [];
+    if (!focus) return;
+
+    const isCore = focus.catalog_id === coreId;
+    this.systemDelayLy = !isCore && coreStar
+      ? Math.hypot(
+        focus.local_pos_vec3[0] - coreStar.local_pos_vec3[0],
+        focus.local_pos_vec3[1] - coreStar.local_pos_vec3[1],
+        focus.local_pos_vec3[2] - coreStar.local_pos_vec3[2],
+      )
+      : 0;
+
+    const massSolar = stellarMass(focus.spectral_type);
+    const lumMult = isCore ? (tel?.sector?.stellar_evolution?.luminosity_multiplier ?? 1) : 1;
+    const lumSolar = stellarLuminosity(focus.spectral_type) * lumMult;
+    const minOrbitAu = orbitalThermalBounds(1, focus.spectral_type).min_orbit_au;
+    const hzInAu = 0.95 * Math.sqrt(lumSolar);
+    const hzOutAu = 1.37 * Math.sqrt(lumSolar);
+
+    // 1. Ecliptic AU reference grid, 1200 K thermal floor, and Kopparapu habitable zone annulus
+    const ringOpacities = [0.34, 0.28, 0.36, 0.22, 0.14] as const;
+    SYSTEM_AU_RINGS.forEach((au, idx) => {
+      const r = auToScene(au);
+      const pts = Array.from({ length: 97 }, (_, i) =>
+        new THREE.Vector3(Math.cos((i / 96) * Math.PI * 2) * r, Math.sin((i / 96) * Math.PI * 2) * r, 0));
+      this.grid.add(this.line(pts, color.rule, false, ringOpacities[idx] ?? 0.18));
+    });
+    const maxR = auToScene(5.2);
+    this.grid.add(this.line([new THREE.Vector3(-maxR, 0, 0), new THREE.Vector3(maxR, 0, 0)], color.rule, false, 0.13));
+    this.grid.add(this.line([new THREE.Vector3(0, -maxR, 0), new THREE.Vector3(0, maxR, 0)], color.rule, false, 0.13));
+
+    const thermalR = auToScene(minOrbitAu);
+    this.grid.add(this.arc(thermalR, 0, 360, 80, color.thermal, true, 0.42));
+
+    if (hzOutAu >= 0.05 && hzInAu <= 10) {
+      const inR = auToScene(Math.max(0.05, hzInAu));
+      const outR = auToScene(Math.min(10, hzOutAu));
+      this.grid.add(this.arc(inR, 0, 360, 96, color.selfDim, true, 0.34));
+      this.grid.add(this.arc(outR, 0, 360, 96, color.selfDim, true, 0.34));
+      const hzBand = new THREE.Mesh(
+        new THREE.RingGeometry(inR, outR, 96),
+        new THREE.MeshBasicMaterial({
+          color: color.self,
+          transparent: true,
+          opacity: 0.045,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        }),
+      );
+      this.grid.add(hzBand);
+    }
+
+    // 2. Central Host Star sphere + coronal PSF glow + diffraction spikes
+    const starTint = color.star[focus.spectral_type];
+    const starRadii: Record<PublicCatalog[number]['spectral_type'], number> = {
+      O: 0.25, B: 0.22, A: 0.19, F: 0.17, G: 0.155, K: 0.14, M: 0.125,
+    };
+    const starR = starRadii[focus.spectral_type];
+    const starMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(starR, Math.max(16, this.profile.sphereSegments * 2), Math.max(12, this.profile.sphereSegments)),
+      new THREE.MeshBasicMaterial({ color: starTint }),
+    );
+    starMesh.userData.catalogId = focus.catalog_id;
+    this.stars.add(starMesh);
+
+    if (this.glowTexture) {
+      for (const [scale, opacity] of [[starR * 7.5, 0.52], [starR * 15, 0.2]] as const) {
+        const corona = new THREE.Sprite(new THREE.SpriteMaterial({
+          map: this.glowTexture, color: starTint, transparent: true, opacity, depthWrite: false, blending: THREE.AdditiveBlending,
+        }));
+        corona.scale.setScalar(scale);
+        this.stars.add(corona);
+      }
+    }
+    this.stars.add(this.diffractionSpikes(starR * 3.2, starTint));
+
+    // 3. Outer interstellar compass rim (clickable bearings to discovered neighbor stars)
+    const compassR = 8.4;
+    this.grid.add(this.arc(compassR, 0, 360, 128, color.rule, true, 0.22));
+    for (const item of this.catalog) {
+      if (item.catalog_id === focus.catalog_id || !discoveredIds.has(item.catalog_id)) continue;
+      const dx = item.local_pos_vec3[0] - focus.local_pos_vec3[0];
+      const dy = item.local_pos_vec3[1] - focus.local_pos_vec3[1];
+      const len = Math.hypot(dx, dy);
+      if (len < 1e-3) continue;
+      const rimPos = new THREE.Vector3((dx / len) * compassR, (dy / len) * compassR, 0);
+      const marker = new THREE.Mesh(
+        new THREE.SphereGeometry(0.038, 8, 6),
+        new THREE.MeshBasicMaterial({ color: color.star[item.spectral_type] }),
+      );
+      marker.position.copy(rimPos);
+      marker.userData.catalogId = item.catalog_id;
+      const hit = new THREE.Mesh(
+        new THREE.SphereGeometry(0.28, 8, 6),
+        new THREE.MeshBasicMaterial({ visible: false }),
+      );
+      hit.position.copy(rimPos);
+      hit.userData.catalogId = item.catalog_id;
+      this.stars.add(marker, hit);
+    }
+
+    // 4. Keplerian Planetary Architecture (shown on core & established colonies; zero leak on unvisited stars)
+    const report = network?.nodes.find(n => n.node_id === focus.catalog_id);
+    const isEstablished =
+      isCore ||
+      report?.last_confirmed_status === 'confirmed' ||
+      report?.last_confirmed_status === 'detached_autonomous';
+    const settledCount = isCore ? (tel?.n_worlds ?? 1) : isEstablished ? 1 : 0;
+
+    if (isEstablished) {
+      const rng = { s: hashStr32(`intra-system-v1:${focus.catalog_id}:${focus.spectral_type}`) };
+      const hzScale = Math.max(0.16, Math.min(4.2, Math.sqrt(lumSolar)));
+      const orbitAus = [
+        Math.max(minOrbitAu * 1.15, 1.0 * hzScale),
+        Math.max(minOrbitAu * 1.35, (1.34 + 0.2 * nextRand(rng)) * hzScale),
+        Math.max(minOrbitAu * 1.08, (0.56 + 0.16 * nextRand(rng)) * hzScale),
+        Math.max(minOrbitAu * 1.8, (2.4 + 0.85 * nextRand(rng)) * hzScale),
+      ];
+
+      orbitAus.forEach((au, idx) => {
+        const settled = idx < settledCount;
+        const rScene = auToScene(au);
+        const periodYr = Math.sqrt((au ** 3) / massSolar);
+        const phase0Rad = nextRand(rng) * Math.PI * 2;
+        const inclRad = idx === 0 ? 0 : THREE.MathUtils.degToRad((nextRand(rng) - 0.5) * 4.8);
+        const nodeRad = nextRand(rng) * Math.PI * 2;
+
+        const frame = new THREE.Group();
+        frame.rotation.z = nodeRad;
+        frame.rotation.x = inclRad;
+        frame.updateMatrixWorld(true);
+
+        const track = this.arc(rScene, 0, 360, 96, settled ? color.selfDim : color.rule, !settled, settled ? 0.45 : 0.24);
+        const wake = this.arc(rScene, -54, 0, 24, settled ? color.self : color.ink3, false, settled ? 0.82 : 0.35);
+
+        const bodyGroup = new THREE.Group();
+        const planetMesh = new THREE.Mesh(
+          new THREE.SphereGeometry(settled ? 0.056 : 0.036, 12, 8),
+          new THREE.MeshBasicMaterial({ color: settled ? color.self : color.ink2 }),
+        );
+        bodyGroup.add(planetMesh);
+        if (settled) {
+          const haloRing = this.arc(0.11, 0, 360, 32, color.front, false, 0.78);
+          this.billboards.push(haloRing);
+          bodyGroup.add(haloRing);
+        }
+
+        frame.add(track, wake, bodyGroup);
+        this.route.add(frame);
+        this.systemPlanets.push({
+          frame,
+          body: bodyGroup,
+          wake,
+          radiusScene: rScene,
+          radiusAu: au,
+          periodYr,
+          phase0Rad,
+          settled,
+          worldPos: new THREE.Vector3(),
+        });
+      });
+    }
+
+    // 5. 3D Dyson Swarm Batches (exact orthonormal frame & Keplerian phase matching dyson.ts photometry)
+    const hostBatches = (this.view?.['self.dyson']?.batches ?? []).filter(b => b.host === focus.catalog_id);
+    for (const batch of hostBatches) {
+      const p = batch.plan;
+      const rScene = auToScene(p.radius_au);
+      const periodYr = orbitalPeriod(p, batch.spectral_type);
+      const pole = dysonAxisVec(p.pole_lon, p.pole_lat).normalize();
+      const along = dysonAxisVec(p.pole_lon + 90, 0).normalize();
+      const across = dysonAxisVec(p.pole_lon + 180, 90 - p.pole_lat).normalize();
+      const basisMat = new THREE.Matrix4().makeBasis(along, across, pole);
+
+      const frame = new THREE.Group();
+      frame.quaternion.setFromRotationMatrix(basisMat);
+      frame.add(this.arc(rScene, 0, 360, 96, color.thermal, true, 0.26));
+
+      const rotor = new THREE.Group();
+      const addCollectorCluster = (centerDeg: number, halfSpanDeg: number, nodes: number) => {
+        rotor.add(this.arc(rScene, centerDeg - halfSpanDeg, centerDeg + halfSpanDeg, 28, color.front, false, 0.88));
+        rotor.add(this.arc(rScene * 1.028, centerDeg - halfSpanDeg * 0.65, centerDeg + halfSpanDeg * 0.65, 20, color.thermal, false, 0.56));
+        const pts: THREE.Vector3[] = [];
+        for (let i = 0; i < nodes; i++) {
+          const deg = nodes === 1 ? centerDeg : centerDeg - halfSpanDeg * 0.85 + (2 * halfSpanDeg * 0.85 * i) / (nodes - 1);
+          const rad = THREE.MathUtils.degToRad(deg);
+          pts.push(new THREE.Vector3(Math.cos(rad) * rScene, Math.sin(rad) * rScene, 0));
+        }
+        const collectorDots = new THREE.Points(
+          new THREE.BufferGeometry().setFromPoints(pts),
+          new THREE.PointsMaterial({
+            color: color.front,
+            size: 0.075,
+            ...(this.glowTexture ? { map: this.glowTexture, blending: THREE.AdditiveBlending } : {}),
+            transparent: true,
+            opacity: 0.92,
+            depthWrite: false,
+          }),
+        );
+        rotor.add(collectorDots);
+      };
+
+      if (p.layout === 'ring') {
+        rotor.add(this.arc(rScene, 0, 360, 96, color.front, false, 0.72));
+        rotor.add(this.arc(rScene * 1.024, 0, 360, 96, color.thermal, true, 0.44));
+        const ringPts = Array.from({ length: 24 }, (_, i) => {
+          const a = (i / 24) * Math.PI * 2;
+          return new THREE.Vector3(Math.cos(a) * rScene, Math.sin(a) * rScene, 0);
+        });
+        rotor.add(
+          new THREE.Points(
+            new THREE.BufferGeometry().setFromPoints(ringPts),
+            new THREE.PointsMaterial({
+              color: color.front,
+              size: 0.065,
+              ...(this.glowTexture ? { map: this.glowTexture, blending: THREE.AdditiveBlending } : {}),
+              transparent: true,
+              opacity: 0.88,
+              depthWrite: false,
+            }),
+          ),
+        );
+      } else if (p.layout === 'clump') {
+        addCollectorCluster(0, 43.2, 9);
+      } else {
+        addCollectorCluster(0, 43.2, 9);
+        addCollectorCluster(180, 43.2, 9);
+      }
+
+      frame.add(rotor);
+      this.route.add(frame);
+
+      // Directional thermal radiator exhaust vector
+      const ventDir = dysonAxisVec(p.vent_lon, p.vent_lat).normalize();
+      this.route.add(
+        this.line(
+          [ventDir.clone().multiplyScalar(rScene * 0.88), ventDir.clone().multiplyScalar(rScene * 1.16)],
+          color.thermal,
+          true,
+          0.36,
+        ),
+      );
+
+      this.systemSwarms.push({ frame, rotor, batch, periodYr });
+    }
+  }
+
   private rebuild(): void {
     this.clear(this.stars);
     this.clear(this.route);
@@ -1496,6 +2026,21 @@ export class Observatory {
     this.billboards = [];
     this.animatedGlyphs = [];
     this.transitPhotons = [];
+    this.systemPlanets = [];
+    this.systemSwarms = [];
+    this.systemFocusStar = undefined;
+
+    if (this.mode === 'system') {
+      this.rebuildSystem();
+      this.rebuildLabels();
+      this.updateSystemKinematics(this.liveSimSeconds(performance.now()));
+      for (const board of this.billboards) {
+        board.quaternion.copy(this.camera.quaternion);
+      }
+      this.rebuildHoverPreview();
+      this.lastSceneSignature = this.computeSceneSignature(this.view);
+      return;
+    }
     const network = this.view?.['self.network'];
     const coreId = this.view?.['self.telemetry'].core_node_id ?? 'A';
     const discoveredIds = discoveredCatalogIds(this.view, this.catalog);

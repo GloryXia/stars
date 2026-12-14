@@ -1,6 +1,6 @@
 import { uuidv7 } from './transport.js';
 import {
-  PREDECESSOR_ARCHIVE_END_YR,
+  PREDECESSOR_HORIZON_END_YR,
   buildPredecessorScenario,
   evaluatePredecessorDecision,
   type PredecessorDecision,
@@ -91,7 +91,9 @@ function createFreshLocalRuntime(
   previous_extinction?: ArchivedExtinction,
 ): LocalRuntime {
   const seed = randomSeed();
-  const initialRealS = realSecondsForYears(PREDECESSOR_ARCHIVE_END_YR);
+  // Anchor once at handover horizon so simulation time flows monotonically at global KAPPA_T
+  // with zero clock jumps when unsealing the predecessor follow-up verification tape.
+  const initialRealS = realSecondsForYears(PREDECESSOR_HORIZON_END_YR);
   const anchor_real_ms = Date.now() - Math.round(initialRealS * 1000);
   const state = createCivilization({
     context,
@@ -196,14 +198,6 @@ export function submitPredecessorMissionDecision(decision: PredecessorDecision):
   const evaluation = evaluatePredecessorDecision(scenario, decision);
 
   if (!record.completed) {
-    // Advance clock to horizon end if still earlier so follow-up received_year timestamps are strictly causal (<= t_sim_s)
-    const minHorizonRealS = realSecondsForYears(scenario.horizon_end_year);
-    if (current.state.t_real_s < minHorizonRealS) {
-      const shiftMs = Math.ceil((minHorizonRealS - current.state.t_real_s) * 1000);
-      current.anchor_real_ms -= shiftMs;
-      advanceSimulation(current.state, minHorizonRealS);
-    }
-
     if (current.state.photometry) {
       const existingKeys = new Set(
         current.state.photometry.samples.map(s => `${s.target}:${s.sample_year.toFixed(4)}`),

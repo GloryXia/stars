@@ -86,6 +86,7 @@ const speedOptions: readonly UiSelectOption<number>[] = [
 ];
 const viewModeOptions = computed<UiSegmentOption<MapMode>[]>(() => [
   { value: 'bubble', label: t('bubble'), id: 'bubble' },
+  { value: 'system', label: t('systemView'), id: 'system-view' },
   { value: 'celestial', label: t('celestial'), id: 'celestial' },
 ]);
 const replay = shallowRef<{ timeline: SeatTimeline; catalog: PublicCatalog }>();
@@ -265,6 +266,7 @@ onUnmounted(() => {
       :view="view"
       :selected="selected"
       :now-sim="nowSim"
+      :live-clock="false"
       :stargaze="stargaze"
       :t="t"
       @select="selectStar"

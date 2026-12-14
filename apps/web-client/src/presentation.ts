@@ -27,6 +27,7 @@ export class Presentation {
   private mode: MapMode = 'bubble';
   private locale: Locale = 'zh-CN';
   private showDissipation = true;
+  private liveClock = true;
   private reducedMotionOverride: boolean | undefined;
   private camera: CameraState | undefined;
   private preference: QualityPreference = 'auto';
@@ -170,6 +171,7 @@ export class Presentation {
       );
 
       nextScene.setReducedMotion(this.capabilities().reducedMotion);
+      nextScene.setLiveClock?.(this.liveClock);
       nextScene.setLocale(this.locale);
       nextScene.setMode(this.mode);
       nextScene.setDissipationRing(this.showDissipation);
@@ -233,6 +235,7 @@ export class Presentation {
   setLocale(locale: Locale): void { this.locale = locale; this.scene?.setLocale(locale); }
   setMode(mode: MapMode): void { this.mode = mode; this.scene?.setMode(mode); }
   setDissipationRing(enabled: boolean): void { this.showDissipation = enabled; this.scene?.setDissipationRing(enabled); }
+  setLiveClock(enabled: boolean): void { this.liveClock = enabled; this.scene?.setLiveClock?.(enabled); }
   setReducedMotion(enabled: boolean): void { this.reducedMotionOverride = enabled; this.scene?.setReducedMotion(enabled); }
   triggerWarpEntry(): void {
     if (this.scene) {
