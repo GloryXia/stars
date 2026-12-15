@@ -81,7 +81,7 @@ export const DEFAULT_PHENOMENA_CATALOG: PhenomenaCatalog = phenomenaCatalogSchem
       theta_deg: 142,
       phi_deg: 8,
       emit_start_yr: 0,
-      emit_duration_yr: null,
+      emit_duration_yr: 1_200,
       pre_epoch: true,
       source_strength: 0.095,
       extinction_per_ly: 0,

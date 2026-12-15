@@ -191,11 +191,15 @@ export function swarmPower(state: EvolutionState): number {
   return state.swarm.power;
 }
 
-export function activeSwarmPowerW(state: EvolutionState): number {
+export function swarmPowerWAtHost(state: EvolutionState, hostId: string): number {
   if (state.halted_sim_ms !== null) return 0;
   return swarmOutput(
-    state.swarm.batches.filter(b => b.host === state.swarm.host && b.end_year === undefined),
+    state.swarm.batches.filter(b => b.host === hostId && b.end_year === undefined),
   ).power_w;
+}
+
+export function activeSwarmPowerW(state: EvolutionState): number {
+  return swarmPowerWAtHost(state, state.swarm.host);
 }
 
 function updateSwarmPower(state: EvolutionState): void {
@@ -208,9 +212,10 @@ export function generatingCapacity(state: EvolutionState, mainOnline = !state.gr
   const installed = state.home_facilities;
   const independent = islandPowerCapacity(installed.island_power.installed_t, state.capability_points.energy);
   const main = installedCapacity(installed.power_plant.installed_t, state.capability_points.energy);
-  const survivingMain = Math.max(0, main - state.power_meter.lost_main_units);
+  // Both planetary power plants and Dyson beam-down rectennas feed the connected main grid and share k_drop damage.
+  const connected = Math.max(0, main + swarmPower(state) - state.power_meter.lost_main_units);
   return {
-    power_capacity: independent + (mainOnline ? survivingMain + swarmPower(state) : 0),
+    power_capacity: independent + (mainOnline ? connected : 0),
     industry_capacity: installedCapacity(installed.workshop.installed_t, state.capability_points.industry),
   };
 }
@@ -220,7 +225,14 @@ function wattsPerUnit(state: EvolutionState): number {
 }
 
 function effectiveHabitatRequiredW(state: EvolutionState): number {
-  return state.habitat ? state.habitat.required_w * (state.habitat.env_load_mult ?? 1) : 0;
+  if (!state.habitat) return 0;
+  const mult = state.habitat.env_load_mult ?? 1;
+  if (state.habitat.required_w > 0) {
+    return state.habitat.required_w * mult;
+  }
+  // Even on a temperate cradle with 0 W passive climate load, active astrosphere compression (e.g. GMC passage)
+  // requires planetary radiation & atmospheric stabilization power proportional to (mult - 1).
+  return mult > 1 ? (mult - 1) * 0.30 * wattsPerUnit(state) : 0;
 }
 
 function habitatLoad(state: EvolutionState): number {
@@ -277,7 +289,7 @@ function storageBoundary(state: EvolutionState): number {
   return Number.isSafeInteger(due) ? due : Infinity;
 }
 
-function storedEnergy(state: EvolutionState, now: number): number {
+export function storedEnergy(state: EvolutionState, now: number): number {
   const bank = state.storage;
   const capacity = storageRating(state.home_facilities.energy_storage.installed_t).capacity;
   if (capacity <= 0) return 0;
@@ -342,7 +354,9 @@ export function productivity(state: EvolutionState) {
 }
 
 export function observationPowerFraction(state: EvolutionState): number {
-  return Math.min(1, homeCapacity(state).power_capacity);
+  // Deep-space observatories & neutrino arrays draw megawatts (<5% of a 400 GW planetary grid),
+  // staying at 100% instrument sensitivity unless grid supply collapses near blackout.
+  return Math.min(1, homeCapacity(state).power_capacity / 0.05);
 }
 
 export function currentObservatoryTier(state: EvolutionState): 0 | 1 | 2 | 3 | 4 {
@@ -644,7 +658,7 @@ function durationMs(state: EvolutionState, dimension: EvolutionDimension, unitMa
 
 export function constructionThroughput(
   state: EvolutionState,
-  project: Pick<Construction, 'dimension' | 'unit_mass_t'> | null = state.active_construction,
+  project: { dimension: EvolutionDimension; unit_mass_t?: number } | null = state.active_construction,
 ) {
   const demand = project ? engineeringLoad(projectMaterials(project.dimension, project.unit_mass_t)) : 1;
   const capacity = homeCapacity(state);
@@ -702,10 +716,10 @@ function constructionEstimates(state: EvolutionState, now: number) {
   });
 }
 
-/** Single-planet crustal extraction efficiency: 1.0 once orbital industry (n_worlds >= 2) is unlocked. */
+/** Finite planetary & intra-system extraction efficiency: extra worlds expand accessible reserves rather than granting infinite matter. */
 export function planetaryResourceFactor(state: EvolutionState): number {
   const cfg = activeMechanics().construction;
-  if (!cfg.planetary_depletion_enabled || state.n_worlds >= 2) return 1;
+  if (!cfg.planetary_depletion_enabled) return 1;
   const installed = state.home_facilities;
   const totalT =
     installed.power_plant.installed_t +
@@ -715,9 +729,11 @@ export function planetaryResourceFactor(state: EvolutionState): number {
     installed.observatory.installed_t +
     installed.planetary_defense.installed_t +
     installed.dyson_array.installed_t;
-  if (totalT <= cfg.crustal_reserve_t) return 1;
-  const excess = totalT - cfg.crustal_reserve_t;
-  return cfg.depletion_floor_ratio + (1 - cfg.depletion_floor_ratio) * Math.exp(-excess / cfg.crustal_reserve_t);
+  const effectiveReserveT = cfg.crustal_reserve_t * state.n_worlds ** 1.35;
+  if (totalT <= effectiveReserveT) return 1;
+  const excess = totalT - effectiveReserveT;
+  const floorRatio = Math.min(0.82, cfg.depletion_floor_ratio + 0.08 * (state.n_worlds - 1));
+  return floorRatio + (1 - floorRatio) * Math.exp(-excess / effectiveReserveT);
 }
 
 export function homeFreight(state: EvolutionState, now: number) {
@@ -900,6 +916,8 @@ export function removeConstruction(
   settleEvolution(state, now, confirmedStars);
 }
 
+export const DYSON_MIN_LAUNCH_MASS_T = 5;
+
 export function enqueueDyson(
   state: EvolutionState,
   order: z.infer<typeof dysonOrderSchema>,
@@ -907,6 +925,7 @@ export function enqueueDyson(
   stars: number,
 ) {
   if (state.n_worlds < 2) throw new SimError('DYSON_REQUIRES_ORBITAL_INDUSTRY', 409);
+  if (order.plan.mass_t < DYSON_MIN_LAUNCH_MASS_T) throw new SimError('DYSON_BATCH_TOO_SMALL', 422);
   const thermal = orbitalThermalBounds(order.plan.radius_au, order.spectral_type);
   if (order.plan.radius_au < thermal.min_orbit_au) throw new SimError('DYSON_ORBIT_TOO_HOT', 422);
   if (order.plan.temperature_k < thermal.min_radiator_k) throw new SimError('DYSON_RADIATOR_TOO_COLD', 422);
@@ -970,15 +989,34 @@ export function relocateCoreFacilities(
   now: number,
   destroyed: boolean,
   habitat?: EvolutionState['habitat'],
+  survivingHubStockT?: number,
 ) {
   commitGridLoads(state, now);
   commitStorage(state, now);
-  if (destroyed) endSwarmAt(state, state.swarm.host, now / YEAR_MS);
+  if (destroyed) {
+    endSwarmAt(state, state.swarm.host, now / YEAR_MS);
+    // Physical facilities, stored battery energy, magazine warheads, and depot stock on the destroyed
+    // core star perish locally — zero faster-than-light matter teleportation to the surviving colony.
+    for (const key of Object.keys(state.home_facilities) as Array<keyof EvolutionState['home_facilities']>) {
+      state.home_facilities[key] = { count: 0, installed_t: 0 };
+    }
+    state.power_meter.lost_main_units = 0;
+    state.storage = { at_ms: now, stored: 0 };
+    delete state.defense_magazine_t;
+    delete state.grid_repair;
+    state.active_construction = null;
+    state.build_queue = [];
+    state.home_freight = {
+      at_ms: now,
+      stock: Math.min(depotCapacity(state), Math.max(0, survivingHubStockT ?? 0)),
+    };
+  } else {
+    state.build_queue = state.build_queue.filter(i => i.dimension !== 'dyson_array');
+    if (state.active_construction?.dimension === 'dyson_array') state.active_construction = null;
+  }
   state.swarm.host = host;
   updateSwarmPower(state);
   state.habitat = habitat;
-  state.build_queue = state.build_queue.filter(i => i.dimension !== 'dyson_array');
-  if (state.active_construction?.dimension === 'dyson_array') state.active_construction = null;
   updateCompletion(state);
 }
 
@@ -1129,11 +1167,26 @@ export function shockEvolution(
 
   const before = state.inputs.k_value;
   if (kLoss > 0) {
+    const installed = state.home_facilities;
+    const mainRaw =
+      installedCapacity(installed.power_plant.installed_t, state.capability_points.energy) + swarmPower(state);
     const available = generatingCapacity(state, true).power_capacity;
     const targetK = Math.max(MIN_START_K, before - kLoss);
     const targetUnits = 10 ** (10 * (targetK - state.power_meter.reference_k));
     if (available > targetUnits) {
-      state.power_meter.lost_main_units += available - targetUnits;
+      const dropUnits = available - targetUnits;
+      const beforeLost = state.power_meter.lost_main_units;
+      state.power_meter.lost_main_units = Math.min(mainRaw, beforeLost + dropUnits);
+      const absorbedByMain = state.power_meter.lost_main_units - beforeLost;
+      const leftoverDrop = dropUnits - absorbedByMain;
+      if (leftoverDrop > 1e-9 && installed.island_power.installed_t > 0) {
+        const indCap = islandPowerCapacity(installed.island_power.installed_t, state.capability_points.energy);
+        if (indCap > 0) {
+          const keepFrac = Math.max(0, (indCap - leftoverDrop) / indCap);
+          installed.island_power.installed_t = Number((installed.island_power.installed_t * keepFrac).toFixed(4));
+          if (installed.island_power.installed_t <= 0) installed.island_power.count = 0;
+        }
+      }
     }
     state.inputs.k_value = powerReading(state).k ?? targetK;
   }
@@ -1150,6 +1203,24 @@ export function shockEvolution(
   }
   updateCompletion(state);
   return Math.max(0, before - state.inputs.k_value);
+}
+
+export function consumeBeaconPulseEnergy(
+  state: EvolutionState,
+  now: number,
+  pulseCostPy = 0.05,
+): void {
+  const sparePower = observationPowerFraction(state);
+  const storedPy = storedEnergy(state, now);
+  if (sparePower < 0.15 && storedPy < pulseCostPy) {
+    throw new SimError('HOME_POWER_UNAVAILABLE', 409);
+  }
+  if (storedPy > 0 && pulseCostPy > 0) {
+    commitGridLoads(state, now);
+    commitStorage(state, now);
+    state.storage.stored = Math.max(0, state.storage.stored - Math.min(state.storage.stored, pulseCostPy));
+    updateCompletion(state);
+  }
 }
 
 export function haltEvolution(state: EvolutionState, now: number): void {

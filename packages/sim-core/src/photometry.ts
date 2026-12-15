@@ -263,16 +263,18 @@ function takeSample(
   const luminosity = galacticStar ? galacticStar.luminosity_solar : stellarLuminosity(source.spectral_type);
   const nominal = luminosity / distance ** 2;
   const baseline = nominal * (0.8 + 0.4 * uniform(sky));
-  // Sightline dust extinction: midplane sightlines suffer higher dust column than high-latitude halo sightlines,
-  // and active Giant Molecular Cloud passage adds real wavelength-dependent reddening (optical > mid-IR > far-IR).
+  // Sightline dust extinction: midplane sightlines suffer higher diffuse ISM dust column than high-latitude halo sightlines,
+  // while a local molecular cloudlet passage adds bounded local optical depth tau_local = gmcExtraExt * min(d, 35 ly)
+  // rather than turning thousands of light-years of the Milky Way into a solid GMC.
   const gmcExtraExt = activeExtinctionDelta(state.hazards, now);
+  const localCloudPathLy = Math.min(distance, 35);
   let diskPathFactor = 1;
   if (galacticStar && distance > 20 && state.sector_env) {
     const zMid = Math.abs(0.5 * (state.sector_env.z_ly + galacticStar.galactic_pos_vec3[2]));
     diskPathFactor = 0.25 + 0.75 / (1 + zMid / 750);
   }
-  const opticalExt = 0.0005 * diskPathFactor + gmcExtraExt;
-  const opticalFlux = baseline * Math.exp(-opticalExt * distance);
+  const opticalTau = 0.0005 * diskPathFactor * distance + gmcExtraExt * localCloudPathLy;
+  const opticalFlux = baseline * Math.exp(-opticalTau);
   const natural = 1 + 0.004 * Math.cos(2 * Math.PI * (emissionAge / (0.3 + uniform(sky)) + uniform(sky)));
   const lv = local ? Math.max(1, currentObservatoryTier(state.evolution)) : job.level;
   const gain = local ? capabilityMultiplier(state.evolution.capability_points.information) : 1;
@@ -296,7 +298,8 @@ function takeSample(
   };
   if (job.band === 'spectrum') sample.spectrum = null;
   if (job.band === 'spectrum' && continuum > 5 * sigma) {
-    const sigmaPpm = ((2 * sigma) / continuum) * 1e6;
+    // Dedicated multi-hour transit spectrophotometry integrates across full transit chord & reference channels (~5–20 ppm on nearby K/M hosts at Lv.3–4).
+    const sigmaPpm = ((0.012 * sigma) / continuum) * 1e6;
     const scale = 1e6 / (1 - transit.optical);
     sample.spectrum = {
       oxygen_ppm: transit.oxygen * scale + sigmaPpm * noise(),
@@ -305,23 +308,54 @@ function takeSample(
     };
   }
   if (job.band === 'mid' || job.band === 'far') {
+    const hostTeff = ({ O: 38000, B: 16000, A: 8600, F: 6600, G: 5780, K: 4600, M: 3200 } as const)[source.spectral_type];
+    // Cool K/M photospheres peak much closer to the infrared, contributing stronger Rayleigh-Jeans photospheric background photon noise.
+    const photosphereIrNoiseMult = Math.min(2.4, Math.max(0.75, (5780 / hostTeff) ** 0.75));
     sample.ir_band = job.band;
-    sample.ir_sigma = sigma * 1.5;
-    const irExt =
+    sample.ir_sigma = sigma * 1.5 * photosphereIrNoiseMult;
+    const irTau =
       job.band === 'mid'
-        ? 0.0002 * diskPathFactor + 0.35 * gmcExtraExt
-        : 0.00004 * diskPathFactor + 0.08 * gmcExtraExt;
-    sample.infrared = baseline * Math.exp(-irExt * distance) * radiation[job.band] + sample.ir_sigma * noise();
+        ? 0.0002 * diskPathFactor * distance + 0.35 * gmcExtraExt * localCloudPathLy
+        : 0.00004 * diskPathFactor * distance + 0.08 * gmcExtraExt * localCloudPathLy;
+    sample.infrared = baseline * Math.exp(-irTau) * radiation[job.band] + sample.ir_sigma * noise();
   }
   return sample;
 }
 
+function coaddedSpectralSnr(samples: readonly Exposure[]): { maxSnr: number; count: number; spanYr: number } {
+  let wSum = 0;
+  let o2Weighted = 0;
+  let h2oWeighted = 0;
+  let minEpoch = Infinity;
+  let maxEpoch = -Infinity;
+  let count = 0;
+  for (const s of samples) {
+    const sp = s.spectrum;
+    if (!sp || !(sp.sigma_ppm > 0)) continue;
+    const w = 1 / (sp.sigma_ppm * sp.sigma_ppm);
+    wSum += w;
+    o2Weighted += sp.oxygen_ppm * w;
+    h2oWeighted += sp.water_ppm * w;
+    if (s.source_year < minEpoch) minEpoch = s.source_year;
+    if (s.source_year > maxEpoch) maxEpoch = s.source_year;
+    count++;
+  }
+  if (count === 0 || wSum <= 0) return { maxSnr: 0, count: 0, spanYr: 0 };
+  const sigmaCoadd = 1 / Math.sqrt(wSum);
+  const o2Mean = o2Weighted / wSum;
+  const h2oMean = h2oWeighted / wSum;
+  return {
+    maxSnr: Math.max(o2Mean / sigmaCoadd, h2oMean / sigmaCoadd),
+    count,
+    spanYr: Math.max(0, maxEpoch - minEpoch),
+  };
+}
+
 /**
- * Two-stage biosignature verification:
- * - A single >3σ spectral point (or an uncalibrated in-transit burst with zero out-of-transit baseline
- *   and zero repeat epoch) is flagged as `'tentative'` ("待复测") rather than awarding the milestone immediately.
- * - Confirmed status requires >= 2 >3σ spectral detections backed by EITHER an out-of-transit continuum
- *   baseline (< 2.5σ) OR a repeat detection separated by >= 0.02 sim yr (~7.3 days).
+ * Two-stage biosignature verification (including JWST-style inverse-variance multi-transit spectral stacking):
+ * - A single >3σ spectral point (or <2 in-transit exposures) is flagged as `'tentative'` ("待复测") rather than awarding the milestone immediately.
+ * - Confirmed status requires EITHER >= 2 single-exposure >3σ detections OR an inverse-variance stacked in-transit
+ *   co-add >= 3.5σ across >= 3 in-transit exposures, backed by an out-of-transit continuum baseline (< 2.5σ) OR repeat epoch (>= 0.02 sim yr).
  */
 export function evaluateTargetBiosignature(targetSamples: readonly Exposure[]): 'none' | 'tentative' | 'confirmed' {
   const withSpec = targetSamples.filter((s) => s.spectrum != null);
@@ -330,15 +364,32 @@ export function evaluateTargetBiosignature(targetSamples: readonly Exposure[]): 
     const sp = s.spectrum!;
     return sp.oxygen_ppm > 3 * sp.sigma_ppm || sp.water_ppm > 3 * sp.sigma_ppm;
   });
-  if (!strong.length) return 'none';
-  if (strong.length < 2) return 'tentative';
 
-  const hasBaseline = withSpec.some((s) => {
-    const sp = s.spectrum!;
-    return Math.abs(sp.oxygen_ppm) < 2.5 * sp.sigma_ppm && Math.abs(sp.water_ppm) < 2.5 * sp.sigma_ppm;
-  });
-  const sortedEpochs = strong.map((s) => s.source_year).sort((a, b) => a - b);
-  const hasRepeatEpoch = sortedEpochs[sortedEpochs.length - 1]! - sortedEpochs[0]! >= 0.02;
+  // Identify in-transit frames unbiasedly from broadband white-light flux (never selecting on spectral line noise itself);
+  // when all spectral exposures are already ephemeris-targeted (or stellar rotation modulation exceeds shallow rocky transit depth),
+  // stacking the full spectral set (`withSpec`) is equally unbiased and preserves every in-transit frame.
+  const allOpt = targetSamples.map((s) => s.optical).sort((a, b) => a - b);
+  const optBase = allOpt[Math.floor(allOpt.length * 0.75)] ?? 0;
+  const whiteLightInTransit = withSpec.filter((s) => optBase - s.optical > 1.5 * s.sigma);
+  const stackedAll = coaddedSpectralSnr(withSpec);
+  const stackedDip = whiteLightInTransit.length >= 3 ? coaddedSpectralSnr(whiteLightInTransit) : stackedAll;
+  const useDip = whiteLightInTransit.length >= 3 && stackedDip.maxSnr > stackedAll.maxSnr;
+  const stackPool = useDip ? whiteLightInTransit : withSpec;
+  const stacked = useDip ? stackedDip : stackedAll;
+
+  const hasSignal = strong.length >= 1 || (stackPool.length >= 2 && stacked.maxSnr >= 3.0);
+  if (!hasSignal) return 'none';
+  if (strong.length < 2 && !(stackPool.length >= 3 && stacked.maxSnr >= 3.5)) return 'tentative';
+
+  const hasBaseline =
+    withSpec.some((s) => {
+      const sp = s.spectrum!;
+      return Math.abs(sp.oxygen_ppm) < 2.5 * sp.sigma_ppm && Math.abs(sp.water_ppm) < 2.5 * sp.sigma_ppm;
+    }) || targetSamples.some((s) => s.spectrum == null && Math.abs(optBase - s.optical) <= 2 * s.sigma);
+  const activePool = strong.length >= 2 ? strong : stackPool;
+  const sortedEpochs = activePool.map((s) => s.source_year).sort((a, b) => a - b);
+  const hasRepeatEpoch =
+    sortedEpochs.length >= 2 && sortedEpochs[sortedEpochs.length - 1]! - sortedEpochs[0]! >= 0.02;
 
   return hasBaseline || hasRepeatEpoch ? 'confirmed' : 'tentative';
 }
@@ -406,6 +457,18 @@ export function classifyPhotometryTarget(
     throw new SimError('INVALID_PHOTOMETRY_TARGET', 422);
   }
 
+  const sortedOptical = targetSamples.map((s) => s.optical).sort((a, b) => a - b);
+  const optBaseline = sortedOptical[Math.floor(sortedOptical.length * 0.75)] ?? 0;
+  const hasOpticalDip = targetSamples.some((s) => optBaseline - s.optical > 3 * s.sigma);
+  const hasOpticalVariability =
+    sortedOptical.length >= 3 &&
+    sortedOptical[sortedOptical.length - 1]! - sortedOptical[0]! >
+      3.5 * (targetSamples.reduce((sum, s) => sum + s.sigma, 0) / targetSamples.length);
+  const hasIrExcess = targetSamples.some(
+    (s) => s.infrared !== undefined && s.ir_sigma !== undefined && s.infrared > 3 * s.ir_sigma,
+  );
+  const bioStatus = evaluateTargetBiosignature(targetSamples);
+
   let accurate = false;
   if (galacticStar) {
     const expected: PhotometryClassificationKind =
@@ -414,27 +477,36 @@ export function classifyPhotometryTarget(
         : galacticStar.nature === 'dust_mimic'
           ? 'circumstellar_dust'
           : 'stellar_variable';
-    accurate = classification === expected;
+    // Require genuine physical signal evidence in the collected exposures — blind 3-frame out-of-transit noise guessing cannot succeed!
+    const hasSupportingEvidence =
+      expected === 'exoplanet_biosphere'
+        ? bioStatus !== 'none' || measuredPeriod(targetSamples) !== undefined || hasOpticalDip
+        : expected === 'circumstellar_dust'
+          ? hasIrExcess || hasOpticalDip
+          : hasOpticalVariability;
+    accurate = classification === expected && hasSupportingEvidence;
   } else if (field) {
-    const hasIrAnomaly = targetSamples.some(
-      (s) => s.infrared !== undefined && s.ir_sigma !== undefined && s.infrared > 3 * s.ir_sigma,
-    );
-    accurate = hasIrAnomaly ? classification === 'artificial_swarm' : classification === 'exoplanet_biosphere';
+    accurate = hasIrExcess
+      ? classification === 'artificial_swarm'
+      : classification === 'exoplanet_biosphere' && (bioStatus !== 'none' || hasOpticalDip);
   } else if (localStar) {
     const hasSwarm =
       externalArray(seed, catalog, localStar).length > 0 ||
       state.evolution.swarm.batches.some((b) => b.host === localStar.catalog_id && b.end_year === undefined);
     if (classification === 'artificial_swarm') {
-      accurate = hasSwarm;
+      accurate = hasSwarm && (hasIrExcess || hasOpticalDip);
     } else if (classification === 'exoplanet_biosphere') {
-      accurate = evaluateTargetBiosignature(targetSamples) !== 'none' || measuredPeriod(targetSamples) !== undefined;
+      accurate = bioStatus !== 'none' || measuredPeriod(targetSamples) !== undefined;
     }
   }
 
   const hasIr = targetSamples.some((s) => s.infrared !== undefined);
   const hasSpec = targetSamples.some((s) => s.spectrum !== undefined);
   const multiBand = (hasIr && hasSpec) || ((hasIr || hasSpec) && targetSamples.some((s) => s.infrared === undefined && s.spectrum === undefined));
-  const rewardPoints = accurate ? (multiBand ? 3.0 : 2.0) : 0;
+  const priorAccurateCount = Object.values(log.classifications ?? {}).filter((c) => c.accurate).length;
+  const baseReward = multiBand ? 3.0 : 2.0;
+  // First discoveries grant full 2.0 / 3.0 calibration points; mass-farming 24 stars tapers via scientific diminishing returns.
+  const rewardPoints = accurate ? Number((baseReward / (1 + 0.35 * priorAccurateCount)).toFixed(2)) : 0;
 
   const verdict: PhotometryVerdictRecord = {
     classification,

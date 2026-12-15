@@ -5,6 +5,7 @@ import {
   freightRoute,
   FREIGHT_CAPACITY_T,
   expeditionSupport,
+  stationFreightStock,
   KAPPA_T,
   SIM_SECONDS_PER_YEAR,
   SCHEMA_VERSION,
@@ -32,6 +33,7 @@ import {
   swarmOutput,
   mainSequenceEvolution,
   capabilityMultiplier,
+  payloadMassRatioOf,
   propellantPerLyOf,
   resolvePropulsionTier,
   resolveDiscoveredCatalogIds,
@@ -126,6 +128,7 @@ import {
   endSwarmAt,
   swarmPower,
   activeSwarmPowerW,
+  swarmPowerWAtHost,
   interruptHomeGrid,
   evolutionStateSchema,
   createEvolution,
@@ -164,6 +167,7 @@ import {
   applyMagnetarFlare,
   applyStellarFlyby,
   applyMolecularCloud,
+  applyDysonThermalPerturbation,
   spawnGrbBurst,
   activeExtinctionDelta,
   type SupernovaBurst,
@@ -262,6 +266,7 @@ const eventSchema = z.object({
     'node_detach',
     'node_sync',
     'node_abandon',
+    'resupply_delivery',
   ]),
   access_node: z.string().optional(),
   request_id: z.string().optional(),
@@ -519,14 +524,17 @@ function projectAutonomousBranches(state: SimulationState, nowMs: number): Auton
     const star = catalog.find(s => s.catalog_id === node.node_id);
     if (!star) continue;
     const dCore = cradleDistance(state, node.node_id);
-    const detachedAt = state.coordination[node.node_id]?.t_decided_sim_s ?? node.t_source_sim_s;
-    // Causal light-cone observation time: no FTL telemetry from detached colonies.
-    const observedSimS = Math.max(detachedAt, nowSimS - dCore * SIM_SECONDS_PER_YEAR);
+    const coordDetach = state.coordination[node.node_id]?.t_decided_sim_s;
+    // A detach order issued at core takes d_core / c to reach the remote colony before local isolation begins.
+    const remoteDetachedAt =
+      coordDetach !== undefined ? coordDetach + dCore * SIM_SECONDS_PER_YEAR : node.t_source_sim_s;
+    // Causal light-cone observation time: no FTL telemetry from detached colonies (round-trip 2*d_core/c horizon).
+    const observedSimS = Math.max(remoteDetachedAt, nowSimS - dCore * SIM_SECONDS_PER_YEAR);
     out.push(
       evaluateAutonomousBranch(
         state.species,
         node.node_id,
-        detachedAt,
+        remoteDetachedAt,
         observedSimS,
         star.spectral_type,
         seed,
@@ -579,6 +587,40 @@ function autonomousBranchWaveSources(state: SimulationState): WaveSource[] {
   return sources;
 }
 
+function supernovaPrecursorWaveSources(state: SimulationState): WaveSource[] {
+  if (!state.hazards || !activeHazardsConfig().supernova.enabled) return [];
+  const sources: WaveSource[] = [];
+  for (const burst of state.hazards.supernovae) {
+    if (burst.burst_kind === 'grb') continue;
+    const shockBreakoutSimS = burst.emit_sim_ms / 1000;
+    // Pre-supernova late silicon-burning & core-collapse thermal neutrino burst precedes envelope shock breakout,
+    // giving Tier 3+ neutrino observatories causal SNEWS early warning before the ionizing blast wave arrives.
+    const precursorStartS = Math.max(0, shockBreakoutSimS - 2.0 * SIM_SECONDS_PER_YEAR);
+    const precursorEndS = Math.max(precursorStartS + 0.1 * SIM_SECONDS_PER_YEAR, shockBreakoutSimS + 0.5 * SIM_SECONDS_PER_YEAR);
+    sources.push({
+      source_id: `precursor:${burst.event_id}`,
+      band: 'neutrino',
+      messenger: 'neutrino',
+      local_pos_vec3: burst.xyz,
+      start_sim_s: precursorStartS,
+      end_sim_s: precursorEndS,
+      pre_epoch: false,
+      source_strength: 0.045,
+      extinction_per_ly: 0,
+      em_stealth_at_emission: 1,
+      phenomenon_edition: {
+        revision: 0,
+        name: { 'zh-CN': '核心坍缩超新星中微子前锋', en: 'Core-Collapse Supernova Neutrino Precursor' },
+        description: {
+          'zh-CN': '近邻大质量前身星硅燃烧终末与核心坍缩释放的强中微子暴，预示高能电离冲击波即将沿光锥抵达。',
+          en: 'Intense core-collapse neutrino burst escaping ahead of stellar envelope shock breakout, warning of an imminent ionizing blast.',
+        },
+      },
+    });
+  }
+  return sources;
+}
+
 function currentWavefronts(state: SimulationState) {
   const catalog = publicCatalog(state);
   const cid = coreIdOf(state);
@@ -599,6 +641,7 @@ function currentWavefronts(state: SimulationState) {
       ...(state.beacon?.peer_sources ?? []),
       ...phenomenaWaveSources(),
       ...autonomousBranchWaveSources(state),
+      ...supernovaPrecursorWaveSources(state),
     ],
     extraExtinctionPerLy: activeExtinctionDelta(state.hazards, state.t_sim_ms),
   });
@@ -804,6 +847,20 @@ function commitBlackoutWager(
   if (stockBefore + 1e-9 < committed_t) {
     throw new SimError('INSUFFICIENT_FREIGHT', 409);
   }
+  const nowSimS = state.t_sim_ms / 1000;
+  let delivered_t: number | undefined;
+  let deliver_due_sim_s: number | undefined;
+  if (choice === 'blind_resupply') {
+    // Mass conservation & sublight kinematics: 12 t gross launch mass = 6 t sublight propellant/braking + 6 t dry cargo.
+    delivered_t = 6;
+    const flightS = Math.max(
+      SIM_SECONDS_PER_YEAR,
+      expedition.route.eta_sim_s - expedition.route.t_launch_sim_s,
+    );
+    const returnOneWayS = cradleDistance(state, expedition.route.target_node_id) * SIM_SECONDS_PER_YEAR;
+    deliver_due_sim_s = nowSimS + flightS + returnOneWayS;
+    dueMs(deliver_due_sim_s);
+  }
   commitHomeFreight(state.evolution, state.t_sim_ms);
   state.evolution.home_freight.stock = Math.max(0, state.evolution.home_freight.stock - committed_t);
   if (choice === 'defense_reserve') {
@@ -813,10 +870,20 @@ function commitBlackoutWager(
   expedition.route.blackout_wager = {
     choice,
     committed_t,
-    decided_sim_s: state.t_sim_ms / 1000,
+    ...(delivered_t !== undefined && { delivered_t }),
+    ...(deliver_due_sim_s !== undefined && { deliver_due_sim_s }),
+    decided_sim_s: nowSimS,
     stock_at_decision_t: Number(stockBefore.toFixed(2)),
     resolved_outcome: 'pending',
   };
+  if (choice === 'blind_resupply' && deliver_due_sim_s !== undefined) {
+    enqueue(state, {
+      kind: 'resupply_delivery',
+      due_sim_ms: dueMs(deliver_due_sim_s),
+      phase_rank: 2,
+      request_id: expId,
+    });
+  }
 }
 
 function resolveExpeditionBlackoutWager(
@@ -827,38 +894,19 @@ function resolveExpeditionBlackoutWager(
   const wager = expedition.route.blackout_wager;
   if (!wager || wager.resolved_outcome !== 'pending') return;
   wager.resolved_sim_s = arrivedMs / 1000;
-  const stars = confirmedStarCount(state);
 
   if (wager.choice === 'defense_reserve') {
+    // 100% mass-conserving: unused interceptor warheads remain stored in defense_magazine_t (no conjured points or vanished mass).
     wager.resolved_outcome = 'defense_shielded';
-    commitHomeFreight(state.evolution, arrivedMs);
-    if ((state.evolution.defense_magazine_t ?? 0) >= 8 - 1e-9) {
-      const remMag = Math.max(0, (state.evolution.defense_magazine_t ?? 0) - 8);
-      if (remMag > 1e-9) state.evolution.defense_magazine_t = remMag;
-      else delete state.evolution.defense_magazine_t;
-      state.evolution.home_freight.stock = Math.min(
-        depotCapacity(state.evolution),
-        state.evolution.home_freight.stock + 4,
-      );
-    }
-    state.evolution.initial_points += 1.0;
-    investCapability(state.evolution, 'survival', 1.0, arrivedMs, stars);
     return;
   }
 
   if (expedition.outcome === 'success') {
+    // Cargo pod is still in sublight flight until `deliver_due_sim_s`; no FTL teleportation or conjured points at receipt time.
     wager.resolved_outcome = 'colony_boosted';
-    const capT = activeMechanics().expedition.freight_capacity_t;
-    const targetId = expedition.route.target_node_id;
-    const curRem = state.freight_remainders?.[targetId] ?? 0;
-    (state.freight_remainders ??= {})[targetId] = Math.min(capT, curRem + 18);
-    state.evolution.initial_points += 2.0;
-    investCapability(state.evolution, 'organization', 2.0, arrivedMs, stars);
   } else if (expedition.outcome === 'incomplete' || expedition.outcome === 'station_failed') {
+    // Never retroactively alter past remote construction progress; in-flight cargo pod stages at destination on sublight arrival.
     wager.resolved_outcome = 'followup_staged';
-    const boosted = Math.min(0.95, (expedition.result_progress ?? 0) + 0.3);
-    expedition.result_progress = boosted;
-    expedition.route.reported_progress = boosted;
   } else {
     wager.resolved_outcome = 'wasted_on_lost_ship';
   }
@@ -893,12 +941,13 @@ function dispatchExpedition(state: SimulationState, command: SeatCommandEnvelope
   if (requestedPayload !== undefined && !state.freight_draws) throw new SimError('FREIGHT_UNAVAILABLE', 409);
 
   const expCfg = activeMechanics().expedition;
-  const propulsionTier = resolvePropulsionTier(
-    state.evolution.capability_points.space,
-    state.evolution.capability_points.energy,
-    activeMechanics().propulsion,
-    activeSwarmPowerW(state.evolution),
-  );
+  const resolveOriginTier = (originId: string) =>
+    resolvePropulsionTier(
+      state.evolution.capability_points.space,
+      state.evolution.capability_points.energy,
+      activeMechanics().propulsion,
+      swarmPowerWAtHost(state.evolution, originId),
+    );
   const freight =
     state.freight_draws &&
     freightRoute(
@@ -914,8 +963,7 @@ function dispatchExpedition(state: SimulationState, command: SeatCommandEnvelope
         coreId: cid,
         stationCapacityT: expCfg.freight_capacity_t,
         freightPerYear: expCfg.freight_t_per_year,
-        speedC: propulsionTier.speed_c,
-        propellantPerLyT: propellantPerLyOf(propulsionTier),
+        resolveOriginTier,
       },
     );
 
@@ -924,6 +972,7 @@ function dispatchExpedition(state: SimulationState, command: SeatCommandEnvelope
   }
 
   const origin = freight?.origin ?? nearestExpeditionOrigin(catalog, target, syncedNodes.map(node => node.node_id))!;
+  const propulsionTier = freight?.tier ?? resolveOriginTier(origin.catalog_id);
   const timing = freight?.timing ?? expeditionTiming(core, origin, target, propulsionTier.speed_c);
   const returnTime = timing.returnDistanceLy * SIM_SECONDS_PER_YEAR;
   const start = state.t_sim_ms / 1000;
@@ -952,7 +1001,7 @@ function dispatchExpedition(state: SimulationState, command: SeatCommandEnvelope
           targetAttempts.length + 1,
           timing.distanceLy,
           expeditionSupport(
-            productivity(state.evolution).total,
+            origin.catalog_id === cid ? productivity(state.evolution).total : 1,
             freight?.load.payload,
             origin.catalog_id === cid ? state.evolution.capability_points.industry : 0,
             expCfg.reference_payload_t,
@@ -1265,40 +1314,74 @@ function habitatAt(node: string, state: SimulationState) {
 }
 
 /** If current core is destroyed while intact remote colonies survive, re-anchor to nearest survivor. */
-function attemptCoreHandover(state: SimulationState, nowMs: number, sdiPulse = 0.18): boolean {
+function attemptCoreHandover(
+  state: SimulationState,
+  nowMs: number,
+  sdiPulse = 0.18,
+  doomedNodeIds?: ReadonlySet<string>,
+): boolean {
   const recovery = activeHazardsConfig().recovery;
   if (!recovery.core_handover_enabled) return false;
   const cid = coreIdOf(state);
   const syncedSet = new Set(activeNodes(state).map(n => n.node_id));
-  const survivors = colonizedNodes(state).filter(n => n.node_id !== cid);
+  const survivors = colonizedNodes(state).filter(n => n.node_id !== cid && !doomedNodeIds?.has(n.node_id));
   if (!survivors.length) return false;
   survivors.sort(
     (a, b) => (syncedSet.has(a.node_id) ? 0 : 1) - (syncedSet.has(b.node_id) ? 0 : 1) || cradleDistance(state, a.node_id) - cradleDistance(state, b.node_id),
   );
   const newCore = survivors[0]!;
+  const catalog = publicCatalog(state);
+  const oldCoreStar = catalog.find(s => s.catalog_id === cid);
+  const newCoreStar = catalog.find(s => s.catalog_id === newCore.node_id);
+  const dOldToNew = oldCoreStar && newCoreStar ? starDistanceLy(oldCoreStar, newCoreStar) : 0;
+  const nowSimS = nowMs / 1000;
   const oldCoreNode = state.nodes.find(n => n.node_id === cid);
   if (oldCoreNode) {
     oldCoreNode.last_confirmed_status = 'destroyed';
-    oldCoreNode.t_source_sim_s = nowMs / 1000;
-    oldCoreNode.t_arrive_sim_s = nowMs / 1000;
+    oldCoreNode.t_source_sim_s = nowSimS;
+    oldCoreNode.t_arrive_sim_s = nowSimS + dOldToNew * SIM_SECONDS_PER_YEAR;
   }
-  relocateCoreFacilities(state.evolution, newCore.node_id, nowMs, true, habitatAt(newCore.node_id, state));
+  const expCfg = activeMechanics().expedition;
+  const newCoreAnchor = state.freight_draws?.[newCore.node_id] ?? newCore.t_arrive_sim_s;
+  const localNewCoreStock = state.freight_draws
+    ? stationFreightStock(
+        nowSimS,
+        newCoreAnchor,
+        state.freight_remainders?.[newCore.node_id],
+        expCfg.freight_capacity_t,
+        expCfg.freight_t_per_year,
+      )
+    : 0;
+  if (state.freight_draws) delete state.freight_draws[newCore.node_id];
+  if (state.freight_remainders) delete state.freight_remainders[newCore.node_id];
+
+  relocateCoreFacilities(
+    state.evolution,
+    newCore.node_id,
+    nowMs,
+    true,
+    habitatAt(newCore.node_id, state),
+    localNewCoreStock,
+  );
   state.core_node_id = newCore.node_id;
   newCore.last_confirmed_status = 'confirmed';
   delete state.coordination[newCore.node_id];
 
   const rSync = stabilityNetwork(state.evolution, Math.max(1, activeNodes(state).length)).r_sync_ly;
-  const expiry = nowMs / 1000 + realToSimSeconds(86400);
+  const expiry = nowSimS + realToSimSeconds(86400);
   for (const node of survivors) {
     if (node.node_id === newCore.node_id) continue;
-    const timings = { available: true, t_source_sim_s: nowMs / 1000, t_arrive_sim_s: nowMs / 1000, valid_until_sim_s: expiry };
+    const peerStar = catalog.find(s => s.catalog_id === node.node_id);
+    const dPeer = newCoreStar && peerStar ? starDistanceLy(newCoreStar, peerStar) : 0;
+    const arrivePeerS = nowSimS + dPeer * SIM_SECONDS_PER_YEAR;
+    const timings = { available: true, t_source_sim_s: nowSimS, t_arrive_sim_s: arrivePeerS, valid_until_sim_s: expiry + dPeer * SIM_SECONDS_PER_YEAR };
     for (const [from_node_id, to_node_id] of [[newCore.node_id, node.node_id], [node.node_id, newCore.node_id]] as const) {
       const link = state.links.find(l => l.from_node_id === from_node_id && l.to_node_id === to_node_id);
       if (link) Object.assign(link, timings);
       else state.links.push({ from_node_id, to_node_id, ...timings });
     }
     if (cradleDistance(state, node.node_id) > Math.max(0.20, rSync * 0.90)) {
-      state.coordination[node.node_id] = { mode: 'detached', t_decided_sim_s: nowMs / 1000 };
+      state.coordination[node.node_id] = { mode: 'detached', t_decided_sim_s: nowSimS };
     }
   }
   setCradleWorlds(state.evolution, 1, nowMs, confirmedStarCount(state), remoteSpan(state));
@@ -1306,9 +1389,9 @@ function attemptCoreHandover(state: SimulationState, nowMs: number, sdiPulse = 0
   shockEvolution(state.evolution, nowMs, recovery.core_handover_k_drop, { pulse: Math.min(recovery.core_handover_sdi_cap, sdiPulse) });
   if (state.instability) {
     state.instability.crisis_count++;
-    state.instability.last_event = { kind: 'core_handover', t_sim_s: nowMs / 1000, node_id: newCore.node_id };
+    state.instability.last_event = { kind: 'core_handover', t_sim_s: nowSimS, node_id: newCore.node_id };
   }
-  unlockAchievement(state.beacon, 'steady_survivor', nowMs / 1000);
+  unlockAchievement(state.beacon, 'steady_survivor', nowSimS);
   state.view_version++;
   return true;
 }
@@ -1325,6 +1408,18 @@ function resolveSupernovaBurstAt(state: SimulationState, burst: SupernovaBurst, 
   const eventKind = isGrb ? ('grb_wave' as const) : ('supernova_wave' as const);
   const catalog = publicCatalog(state);
   const cid = coreIdOf(state);
+  const doomedAtNow = new Set<string>();
+  const preSyncedIds = new Set(activeNodes(state).map(n => n.node_id));
+  for (const cand of colonizedNodes(state)) {
+    const cStar = catalog.find(s => s.catalog_id === cand.node_id);
+    if (!cStar) continue;
+    const { dist_ly: cDist, lambda_b4: cLambda } = b4FluenceAtNode(burst, cStar.local_pos_vec3);
+    if (burst.emit_sim_ms + Math.ceil(cDist * YEAR_MS) > nowMs) continue;
+    const cNetStars = preSyncedIds.has(cand.node_id) ? Math.max(1, preSyncedIds.size) : 1;
+    if (stabilityNetwork(state.evolution, cNetStars).r_persist < lethalFactor * cLambda) {
+      doomedAtNow.add(cand.node_id);
+    }
+  }
   let changed = false;
   for (const node of [...colonizedNodes(state)]) {
     if (burst.resolved_nodes.includes(node.node_id)) continue;
@@ -1334,11 +1429,12 @@ function resolveSupernovaBurstAt(state: SimulationState, burst: SupernovaBurst, 
     const arrMs = burst.emit_sim_ms + Math.ceil(dist_ly * YEAR_MS);
     if (arrMs > nowMs) continue;
     burst.resolved_nodes.push(node.node_id);
+    const currentCoreId = coreIdOf(state);
     const syncedIds = new Set(activeNodes(state).map(n => n.node_id));
     const netStars = syncedIds.has(node.node_id) ? Math.max(1, syncedIds.size) : 1;
     const rPersistNode = stabilityNetwork(state.evolution, netStars).r_persist;
     if (rPersistNode >= lethalFactor * lambda_b4) {
-      if (isGrb && node.node_id === cid && grbCfg.sdi_pulse_base > 0) {
+      if (isGrb && node.node_id === currentCoreId && grbCfg.sdi_pulse_base > 0) {
         const pulse = grbCfg.sdi_pulse_base / capabilityMultiplier(state.evolution.capability_points.survival);
         shockEvolution(state.evolution, nowMs, 0, { pulse });
         if (state.hazards) {
@@ -1354,10 +1450,10 @@ function resolveSupernovaBurstAt(state: SimulationState, burst: SupernovaBurst, 
       continue;
     }
     if (state.hazards) recordHazardEvent(state.hazards, { kind: eventKind, t_sim_s: nowMs / 1000, node_id: node.node_id });
-    if (node.node_id === cid) {
-      if (!attemptCoreHandover(state, nowMs, recovery.core_handover_sdi_factor * lambda_b4)) {
+    if (node.node_id === currentCoreId) {
+      if (!attemptCoreHandover(state, nowMs, recovery.core_handover_sdi_factor * lambda_b4, doomedAtNow)) {
         extinguish(state, 'Supernova_Blast');
-        endSwarmAt(state.evolution, cid, nowMs / YEAR_MS);
+        endSwarmAt(state.evolution, currentCoreId, nowMs / YEAR_MS);
         state.evolution.swarm.power = 0;
         return true;
       }
@@ -1413,6 +1509,25 @@ function extinguish(state: SimulationState, cause: ExtinctionCause): void {
   }
   state.extinction = { extinct: true, cause, t_extinct_sim_s: state.t_sim_ms / 1000 };
   state.view_version++;
+}
+
+function triggerDeepBunkerContinuity(state: SimulationState, now: number): void {
+  const soc = activeCrisesConfig().sociology;
+  const stars = confirmedStarCount(state);
+  // Deep-bunker continuity prevents biological extinction once, but surface civilization suffers severe grid outage, depot loss, and k_drop.
+  interruptHomeGrid(state.evolution, now, stars);
+  commitHomeFreight(state.evolution, now);
+  state.evolution.home_freight.stock = Number((state.evolution.home_freight.stock * 0.5).toFixed(4));
+  const k_lost = shockEvolution(state.evolution, now, Math.max(0.08, soc.local_crisis_k_loss * 6), {
+    sdiTarget: soc.heavy_shield_reset_sdi,
+  });
+  state.instability!.shield_used = true;
+  state.instability!.crisis_count++;
+  state.instability!.last_event = {
+    kind: 'shield',
+    t_sim_s: now / 1000,
+    ...(k_lost > 0 ? { k_lost: Number(k_lost.toFixed(4)) } : {}),
+  };
 }
 
 function hasHeavyDefenseShield(state: SimulationState): boolean {
@@ -1514,9 +1629,7 @@ function settleInstability(state: SimulationState, due?: InstabilityKind, dueCri
       unlockAchievement(state.beacon, 'steady_survivor', now / 1000);
       state.view_version++;
     } else if (hasHeavyDefenseShield(state) && !hazard.shield_used) {
-      hazard.shield_used = true;
-      shockEvolution(evolution, now, 0, { sdiTarget: soc.heavy_shield_reset_sdi });
-      hazard.last_event = { kind: 'shield', t_sim_s: now / 1000 };
+      triggerDeepBunkerContinuity(state, now);
       unlockAchievement(state.beacon, 'steady_survivor', now / 1000);
       state.view_version++;
     } else {
@@ -1527,9 +1640,7 @@ function settleInstability(state: SimulationState, due?: InstabilityKind, dueCri
   if (state.extinction.extinct) return;
   if (due === 'fatal') {
     if (hasHeavyDefenseShield(state) && !hazard.shield_used) {
-      hazard.shield_used = true;
-      shockEvolution(evolution, now, 0, { sdiTarget: soc.heavy_shield_reset_sdi });
-      hazard.last_event = { kind: 'shield', t_sim_s: now / 1000 };
+      triggerDeepBunkerContinuity(state, now);
       state.view_version++;
     } else {
       extinguish(state, 'ColdWar_SelfDestruct');
@@ -1662,6 +1773,25 @@ function advanceSimulationInternal(
         }
         case 'node_detach':
           break;
+        case 'resupply_delivery': {
+          if (state.extinction.extinct) break;
+          const expedition = state.expeditions.find(({ route }) => route.exp_id === event.request_id);
+          const wager = expedition?.route.blackout_wager;
+          if (!expedition || !wager || wager.choice !== 'blind_resupply') break;
+          if (expedition.outcome === 'ship_lost') break;
+          const deliveredT = wager.delivered_t ?? 6;
+          const targetId = expedition.route.target_node_id;
+          const targetAlive = state.nodes.some(
+            n => n.node_id === targetId && n.last_confirmed_status !== 'destroyed',
+          );
+          if (targetAlive || expedition.outcome === 'incomplete' || expedition.outcome === 'station_failed') {
+            const capT = activeMechanics().expedition.freight_capacity_t;
+            const curRem = state.freight_remainders?.[targetId] ?? 0;
+            (state.freight_remainders ??= {})[targetId] = Math.min(capT, curRem + deliveredT);
+            state.view_version++;
+          }
+          break;
+        }
         case 'node_abandon': {
           if (state.extinction.extinct || !event.access_node) break;
           const dCore = cradleDistance(state, event.access_node);
@@ -1716,9 +1846,13 @@ function advanceSimulationInternal(
       }
     }
 
+    const prevBatchCount = state.evolution.swarm.batches.length;
     if (settleNetworkEvolution(state, next)) {
       if (state.evolution.grid_last_restored_ms === next) {
         unlockAchievement(state.beacon, 'steady_survivor', next / 1000);
+      }
+      if (state.evolution.swarm.batches.length > prevBatchCount) {
+        applyDysonThermalPerturbation(state.hazards, state.evolution, next);
       }
       state.view_version++;
     }

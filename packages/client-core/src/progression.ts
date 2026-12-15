@@ -12,6 +12,7 @@ import {
   resolvePropulsionTier,
   lorentzGamma,
   gmcErosionMultiplier,
+  swarmOutput,
   type ExpeditionFailure,
   type PublicCatalog,
   type SeatViewProjection,
@@ -86,7 +87,15 @@ export function expeditionRoute(
   const target = catalog.find(star => star.catalog_id === targetId);
   if (!core || !target) return;
   const activeIds = network.nodes.filter(node => node.last_confirmed_status === 'confirmed').map(node => node.node_id);
-  const dysonW = view['self.dyson']?.intercepted_w ?? telemetry.energy_balance.orbital_intercepted_w ?? 0;
+  const dysonBatches = view['self.dyson']?.batches;
+  const dysonWAtHost = (hostId: string) => {
+    if (dysonBatches) {
+      const hostActive = dysonBatches.filter(b => b.host === hostId && b.end_year === undefined && !b.passive_ruin);
+      return hostActive.length > 0 ? swarmOutput(hostActive).power_w : 0;
+    }
+    return hostId === coreId ? (view['self.dyson']?.intercepted_w ?? telemetry.energy_balance.orbital_intercepted_w ?? 0) : 0;
+  };
+  const dysonW = dysonWAtHost(coreId);
   const unlockedWithoutDyson = resolvePropulsionTier(
     telemetry.capability_points.space,
     telemetry.capability_points.energy,
@@ -97,12 +106,10 @@ export function expeditionRoute(
     undefined,
     dysonW,
   );
-  const laserSailNeedsDyson = unlockedWithoutDyson.speed_c > propulsion.speed_c;
   const gmcExt = (view['hazards.state'].active_regimes ?? []).reduce(
     (sum, r) => sum + r.extinction_delta_per_ly,
     0,
   );
-  const shipLossMult = propulsion.ism_erosion_mult * gmcErosionMultiplier(gmcExt);
   const freight =
     network.freight_draws &&
     freightRoute(
@@ -118,14 +125,30 @@ export function expeditionRoute(
         coreId,
         speedC: propulsion.speed_c,
         propellantPerLyT: propellantPerLyOf(propulsion),
+        payloadMassRatio: propulsion.payload_mass_ratio ?? 0,
+        resolveOriginTier: (originId) =>
+          resolvePropulsionTier(
+            telemetry.capability_points.space,
+            telemetry.capability_points.energy,
+            undefined,
+            dysonWAtHost(originId),
+          ),
       },
     );
   const origin = freight?.origin ?? nearestExpeditionOrigin(catalog, target, activeIds);
   if (!origin) return;
-  const timing = freight?.timing ?? expeditionTiming(core, origin, target, propulsion.speed_c);
+  const effectivePropulsion = resolvePropulsionTier(
+    telemetry.capability_points.space,
+    telemetry.capability_points.energy,
+    undefined,
+    dysonWAtHost(origin.catalog_id),
+  );
+  const laserSailNeedsDyson = unlockedWithoutDyson.speed_c > effectivePropulsion.speed_c;
+  const shipLossMult = effectivePropulsion.ism_erosion_mult * gmcErosionMultiplier(gmcExt);
+  const timing = freight?.timing ?? expeditionTiming(core, origin, target, effectivePropulsion.speed_c);
   const loadedPayload = freight && (freight.load.shortage > 0 ? 0 : freight.load.payload);
   const support = expeditionSupport(
-    telemetry.pi_productivity.total,
+    origin.catalog_id === coreId ? telemetry.pi_productivity.total : 1,
     loadedPayload,
     origin.catalog_id === coreId ? telemetry.capability_points.industry : 0,
   );
@@ -135,10 +158,10 @@ export function expeditionRoute(
     progress,
     load: freight?.load,
     distanceLy: timing.distanceLy,
-    propulsion,
+    propulsion: effectivePropulsion,
     laserSailNeedsDyson,
-    speedC: propulsion.speed_c,
-    lorentzGamma: lorentzGamma(propulsion.speed_c),
+    speedC: effectivePropulsion.speed_c,
+    lorentzGamma: lorentzGamma(effectivePropulsion.speed_c),
     gmcErosionMult: gmcErosionMultiplier(gmcExt),
     risk: expeditionRisk(timing.distanceLy, support, progress, telemetry.capability_points.space, Math.min(1, 0.01 * shipLossMult)),
     receiptMinutes: (timing.receiptYears * SIM_SECONDS_PER_YEAR) / KAPPA_T / 60,

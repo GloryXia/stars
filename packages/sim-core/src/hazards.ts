@@ -130,7 +130,25 @@ function randomUnitVec(rng: { rng_state: number }): [number, number, number] {
 function effectiveImpactRatePer1000Yr(env: GalacticEnvironment, regimeMult = 1): number {
   const cfg = activeHazardsConfig().impact;
   if (!cfg.enabled || cfg.rate_per_1000yr <= 0) return 0;
-  return cfg.rate_per_1000yr * ((1 - cfg.debris_weight) + cfg.debris_weight * env.debris_index) * regimeMult;
+  // Couple both circumstellar debris belt age and Galactic Oort-cloud stellar tide (derived in env.b1a/b1b & rho_star).
+  const oortTide = (env.rho_star / RHO_STAR_LOCAL) ** 0.95;
+  const envMod = env.debris_index + 0.25 * (oortTide - 1);
+  return cfg.rate_per_1000yr * Math.max(0.1, (1 - cfg.debris_weight) + cfg.debris_weight * Math.max(0.1, envMod)) * regimeMult;
+}
+
+function effectiveGrbRatePer1000Yr(env: GalacticEnvironment): number {
+  const cfg = activeHazardsConfig().grb;
+  if (!cfg.enabled || cfg.rate_per_1000yr <= 0) return 0;
+  // Relativistic GRBs track massive-star/compact-binary populations across galactic environments.
+  return cfg.rate_per_1000yr * Math.max(0.25, Math.min(3.0, 0.45 + 1.4 * env.instability_index));
+}
+
+function effectiveMagnetarRatePer1000Yr(env: GalacticEnvironment): number {
+  const cfg = activeHazardsConfig().magnetar;
+  if (!cfg.enabled || cfg.rate_per_1000yr <= 0) return 0;
+  // Magnetars are short-lived (~10 kyr) core-collapse remnants concentrated in star-forming spiral arms & inner disk, rare in old outer halo.
+  const progScale = Math.max(0.12, Math.min(4.0, (Math.max(1e-5, env.progenitor_prob) / 0.0004) ** 0.6));
+  return cfg.rate_per_1000yr * progScale;
 }
 
 function effectiveStormRatePer1000Yr(env: GalacticEnvironment): number {
@@ -167,11 +185,13 @@ function pushActiveRegime(state: HazardsState, regime: ActiveHazardRegime): void
 export function syncCustomHazardSchedules(state: HazardsState | null, nowMs: number): void {
   if (!state) return;
   const cfg = activeHazardsConfig();
-  if (cfg.grb.enabled && cfg.grb.rate_per_1000yr > 0 && state.next_grb_sim_ms === undefined) {
-    state.next_grb_sim_ms = drawWaitMs(state, nowMs, cfg.grb.rate_per_1000yr, cfg.grb.first_min_lead_years);
+  const grbRate = effectiveGrbRatePer1000Yr(state.env);
+  if (grbRate > 0 && state.next_grb_sim_ms === undefined) {
+    state.next_grb_sim_ms = drawWaitMs(state, nowMs, grbRate, cfg.grb.first_min_lead_years);
   }
-  if (cfg.magnetar.enabled && cfg.magnetar.rate_per_1000yr > 0 && state.next_magnetar_sim_ms === undefined) {
-    state.next_magnetar_sim_ms = drawWaitMs(state, nowMs, cfg.magnetar.rate_per_1000yr, cfg.magnetar.first_min_lead_years);
+  const magRate = effectiveMagnetarRatePer1000Yr(state.env);
+  if (magRate > 0 && state.next_magnetar_sim_ms === undefined) {
+    state.next_magnetar_sim_ms = drawWaitMs(state, nowMs, magRate, cfg.magnetar.first_min_lead_years);
   }
   if (cfg.stellar_flyby.enabled && state.next_flyby_sim_ms === undefined) {
     const flybyRate = effectiveFlybyRatePer1000Yr(state.env);
@@ -269,6 +289,36 @@ export function b4FluenceAtNode(
   return { dist_ly, phi_j_m2, lambda_b4: Math.sqrt(Math.max(0, fluxRatio)) };
 }
 
+/** Immediately compress an overly distant unwarned asteroid impact schedule when a hot ecliptic Dyson swarm comes online. */
+export function applyDysonThermalPerturbation(
+  state: HazardsState | null,
+  evolution: EvolutionState,
+  nowMs: number,
+): boolean {
+  if (!state || !activeHazardsConfig().impact.enabled || state.detected_sim_ms !== null) return false;
+  const activeBatches = evolution.swarm.batches.filter(
+    b => b.host === evolution.swarm.host && b.end_year === undefined,
+  );
+  if (!activeBatches.length) return false;
+  const thermalMult = swarmThermalExposure(activeBatches).impact_perturbation_mult;
+  if (thermalMult <= 1.05) return false;
+  const regimeMult = activeImpactRateMultiplier(state, nowMs) * thermalMult;
+  const elevatedRate = effectiveImpactRatePer1000Yr(state.env, regimeMult);
+  if (elevatedRate <= 0) return false;
+  // Separate deterministic RNG fork so non-perturbing builds never shift main hazard stream
+  const fork = { rng_state: hashSeed(JSON.stringify(['dyson-thermal-perturb-v1', state.rng_state, nowMs, activeBatches.length])) };
+  const accelerated = drawWaitMs(
+    fork,
+    nowMs,
+    elevatedRate,
+    activeHazardsConfig().impact.repeat_min_lead_years / Math.sqrt(regimeMult),
+  );
+  if (accelerated !== null && (state.impact_sim_ms === null || accelerated < state.impact_sim_ms)) {
+    state.impact_sim_ms = accelerated;
+    return true;
+  }
+  return false;
+}
 export function recordHazardEvent(state: HazardsState, entry: z.infer<typeof hazardRecordSchema>): void {
   state.recent_events = [...state.recent_events.slice(-11), entry];
 }
@@ -714,7 +764,7 @@ export function applyMolecularCloud(
   return true;
 }
 
-/** Spawn a far-range relativistic Gamma-Ray Burst wavefront aimed through corePos. */
+/** Spawn a far-range relativistic Gamma-Ray Burst wavefront aimed across the local sector. */
 export function spawnGrbBurst(
   state: HazardsState,
   corePos: readonly [number, number, number],
@@ -722,22 +772,41 @@ export function spawnGrbBurst(
   immediateArrival = false,
 ): SupernovaBurst {
   const dir = randomUnitVec(state);
-  const distLy = immediateArrival ? 600 : 300 + 3_700 * uniform(state);
+  // Immediate admin drills test lethal close-range (600 ly) impact right now; natural GRBs originate at
+  // realistic galactic distances (1,500–4,200 ly) and propagate causally at 1.00c with slight jet-angle scatter.
+  const distLy = immediateArrival ? 600 : 1_500 + 2_700 * uniform(state);
   const xyz: [number, number, number] = [
     corePos[0] + dir[0] * distLy,
     corePos[1] + dir[1] * distLy,
     corePos[2] + dir[2] * distLy,
   ];
+  let jet_dir: [number, number, number] = [-dir[0], -dir[1], -dir[2]];
+  if (!immediateArrival) {
+    // Sample small angular offset (0..3.8 deg inside the 5 deg cone) so nearby colonies >15 ly away aren't identically centered
+    const scatterRad = (3.8 * Math.PI * uniform(state)) / 180;
+    const perpRaw = randomUnitVec(state);
+    const dotP = perpRaw[0] * jet_dir[0] + perpRaw[1] * jet_dir[1] + perpRaw[2] * jet_dir[2];
+    const px = perpRaw[0] - dotP * jet_dir[0];
+    const py = perpRaw[1] - dotP * jet_dir[1];
+    const pz = perpRaw[2] - dotP * jet_dir[2];
+    const pNorm = Math.hypot(px, py, pz) || 1;
+    const ca = Math.cos(scatterRad);
+    const sa = Math.sin(scatterRad);
+    jet_dir = [
+      ca * jet_dir[0] + (sa * px) / pNorm,
+      ca * jet_dir[1] + (sa * py) / pNorm,
+      ca * jet_dir[2] + (sa * pz) / pNorm,
+    ];
+  }
   const burst: SupernovaBurst = {
     event_id: `grb:${nowMs}:${state.supernovae.length + 1}`,
     burst_kind: 'grb',
     xyz,
-    // For immediate drills, emit distLy years ago so the wavefront arrives right now at 1.0c.
-    emit_sim_ms: immediateArrival ? nowMs - Math.ceil(distLy * YEAR_MS) : nowMs - Math.ceil(distLy * YEAR_MS),
+    // Immediate drills emit distLy years ago to arrive now; natural GRBs emit in the past so arrival is at nowMs (the scheduled arrival clock).
+    emit_sim_ms: nowMs - Math.ceil(distLy * YEAR_MS),
     d_ref_ly: 160,
     is_beamed: true,
-    // Aim antiparallel to dir so the narrow relativistic jet illuminates corePos.
-    jet_dir: [-dir[0], -dir[1], -dir[2]],
+    jet_dir,
     resolved_nodes: [],
   };
   state.supernovae.push(burst);
@@ -803,13 +872,15 @@ export function settleImpactAndStorms(
   }
 
   if (cfg.grb.enabled && state.next_grb_sim_ms != null && nowMs === state.next_grb_sim_ms) {
-    state.next_grb_sim_ms = drawWaitMs(state, nowMs, cfg.grb.rate_per_1000yr, cfg.grb.first_min_lead_years);
-    spawnGrbBurst(state, corePos, nowMs, true);
+    const grbRate = effectiveGrbRatePer1000Yr(state.env);
+    state.next_grb_sim_ms = grbRate > 0 ? drawWaitMs(state, nowMs, grbRate, cfg.grb.first_min_lead_years) : null;
+    spawnGrbBurst(state, corePos, nowMs, false);
     changed = true;
   }
 
   if (cfg.magnetar.enabled && state.next_magnetar_sim_ms != null && nowMs === state.next_magnetar_sim_ms) {
-    state.next_magnetar_sim_ms = drawWaitMs(state, nowMs, cfg.magnetar.rate_per_1000yr, cfg.magnetar.repeat_min_lead_years);
+    const magRate = effectiveMagnetarRatePer1000Yr(state.env);
+    state.next_magnetar_sim_ms = magRate > 0 ? drawWaitMs(state, nowMs, magRate, cfg.magnetar.repeat_min_lead_years) : null;
     if (applyMagnetarFlare(state, evolution, nowMs, stars, coreNodeId)) changed = true;
   }
 

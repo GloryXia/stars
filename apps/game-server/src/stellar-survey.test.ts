@@ -50,9 +50,14 @@ describe('projectObservedSwarmBatches (light-cone megastructure archaeology)', (
     expect(soonAfterExtinction[0]!.plan.layout).toBe('clump');
     expect(swarmOutput(soonAfterExtinction).capture).toBeCloseTo(aliveCapture, 2);
 
-    // Retarded light emitted at source year 200 (140 yr after extinction, > 15 orbits at 2.5 AU): sheared into cold passive ring
+    // Retarded light emitted at source year 200 (140 yr = ~35 orbits at 2.5 AU < 150 orbits): still a cold shearing clump
     const centuriesAfterExtinction = projectObservedSwarmBatches(neighbor, 'A', 200);
-    expect(centuriesAfterExtinction[0]!.plan.layout).toBe('ring');
+    expect(centuriesAfterExtinction[0]!.plan.layout).toBe('clump');
     expect(centuriesAfterExtinction[0]!.plan.temperature_k).toBe(expectedEqTemp);
+
+    // Retarded light emitted at source year 700 (640 yr > 150 Keplerian orbits at 2.5 AU): sheared into cold passive ring
+    const millenniaAfterExtinction = projectObservedSwarmBatches(neighbor, 'A', 700);
+    expect(millenniaAfterExtinction[0]!.plan.layout).toBe('ring');
+    expect(millenniaAfterExtinction[0]!.plan.temperature_k).toBe(expectedEqTemp);
   });
 });

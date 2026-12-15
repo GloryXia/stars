@@ -79,7 +79,7 @@ function loadBatch() {
   if (old) Object.assign(plan, old.plan);
 }
 const inputs = [
-  ['mass_t', 'swMass', 0.1, 1000],
+  ['mass_t', 'swMass', 5, 1000],
   ['radius_au', 'swRadius', 0.25, 8],
   ['pole_lon', 'swPoleLon', 0, 360],
   ['pole_lat', 'swPoleLat', -90, 90],
@@ -136,6 +136,7 @@ const thermal = computed(() =>
     ? orbitalThermalBounds(plan.radius_au, home.value.spectral_type)
     : undefined,
 );
+const batchTooSmall = computed(() => !Number.isFinite(plan.mass_t) || plan.mass_t < 5);
 const orbitTooHot = computed(() => !!thermal.value && plan.radius_au < thermal.value.min_orbit_au);
 const radiatorTooCold = computed(() => !!thermal.value && plan.temperature_k < thermal.value.min_radiator_k);
 const areaRatio = computed(() =>
@@ -151,6 +152,7 @@ async function build() {
   if (
     preview.value &&
     hasOrbitalIndustry.value &&
+    !batchTooSmall.value &&
     !orbitTooHot.value &&
     !radiatorTooCold.value &&
     (await props.send({
@@ -549,11 +551,12 @@ const bandOptions = computed<UiSelectOption<'optical' | 'mid' | 'far' | 'spectru
         </template>
       </fieldset>
       <p v-if="!hasOrbitalIndustry" class="warn-line">{{ t('swNeedOrbitalIndustry') }}</p>
+      <p v-else-if="batchTooSmall" class="warn-line">{{ t('swBatchTooSmall') }}</p>
       <p v-else-if="orbitTooHot" class="warn-line">{{ t('swOrbitTooHot') }}</p>
       <p v-else-if="radiatorTooCold" class="warn-line">{{ t('swRadiatorTooCold') }}</p>
       <button
         type="button"
-        :disabled="!writable || !preview || !hasOrbitalIndustry || orbitTooHot || radiatorTooCold || telemetry.build_queue.length >= 5"
+        :disabled="!writable || !preview || !hasOrbitalIndustry || batchTooSmall || orbitTooHot || radiatorTooCold || telemetry.build_queue.length >= 5"
         @click="build"
       >
         {{ t('swEnqueue') }}
