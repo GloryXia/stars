@@ -1575,6 +1575,7 @@ onUnmounted(() => {
               :view="view"
               :catalog="visibleCatalog"
               :now-sim="nowSim"
+              :selected-star-id="selected"
               :reduced-motion="reducedMotion"
               :locale="locale"
               :t="t"

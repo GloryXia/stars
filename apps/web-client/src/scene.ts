@@ -69,6 +69,17 @@ interface TransitPhoton {
   phase: number;
 }
 
+interface CausalEventShell {
+  kind: 'beacon_out' | 'beacon_return' | 'blackout_receipt';
+  startYear: number;
+  endYear: number;
+  maxRadiusLy: number;
+  group: THREE.Group;
+  ringMat: THREE.LineBasicMaterial;
+  shellMat: THREE.ShaderMaterial;
+  baseOpacity: number;
+}
+
 interface SystemPlanetEntry {
   frame: THREE.Group;
   body: THREE.Object3D;
@@ -161,6 +172,7 @@ export class Observatory {
   private hoverGroup = new THREE.Group();
   private transientGroup = new THREE.Group();
   private waveShellGroup = new THREE.Group();
+  private causalShellGroup = new THREE.Group();
   private sky: MilkyWaySky;
   private catalog: PublicCatalog = [];
   private origin = new THREE.Vector3();
@@ -205,7 +217,13 @@ export class Observatory {
   private animatedGlyphs: AnimatedGlyph[] = [];
   private transitPhotons: TransitPhoton[] = [];
   private transientEffects: TransientEffect[] = [];
-  private waveShellRings: { line: THREE.Line; mat: THREE.LineBasicMaterial; phase: number }[] = [];
+  private waveShellRings: {
+    group: THREE.Group;
+    mat: THREE.LineBasicMaterial;
+    shellMat: THREE.ShaderMaterial;
+    phase: number;
+  }[] = [];
+  private causalEventShells: CausalEventShell[] = [];
   private emconCavityRing: { line: THREE.Line; mat: THREE.LineDashedMaterial } | undefined;
   private emconStartMs = 0;
   private emconActive = false;
@@ -381,7 +399,7 @@ export class Observatory {
     this.controls.minDistance = 2;
     this.controls.maxDistance = 40;
     this.sky = new MilkyWaySky(this.renderer, profile, initialSeatKey);
-    this.scene.add(this.sky.group, this.grid, this.waveShellGroup, this.route, this.hoverGroup, this.transientGroup, this.stars);
+    this.scene.add(this.sky.group, this.grid, this.waveShellGroup, this.causalShellGroup, this.route, this.hoverGroup, this.transientGroup, this.stars);
     this.initWaveShell();
     this.syncSize();
 
@@ -633,8 +651,9 @@ export class Observatory {
         }
       }
 
-      // 5. Unified KAPPA_T kinematics: 1.00c wave shell, 1.00c photons, sublight craft, and intra-system Keplerian orbits
+      // 5. Unified KAPPA_T kinematics: 1.00c wave shell, causal event shells, 1.00c photons, sublight craft, and intra-system Keplerian orbits
       this.updateWaveShell(liveSimS, nowMs, allowMotion);
+      this.updateCausalShells(liveSimS, allowMotion);
       this.updateTransitPhotons(liveSimS, allowMotion);
       this.updateExpeditionCraft(liveSimS);
       if (this.mode === 'system') {
@@ -654,6 +673,41 @@ export class Observatory {
     });
   }
 
+  private createFresnelShellMaterial(hexColor: string, opacity: number): THREE.ShaderMaterial {
+    return new THREE.ShaderMaterial({
+      uniforms: {
+        uColor: { value: new THREE.Color(hexColor) },
+        uOpacity: { value: opacity },
+      },
+      vertexShader: `
+        varying vec3 vNormalW;
+        varying vec3 vViewDir;
+        void main() {
+          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+          vNormalW = normalize(normalMatrix * normal);
+          vViewDir = normalize(-mvPos.xyz);
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uColor;
+        uniform float uOpacity;
+        varying vec3 vNormalW;
+        varying vec3 vViewDir;
+        void main() {
+          float ndotv = abs(dot(normalize(vNormalW), normalize(vViewDir)));
+          float fresnel = pow(clamp(1.0 - ndotv, 0.0, 1.0), 2.4);
+          float alpha = uOpacity * (0.04 + 0.96 * fresnel);
+          gl_FragColor = vec4(uColor, alpha);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+    });
+  }
+
   private initWaveShell(): void {
     this.clear(this.waveShellGroup);
     this.waveShellRings = [];
@@ -661,10 +715,14 @@ export class Observatory {
       new THREE.Vector3(Math.cos(i / 96 * Math.PI * 2) * r, Math.sin(i / 96 * Math.PI * 2) * r, 0));
 
     for (let i = 0; i < 3; i++) {
+      const group = new THREE.Group();
       const mat = new THREE.LineBasicMaterial({ color: color.selfDim, transparent: true, opacity: 0.16, depthWrite: false });
       const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(circlePts(1)), mat);
-      this.waveShellGroup.add(line);
-      this.waveShellRings.push({ line, mat, phase: i / 3 });
+      const shellMat = this.createFresnelShellMaterial(color.selfDim, 0.09);
+      const shellMesh = new THREE.Mesh(new THREE.SphereGeometry(1, 28, 18), shellMat);
+      group.add(line, shellMesh);
+      this.waveShellGroup.add(group);
+      this.waveShellRings.push({ group, mat, shellMat, phase: i / 3 });
     }
 
     // Hollow inner silence cavity ring (visible when EMCON / stealth is active)
@@ -701,21 +759,23 @@ export class Observatory {
       const ring = this.waveShellRings[i];
       if (!ring) continue;
       if (!allowMotion) {
-        ring.line.visible = i === 0;
-        ring.line.scale.setScalar(2.6);
+        ring.group.visible = i === 0;
+        ring.group.scale.setScalar(2.6);
         ring.mat.opacity = this.emconActive ? 0.10 : 0.16;
+        ring.shellMat.uniforms.uOpacity!.value = this.emconActive ? 0.05 : 0.09;
         continue;
       }
-      ring.line.visible = true;
+      ring.group.visible = true;
       // Strict 1.00c expansion: dr / dt_sim = 1.00 LY / simulation year (1.00 LY per 60 real seconds).
       const progressedLy = (((liveSimYears + ring.phase * spanLy) % spanLy) + spanLy) % spanLy;
       const frac = progressedLy / spanLy;
       const r = minR + progressedLy;
-      ring.line.scale.setScalar(r);
+      ring.group.scale.setScalar(r);
       const fadeIn = Math.min(1, frac / 0.12);
       const fadeOut = Math.pow(Math.max(0, 1 - frac), 1.35);
       const peak = this.emconActive ? 0.13 : 0.22;
       ring.mat.opacity = peak * fadeIn * fadeOut;
+      ring.shellMat.uniforms.uOpacity!.value = (this.emconActive ? 0.06 : 0.13) * fadeIn * fadeOut;
     }
 
     if (this.emconCavityRing) {
@@ -728,6 +788,121 @@ export class Observatory {
       } else {
         this.emconCavityRing.line.visible = false;
       }
+    }
+  }
+
+  private addCausalEventShell(
+    kind: CausalEventShell['kind'],
+    center: THREE.Vector3,
+    startYear: number,
+    endYear: number,
+    maxRadiusLy: number,
+    hexColor: string,
+    baseOpacity: number,
+  ): void {
+    const group = new THREE.Group();
+    group.position.copy(center);
+    const ringPts = Array.from({ length: 81 }, (_, i) =>
+      new THREE.Vector3(Math.cos((i / 80) * Math.PI * 2), Math.sin((i / 80) * Math.PI * 2), 0),
+    );
+    const ringMat = new THREE.LineBasicMaterial({
+      color: hexColor,
+      transparent: true,
+      opacity: baseOpacity,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const eqRing = new THREE.Line(new THREE.BufferGeometry().setFromPoints(ringPts), ringMat);
+    const shellMat = this.createFresnelShellMaterial(hexColor, baseOpacity * 0.65);
+    const shellMesh = new THREE.Mesh(new THREE.SphereGeometry(1, 28, 18), shellMat);
+    group.add(eqRing, shellMesh);
+    group.visible = false;
+    this.causalShellGroup.add(group);
+    this.causalEventShells.push({
+      kind,
+      startYear,
+      endYear,
+      maxRadiusLy: Math.max(0.25, maxRadiusLy),
+      group,
+      ringMat,
+      shellMat,
+      baseOpacity,
+    });
+  }
+
+  private rebuildCausalShells(): void {
+    this.clear(this.causalShellGroup);
+    this.causalEventShells = [];
+    if (this.mode !== 'bubble' || !this.view) return;
+
+    const tel = this.view['self.telemetry'];
+    const net = this.view['self.network'];
+    const coreId = tel.core_node_id ?? 'A';
+
+    // 1. In-flight 1.00c beacon ping light shells (outbound from core + neutral projected return from target)
+    for (const ping of tel.beacon?.outbound_pings ?? []) {
+      const sentYr = ping.sent_sim_s / SIM_SECONDS_PER_YEAR;
+      const retYr = ping.expected_return_sim_s / SIM_SECONDS_PER_YEAR;
+      const distLy = Math.max(0.2, (retYr - sentYr) * 0.5);
+      const turnYr = sentYr + distLy;
+      // Cap rendered shell radius to bubble domain (~6.6 ly) so deep-sky pings still expand gracefully across the local bubble
+      const visCapLy = Math.min(6.6, distLy);
+      this.addCausalEventShell('beacon_out', new THREE.Vector3(0, 0, 0), sentYr, sentYr + visCapLy, visCapLy, color.self, 0.34);
+
+      const targetStar = this.catalog.find((s) => s.catalog_id === ping.target_id);
+      if (targetStar && distLy <= 12) {
+        const targetPos = this.position(targetStar);
+        this.addCausalEventShell('beacon_return', targetPos, turnYr, retYr, Math.min(6.6, distLy), color.selfDim, 0.28);
+      }
+    }
+
+    // 2. Expedition blackout receipt 1.00c shells (amber sphere expanding from target star toward core during [T_arrive, T_receipt])
+    for (const exp of net.active_expeditions ?? []) {
+      const arriveYr = exp.eta_sim_s / SIM_SECONDS_PER_YEAR;
+      const targetPos = new THREE.Vector3(...exp.target_local_pos_vec3).sub(this.origin);
+      const distLy = targetPos.length();
+      if (distLy < 0.05) continue;
+      const receiptYr = arriveYr + distLy;
+      this.addCausalEventShell('blackout_receipt', targetPos, arriveYr, receiptYr, Math.min(6.8, distLy), color.front, 0.42);
+    }
+
+    // 3. Focused star line-of-sight past-light-cone beam (links 3D direction with 2D Minkowski focused slice)
+    if (this.selected && this.selected !== coreId) {
+      const focusStar = this.catalog.find((s) => s.catalog_id === this.selected);
+      if (focusStar) {
+        const starPos = this.position(focusStar);
+        if (starPos.length() > 0.05) {
+          this.causalShellGroup.add(this.line([starPos, new THREE.Vector3(0, 0, 0)], color.front, true, 0.55));
+          this.addTransitPhoton(starPos, new THREE.Vector3(0, 0, 0), 0.15);
+        }
+      }
+    }
+
+    this.updateCausalShells(this.liveSimSeconds(performance.now()), !this.reducedMotion && this.profile.animateEffects);
+  }
+
+  private updateCausalShells(liveSimS: number, allowMotion: boolean): void {
+    this.causalShellGroup.visible = this.mode === 'bubble';
+    if (!this.causalShellGroup.visible) return;
+    const liveYr = liveSimS / SIM_SECONDS_PER_YEAR;
+
+    for (const sh of this.causalEventShells) {
+      if (liveYr < sh.startYear || liveYr > sh.endYear) {
+        sh.group.visible = false;
+        continue;
+      }
+      const elapsedYr = Math.max(0.06, liveYr - sh.startYear);
+      const spanYr = Math.max(0.1, sh.endYear - sh.startYear);
+      const frac = Math.min(1, elapsedYr / spanYr);
+      const r = Math.min(sh.maxRadiusLy, elapsedYr);
+      sh.group.visible = true;
+      sh.group.scale.setScalar(r);
+
+      const fadeIn = Math.min(1, frac / 0.12);
+      const fadeOut = allowMotion ? Math.pow(Math.max(0.15, 1 - frac * 0.72), 1.1) : 0.75;
+      const alpha = sh.baseOpacity * fadeIn * fadeOut;
+      sh.ringMat.opacity = alpha;
+      sh.shellMat.uniforms.uOpacity!.value = alpha * 0.68;
     }
   }
 
@@ -991,6 +1166,8 @@ export class Observatory {
     this.clear(this.hoverGroup);
     this.clear(this.transientGroup);
     this.clear(this.waveShellGroup);
+    this.clear(this.causalShellGroup);
+    this.causalEventShells = [];
     this.sky.dispose();
     this.glowTexture?.dispose();
     if (!this.renderer.getContext().isContextLost()) this.renderer.forceContextLoss();
@@ -1239,6 +1416,7 @@ export class Observatory {
     ).join(',');
     const reqSig = net.pending_frontier_requests.map(r => `${r.request_id}:${r.target_node_id}:${r.status}`).join(',');
     const expSig = net.active_expeditions.map(e => `${e.target_node_id}:${e.status}:${e.t_launch_sim_s}:${e.eta_sim_s}`).join(',');
+    const pingSig = (tel.beacon?.outbound_pings ?? []).map(p => `${p.target_id}:${p.sent_sim_s}:${p.expected_return_sim_s}:${p.status}`).join(',');
     const wfSig = (view['lightcone.wavefronts'] ?? []).map(w => `${w.event_id}:${w.kind}:${w.messenger_class}`).join(',');
     const discSig = [...discoveredCatalogIds(view, this.catalog)].sort().join(',');
     const dysonSig = (view['self.dyson']?.batches ?? [])
@@ -1248,7 +1426,7 @@ export class Observatory {
     return [
       view.epoch_id, view.seat_id, view.civ_gen, coreId,
       this.selected ?? '', this.mode, this.showDissipation ? 1 : 0, this.gridStep,
-      discSig, nodeSig, linkSig, reqSig, expSig, wfSig, dysonSig, worldsSig,
+      discSig, nodeSig, linkSig, reqSig, expSig, pingSig, wfSig, dysonSig, worldsSig,
     ].join('|');
   }
 
@@ -2182,7 +2360,10 @@ export class Observatory {
         }
         this.route.add(craft);
       }
+      this.rebuildCausalShells();
     } else {
+      this.clear(this.causalShellGroup);
+      this.causalEventShells = [];
       const point = (longitude: number, latitude: number) => {
         const theta = THREE.MathUtils.degToRad(longitude), phi = THREE.MathUtils.degToRad(latitude);
         return new THREE.Vector3(9 * Math.cos(phi) * Math.cos(theta), 9 * Math.cos(phi) * Math.sin(theta), 9 * Math.sin(phi));
