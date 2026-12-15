@@ -378,35 +378,6 @@
     return fallback;
   }
 
-  function resolveLoginRedirectUrl(nextHref, reason) {
-    const ep = window.__STARS_ENDPOINTS__ || {};
-    const loginPath = ep.loginPath || '/login/';
-    try {
-      const loginUrl = new URL(loginPath, window.location.origin);
-      const nextUrl = new URL(nextHref || ep.gameReturnPath || '/app/', window.location.href);
-      if (nextUrl.origin === window.location.origin) {
-        nextUrl.searchParams.delete('entry');
-        const cleanNext = sanitizeRelativePath(nextUrl.pathname + nextUrl.search + nextUrl.hash, ep.gameReturnPath || '/app/');
-        loginUrl.searchParams.set('next', cleanNext);
-      }
-      if (reason) loginUrl.searchParams.set('reason', reason);
-      return loginUrl.pathname + loginUrl.search + loginUrl.hash;
-    } catch (_) {
-      return loginPath;
-    }
-  }
-
-  function isGameEntryLink(link) {
-    const href = link && link.getAttribute ? link.getAttribute('href') : '';
-    if (!href) return false;
-    try {
-      const url = new URL(href, window.location.href);
-      return url.origin === window.location.origin && (url.pathname === '/app' || url.pathname.startsWith('/app/'));
-    } catch (_) {
-      return false;
-    }
-  }
-
   let authOptionsPromise = null;
   function fetchAuthOptions(forceRefresh) {
     if (forceRefresh || !authOptionsPromise) {
@@ -1057,8 +1028,7 @@
     const sections = [
       { hash: '#lightcone', el: document.getElementById('lightcone') },
       { hash: '#origin', el: document.getElementById('origin') },
-      { hash: '#cosmos', el: document.getElementById('cosmos') },
-      { hash: '#features', el: document.getElementById('features') }
+      { hash: '#cosmos', el: document.getElementById('cosmos') }
     ].filter((item) => Boolean(item.el));
 
     if (!sections.length) return;
@@ -1210,17 +1180,11 @@
   }
 
   function initWarpNavigation() {
-    // 1. Auth-gated simulation entry + outgoing relativistic warp dive
-    // Warm up /api/auth/options early so clicks redirect with zero noticeable delay.
-    const entryLinks = Array.from(document.querySelectorAll('a[href]')).filter(
-      (link) => link.hasAttribute('data-warp-enter') || isGameEntryLink(link),
-    );
-    if (entryLinks.length > 0 && /^https?:$/i.test(window.location.protocol)) {
-      void fetchAuthOptions(false);
-    }
+    // 1. Outgoing relativistic warp dive (zero-signup local guest entry is open by default)
+    const warpLinks = Array.from(document.querySelectorAll('a[data-warp-enter][href]'));
 
-    entryLinks.forEach((link) => {
-      link.addEventListener('click', async (e) => {
+    warpLinks.forEach((link) => {
+      link.addEventListener('click', (e) => {
         if (
           e.defaultPrevented ||
           e.button !== 0 ||
@@ -1234,42 +1198,14 @@
         }
         const href = link.getAttribute('href');
         if (!href) return;
-        const requiresAuth = isGameEntryLink(link);
-        const wantsWarp = link.hasAttribute('data-warp-enter')
-          && window.StarsGalaxyHero
+        const wantsWarp = window.StarsGalaxyHero
           && typeof window.StarsGalaxyHero.triggerWarp === 'function';
-        if (!requiresAuth && !wantsWarp) return;
+        if (!wantsWarp) return;
 
         e.preventDefault();
         const drawer = document.getElementById('mobile-drawer');
         if (drawer) drawer.classList.remove('is-open');
-
-        if (requiresAuth && /^https?:$/i.test(window.location.protocol)) {
-          let opts = await fetchAuthOptions(false);
-          if (!opts) opts = await fetchAuthOptions(true);
-          if (!opts || opts.resume !== true) {
-            const loginForm = document.getElementById('login-form');
-            const loginStatus = document.getElementById('login-status');
-            if (loginForm) {
-              const t = (key, vars) => (window.StarsI18n ? window.StarsI18n.t(key, vars) : key);
-              if (loginStatus) setStatus(loginStatus, t('login.status.required'), 'is-active');
-              const emailInput = document.getElementById('login-email');
-              if (emailInput) {
-                emailInput.focus();
-                emailInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
-              }
-              return;
-            }
-            window.location.assign(resolveLoginRedirectUrl(href, 'required'));
-            return;
-          }
-        }
-
-        if (wantsWarp) {
-          window.StarsGalaxyHero.triggerWarp(href);
-        } else {
-          window.location.assign(href);
-        }
+        window.StarsGalaxyHero.triggerWarp(href);
       });
     });
 
