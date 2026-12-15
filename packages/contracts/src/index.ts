@@ -18,6 +18,14 @@ export * from './mechanics.js';
 export * from './hazards-config.js';
 export * from './phenomena-config.js';
 export * from './crises-config.js';
+import {
+  DEFAULT_PROPULSION_CONFIG,
+  payloadMassRatioOf,
+  propellantPerLyOf,
+  resolvePropulsionTier,
+  type PropulsionConfig,
+  type PropulsionTier,
+} from './propulsion.js';
 export * from './propulsion.js';
 export * from './milky-way-laws.js';
 export * from './enums.js';
@@ -635,6 +643,8 @@ export type BlackoutWagerOutcome = z.infer<typeof blackoutWagerOutcomeSchema>;
 export const blackoutWagerSchema = z.object({
   choice: blackoutWagerChoiceSchema,
   committed_t: finite.positive(),
+  delivered_t: nonnegative.optional(),
+  deliver_due_sim_s: nonnegative.optional(),
   decided_sim_s: nonnegative,
   stock_at_decision_t: nonnegative,
   resolved_outcome: blackoutWagerOutcomeSchema,
@@ -865,25 +875,33 @@ export function expeditionSupport(productivity: number, payload: number = REFERE
 }
 
 /**
- * Baseline 0.10c fusion consumes 1 tonne per flight year (10 t/ly).
- * Higher sublight tiers supply `consumablesOverrideT = distanceLy * propellantPerLyT` so relativistic
- * onboard reaction-mass drives cost more propellant per light-year rather than paradoxically less.
+ * Interstellar freight & rocket mass ledger:
+ * - `transitBusT` (`consumablesOverrideT ?? flightYears`) covers distance-proportional Whipple ISM dust
+ *   shielding & transit life-support/bus stores.
+ * - `payloadMassRatio` (`exp(dv / v_e) - 1`) enforces Tsiolkovsky payload-proportional reaction mass
+ *   for relativistic acceleration and destination deceleration at an uncolonized target star.
  */
 export function freightLoad(
   stock: number,
   flightYears: number,
   requestedPayload?: number,
   consumablesOverrideT?: number,
+  payloadMassRatio = 0,
 ) {
-  const consumables = consumablesOverrideT ?? flightYears;
-  const available = stock - consumables;
-  const payload = requestedPayload ?? Math.max(0, available);
+  const transitBusT = consumablesOverrideT ?? flightYears;
+  const ratio = Math.max(0, payloadMassRatio);
+  const netAfterBus = stock - transitBusT;
+  const maxDeliverablePayload = netAfterBus > 0 ? netAfterBus / (1 + ratio) : 0;
+  const payload = requestedPayload ?? maxDeliverablePayload;
+  const reactionMassT = payload * ratio;
+  const consumables = transitBusT + reactionMassT;
+  const totalRequired = transitBusT + payload * (1 + ratio);
   return {
     stock,
     consumables,
     payload,
-    shortage: Math.max(0, payload - available),
-    remainder: Math.max(0, available - payload),
+    shortage: Math.max(0, totalRequired - stock),
+    remainder: Math.max(0, stock - totalRequired),
   };
 }
 
@@ -903,6 +921,8 @@ export function freightRoute(
     freightPerYear?: number;
     speedC?: number;
     propellantPerLyT?: number;
+    payloadMassRatio?: number;
+    resolveOriginTier?: (originId: string) => Pick<PropulsionTier, 'id' | 'speed_c' | 'propellant_per_ly_t' | 'payload_mass_ratio' | 'ism_erosion_mult'>;
   } = {},
 ) {
   const coreNodeId = options.coreId ?? 'A';
@@ -917,11 +937,14 @@ export function freightRoute(
       const stock = node.node_id === coreNodeId && homeStock !== undefined
         ? homeStock
         : stationFreightStock(now, anchor, options.remainders?.[node.node_id], options.stationCapacityT, options.freightPerYear);
-      const timing = expeditionTiming(core, origin, target, options.speedC);
-      const consumablesT =
-        options.propellantPerLyT !== undefined ? timing.distanceLy * options.propellantPerLyT : undefined;
-      const load = freightLoad(stock, timing.flightYears, options.requestedPayload, consumablesT);
-      return [{ origin, timing, load }];
+      const originTier = options.resolveOriginTier?.(node.node_id);
+      const speedC = originTier?.speed_c ?? options.speedC;
+      const propPerLyT = originTier ? propellantPerLyOf(originTier) : options.propellantPerLyT;
+      const massRatio = originTier ? payloadMassRatioOf(originTier) : (options.payloadMassRatio ?? 0);
+      const timing = expeditionTiming(core, origin, target, speedC);
+      const consumablesT = propPerLyT !== undefined ? timing.distanceLy * propPerLyT : undefined;
+      const load = freightLoad(stock, timing.flightYears, options.requestedPayload, consumablesT, massRatio);
+      return [{ origin, timing, load, ...(originTier && { tier: originTier }) }];
     });
   return offers.sort(
     (a, b) => a.load.shortage - b.load.shortage || b.load.payload - a.load.payload || a.timing.receiptYears - b.timing.receiptYears,

@@ -28,11 +28,27 @@ export interface GalacticTransmissionRecord {
 }
 
 const PING_BEAM_COS_HALF_ANGLE = Math.cos((8 * Math.PI) / 180);
-const PING_DURATION_SIM_YR = 600;
-const EPITAPH_DURATION_SIM_YR = 10_000;
-const PING_SOURCE_STRENGTH = 60;
-const EPITAPH_SOURCE_STRENGTH = 25;
+const PING_DURATION_SIM_YR = 25;
+const EPITAPH_BASE_DURATION_SIM_YR = 400;
 const RADIO_EXTINCTION_PER_LY = 0.00004;
+
+function pingDurationYrOf(state: SimulationState): number {
+  const obsTier = Math.max(1, currentObservatoryTier(state.evolution));
+  const kBoost = Math.min(20, Math.round(Math.max(0, state.evolution.inputs.k_value - 0.56) * 15));
+  return PING_DURATION_SIM_YR + (obsTier - 1) * 10 + kBoost;
+}
+
+function epitaphProfileOf(state: SimulationState): { strength: number; durationYr: number } | undefined {
+  const obsTier = currentObservatoryTier(state.evolution);
+  const hasOrbitalSwarm = state.evolution.swarm.batches.some(b => b.end_year === undefined);
+  // Extinct civilizations without any pre-built observatory or orbital solar array cannot broadcast posthumous radio signals.
+  if (obsTier < 1 && !hasOrbitalSwarm) return undefined;
+  const effTier = Math.max(obsTier, hasOrbitalSwarm ? 2 : 0);
+  return {
+    strength: Number((0.45 * 2.2 ** (effTier - 1)).toFixed(4)),
+    durationYr: EPITAPH_BASE_DURATION_SIM_YR * effTier,
+  };
+}
 
 function galacticPosition(env: GalacticEnvironment): [number, number, number] {
   return [env.r_gal_ly * Math.cos(env.theta_rad), env.r_gal_ly * Math.sin(env.theta_rad), env.z_ly];
@@ -76,7 +92,7 @@ export function buildPingTransmission(
     origin_gal_vec3: galacticPosition(state.sector_env),
     dir_gal_vec3,
     emitted_real_ms,
-    duration_sim_yr: PING_DURATION_SIM_YR,
+    duration_sim_yr: pingDurationYrOf(state),
     message: sanitizeMessage(message),
     extinction_cause: null,
     lifespan_sim_yr: null,
@@ -88,6 +104,8 @@ export function buildEpitaphTransmission(
   anchorRealMs: number,
 ): GalacticTransmissionRecord | undefined {
   if (!state.sector_env || !state.extinction.extinct) return undefined;
+  const profile = epitaphProfileOf(state);
+  if (!profile) return undefined;
   const haltedSimS = state.extinction.t_extinct_sim_s;
   const emitted_real_ms = Math.max(0, Math.round(anchorRealMs + (haltedSimS / KAPPA_T) * 1000));
   return {
@@ -100,7 +118,7 @@ export function buildEpitaphTransmission(
     origin_gal_vec3: galacticPosition(state.sector_env),
     dir_gal_vec3: null,
     emitted_real_ms,
-    duration_sim_yr: EPITAPH_DURATION_SIM_YR,
+    duration_sim_yr: profile.durationYr,
     message: '',
     extinction_cause: state.extinction.cause,
     lifespan_sim_yr: Math.max(0, haltedSimS / SIM_SECONDS_PER_YEAR),
@@ -165,21 +183,27 @@ export function materializePeerWaveSources(
       if (cosAng < PING_BEAM_COS_HALF_ANGLE) continue;
     }
 
-    const arriveSimS = ((rec.emitted_real_ms - anchorRealMs) * KAPPA_T) / 1000 + distLy * SIM_SECONDS_PER_YEAR;
-    const endSimS = arriveSimS + rec.duration_sim_yr * SIM_SECONDS_PER_YEAR;
-    if (!Number.isFinite(endSimS) || endSimS <= 0) continue;
+    const emittedSimS = ((rec.emitted_real_ms - anchorRealMs) * KAPPA_T) / 1000;
+    const durationSimS = rec.duration_sim_yr * SIM_SECONDS_PER_YEAR;
+    const arriveSimS = emittedSimS + distLy * SIM_SECONDS_PER_YEAR;
+    const endArriveSimS = arriveSimS + durationSimS;
+    if (!Number.isFinite(endArriveSimS) || endArriveSimS <= 0) continue;
 
     const localPos = applyRotation(rotation, [dx, dy, dz]);
     const cleanMsg = sanitizeMessage(rec.message);
+    const useSourceClock = emittedSimS >= 0;
     out.push({
       source_id: `peer:${rec.kind}:${rec.transmission_id.slice(0, 12)}`,
       band: 'radio',
       messenger: 'em',
       local_pos_vec3: localPos,
-      start_sim_s: Math.max(0, arriveSimS),
-      end_sim_s: endSimS,
-      pre_epoch: true,
-      source_strength: rec.kind === 'ping' ? PING_SOURCE_STRENGTH : EPITAPH_SOURCE_STRENGTH,
+      start_sim_s: useSourceClock ? emittedSimS : Math.max(0, arriveSimS),
+      end_sim_s: useSourceClock ? emittedSimS + durationSimS : endArriveSimS,
+      pre_epoch: !useSourceClock,
+      source_strength:
+        rec.kind === 'ping'
+          ? Math.max(1.2, Math.min(60, (rec.duration_sim_yr / 25) * 2.5))
+          : Math.max(0.45, Math.min(15, (rec.duration_sim_yr / EPITAPH_BASE_DURATION_SIM_YR) * 0.6)),
       extinction_per_ly: RADIO_EXTINCTION_PER_LY,
       em_stealth_at_emission: 1,
       peer_signal: {

@@ -77,6 +77,8 @@ const BETA_BASELINE = [0, 0.25, 0.6, 1.1, 1.6] as const;
 const PSF_RAD = [0.25, 0.08, 0.025, 0.006, 0.0012] as const;
 const BG_NOISE = 4e-5;
 const DISSIPATION = { em: 4e-7, neutrino: BG_NOISE / 6, gw: BG_NOISE / 3.5 } as const;
+/** Physical column diameter (ly) of a local interstellar molecular cloudlet/filament traversed by the home system. */
+const LOCAL_CLOUD_COLUMN_CAP_LY = 35;
 
 function pointAt(distance: number, thetaDeg: number, phiDeg: number): [number, number, number] {
   const [ux, uy, uz] = directionFromAngles(thetaDeg, phiDeg);
@@ -114,7 +116,8 @@ export function createObservation(seed: string): ObservationState {
         messenger: 'neutrino',
         local_pos_vec3: pointAt(nuDist, nuTheta, nuPhi),
         start_sim_s: 0,
-        end_sim_s: null,
+        // Late carbon/neon/oxygen core-burning supergiant neutrino phase has a finite astrophysical duration, not eternal energy output.
+        end_sim_s: 1_800 * SIM_SECONDS_PER_YEAR,
         pre_epoch: true,
         source_strength: 0.008,
         extinction_per_ly: 0,
@@ -126,7 +129,8 @@ export function createObservation(seed: string): ObservationState {
         messenger: 'gw',
         local_pos_vec3: pointAt(gwDist, gwTheta, gwPhi),
         start_sim_s: 0,
-        end_sim_s: null,
+        // Compact binary inspiral sweeps through band for a finite pre-merger lifetime rather than radiating forever.
+        end_sim_s: 4_500 * SIM_SECONDS_PER_YEAR,
         pre_epoch: true,
         source_strength: 0.080,
         extinction_per_ly: 0,
@@ -192,15 +196,20 @@ function evaluateAtStation(
   if (sampleSimS < 0 || gain <= 0) return undefined;
   const { dir, distance } = unitFrom(stationPos, source.local_pos_vec3);
   const shiftS = source.pre_epoch ? distance * SIM_SECONDS_PER_YEAR : 0;
+  // Local cloudlet passage adds bounded local optical depth tau_cloud = extraExt * min(d, L_cloud), never turning thousands of ly of galaxy into solid GMC!
+  const boundedExtraExtPerLy =
+    source.messenger === 'em' && extraExtinctionPerLy > 0 && distance > 0
+      ? (extraExtinctionPerLy * Math.min(distance, LOCAL_CLOUD_COLUMN_CAP_LY)) / distance
+      : 0;
   const segment = {
     messenger: source.messenger,
     start_sim_s: source.start_sim_s,
     end_sim_s:
       source.end_sim_s === null
         ? Math.max(source.start_sim_s, sampleSimS + shiftS) + SIM_SECONDS_PER_YEAR
-        : source.end_sim_s + shiftS,
+        : source.end_sim_s,
     source_strength: source.source_strength,
-    extinction_per_ly: source.messenger === 'em' ? source.extinction_per_ly + extraExtinctionPerLy : source.extinction_per_ly,
+    extinction_per_ly: source.extinction_per_ly + boundedExtraExtPerLy,
     em_stealth_at_emission: source.em_stealth_at_emission,
   };
   const received = receiveSignal(segment, {
@@ -326,7 +335,9 @@ export function projectWavefronts(
       const sigma = Math.max(0.002, 0.35 / effSnr);
       const coarse = coarseDirection(seed, source.source_id, dir, sigma);
       if (stations.length >= 3 && hasTriangulationBaseline(stations) && effSnr >= 5) {
-        const posSigma = Math.max(0.05, (distance * 0.12) / effSnr);
+        // GW distance precision couples chirp strain SNR with baseline leverage (wider multi-star baselines tighten wavefront-curvature & inclination degeneracy).
+        const baselineLeverage = Math.sqrt(Math.max(0.04, Math.min(4, maxSpan / 20)));
+        const posSigma = Math.max(0.05, (distance * 0.28) / (effSnr * baselineLeverage));
         results.push(observationSchema.parse({
           kind: 'ranged',
           event_id: source.source_id,

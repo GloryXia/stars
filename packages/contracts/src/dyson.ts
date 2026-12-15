@@ -28,7 +28,11 @@ export const dysonOrderSchema = z
     replace_index: z.number().int().nonnegative().optional(),
   })
   .strict();
-export const dysonBatchSchema = dysonOrderSchema.extend({ online_year: epoch, end_year: epoch.optional() });
+export const dysonBatchSchema = dysonOrderSchema.extend({
+  online_year: epoch,
+  end_year: epoch.optional(),
+  passive_ruin: z.boolean().optional(),
+});
 export type DysonBatch = z.infer<typeof dysonBatchSchema>;
 export const HOURS_PER_SIM_YEAR = 365.25 * 24;
 export const exposureSchema = z
@@ -186,12 +190,14 @@ export function radiatorAreaRatio(irradianceWPerM2: number, temperatureK: number
   return irradianceWPerM2 / (STEFAN_BOLTZMANN * temperatureK ** 4);
 }
 
-// Each tonne represents an orbital fabrication/receiver kit. Collection can be
-// limited by either panel area or radiator area (Stefan–Boltzmann scaling).
-function batchArea({ plan: p, spectral_type }: DysonBatch) {
+// Each tonne represents an orbital fabrication/receiver kit. Active power collection is
+// limited by either collector solid-angle or Stefan–Boltzmann radiator rejection (~1361 W/m^2 vs 459 W/m^2 at 1 AU, 300 K);
+// unpowered passive ruins retain their physical optical collector cross-section without active heat-pump throttling.
+function batchArea({ plan: p, spectral_type, passive_ruin }: DysonBatch) {
   const panels = (p.mass_t * (1 - p.radiator_share)) / (20 * p.radius_au ** 2);
+  if (passive_ruin) return panels;
   const cooling =
-    (((p.mass_t * p.radiator_share) / 5) * (p.temperature_k / 300) ** 4) / stellarLuminosity(spectral_type);
+    (((p.mass_t * p.radiator_share) / 12) * (p.temperature_k / 300) ** 4) / stellarLuminosity(spectral_type);
   return Math.min(panels, cooling);
 }
 const beltHeight = 0.2;
@@ -343,7 +349,9 @@ export function orbitalSwarmLedger(batches: readonly DysonBatch[]) {
 /** Gough (1981) main-sequence luminosity evolution & habitable-zone drift for a host star at ageGyr. */
 export function mainSequenceEvolution(type: DysonBatch['spectral_type'], ageGyr: number) {
   const mass = stellarMass(type);
-  const ms_lifetime_gyr = Number((10 * mass ** -2.5).toFixed(4));
+  // Fully convective low-mass M dwarfs (< 0.5 M_sun) mix hydrogen throughout the star, extending MS lifetime well beyond M^-2.5.
+  const ms_lifetime_gyr =
+    mass < 0.5 ? Number((22 * mass ** -2.3).toFixed(4)) : Number((10 * mass ** -2.5).toFixed(4));
   const rawFraction = Math.max(0, ageGyr) / Math.max(1e-4, ms_lifetime_gyr);
   const clampedU = Math.min(0.96, rawFraction);
   // Calibrated to Gough (1981): f_L = 0.714 at ZAMS (u=0), 1.000 at Solar reference (u=0.46), ~1.74 near MS turnoff.
@@ -384,8 +392,11 @@ export function directionalSignature(active: readonly DysonBatch[], direction: V
       const arcs =
         p.layout === 'ring' ? 1 : triangularArc(turn) + (p.layout === 'pair' ? triangularArc(turn - 0.5) : 0);
       optical *= Math.exp(-strength(b) * belt * arcs);
-      // A diffuse background plus one Lambertian emitting face; sky average is one.
-      const heat = captured.get(b)! * (0.2 + 3.2 * Math.max(0, dot(direction, axis(p.vent_lon, p.vent_lat))));
+      // Active radiators emit via one aimed Lambertian face + diffuse background (sky average = 1);
+      // unpowered passive tumbling ruins radiate isotropically across 4*pi steradians.
+      const heat = b.passive_ruin
+        ? captured.get(b)!
+        : captured.get(b)! * (0.2 + 3.2 * Math.max(0, dot(direction, axis(p.vent_lon, p.vent_lat))));
       const peak = 2898 / p.temperature_k;
       const response = (microns: number) => Math.exp(-0.5 * (Math.log(peak / microns) / 0.65) ** 2);
       mid += heat * response(12);
@@ -451,7 +462,9 @@ export function swarmThermalExposure(
       const share = captured.get(b) ?? 0;
       if (share <= 0) continue;
       const p = b.plan;
-      const heat = share * (0.2 + 3.2 * Math.max(0, dot(dir, axis(p.vent_lon, p.vent_lat))));
+      const heat = b.passive_ruin
+        ? share
+        : share * (0.2 + 3.2 * Math.max(0, dot(dir, axis(p.vent_lon, p.vent_lat))));
       const peak = 2898 / p.temperature_k;
       const resp12 = Math.exp(-0.5 * (Math.log(peak / 12) / 0.65) ** 2);
       const resp70 = Math.exp(-0.5 * (Math.log(peak / 70) / 0.65) ** 2);
@@ -483,34 +496,34 @@ export function swarmThermalExposure(
  * passive orbital blackbody ruin:
  * - Active heat-pump cooling ceases, so radiator temperature relaxes to passive local
  *   spherical blackbody equilibrium `T_bb(r, spectral_type)` (clamped to [40, 600] K),
- *   conserving physical collector cross-section (with slow millennia-scale micrometeorite erosion).
- * - After >= 15 unmaintained Keplerian orbits, differential orbital shear disperses
- *   coherent `clump` / `pair` clusters into a uniform `ring` belt.
+ *   strictly conserving physical collector cross-section (`passive_ruin: true`, with slow
+ *   25,000-yr micrometeorite erosion) and radiating isotropically as tumbling foil.
+ * - After >= 150 unmaintained Keplerian orbits (realistic ~0.4% stationkeeping dispersion),
+ *   differential orbital shear disperses coherent `clump` / `pair` clusters into a uniform `ring` belt.
  */
 export function relaxBatchToColdRuin(batch: DysonBatch, deadYears: number): DysonBatch {
   const safeDeadYr = Math.max(0, deadYears);
   const aliveArea = batchArea(batch);
-  const erosion = Math.exp(-safeDeadYr / 5_000);
+  const erosion = Math.exp(-safeDeadYr / 25_000);
   const targetArea = aliveArea * erosion;
   const bounds = orbitalThermalBounds(batch.plan.radius_au, batch.spectral_type);
   const eqTempK = Math.max(40, Math.min(600, Math.round(bounds.t_bb_k)));
-  const lum = stellarLuminosity(batch.spectral_type);
+  const radShare = batch.plan.radiator_share;
   const mPanels = targetArea * 20 * batch.plan.radius_au ** 2;
-  const mCooling = (targetArea * 5 * lum) / (eqTempK / 300) ** 4;
-  const totalMass = Math.max(0.1, Math.min(1000, mPanels + mCooling));
-  const share = mPanels + mCooling > 0 ? Math.max(0.01, Math.min(0.99, mCooling / (mPanels + mCooling))) : 0.5;
+  const totalMass = Math.max(0.1, Math.min(1000, mPanels / Math.max(0.01, 1 - radShare)));
+  const effRadShare = Math.max(0.01, Math.min(0.99, 1 - mPanels / totalMass));
   const periodYr = orbitalPeriod(batch.plan, batch.spectral_type);
-  const shearedToRing = safeDeadYr >= 15 * periodYr;
+  const shearedToRing = safeDeadYr >= 150 * periodYr;
 
   return {
     ...batch,
+    passive_ruin: true,
     plan: {
       ...batch.plan,
       mass_t: Number(totalMass.toFixed(3)),
-      radiator_share: Number(share.toFixed(4)),
+      radiator_share: Number(effRadShare.toFixed(4)),
       temperature_k: eqTempK,
       layout: shearedToRing ? 'ring' : batch.plan.layout,
-      // Passive tumbling foil loses active directional heat-pump aiming and vents along its orbital axis
       vent_lon: batch.plan.pole_lon,
       vent_lat: batch.plan.pole_lat,
     },
@@ -518,10 +531,10 @@ export function relaxBatchToColdRuin(batch: DysonBatch, deadYears: number): Dyso
 }
 
 // Require three resolved, separated troughs and samples of recovery in between.
-// Report a cadence of measured minima; it may be a harmonic of an orbit.
+// Uses barycentric retarded `source_year` (Roemer light-time corrected) so multi-station photometry combines coherently.
 export function measuredPeriod(samples: readonly Exposure[]) {
   if (samples.length < 7) return;
-  const sorted = [...samples].sort((a, b) => a.sample_year - b.sample_year);
+  const sorted = [...samples].sort((a, b) => a.source_year - b.source_year);
   const flux = sorted.map((s) => s.optical).sort((a, b) => a - b);
   const baseline = flux[Math.floor(flux.length * 0.75)]!;
   const troughs: Exposure[] = [];
@@ -538,8 +551,8 @@ export function measuredPeriod(samples: readonly Exposure[]) {
   }
   if (troughs.length < 3) return;
   const [a, b, c] = troughs.slice(-3) as [Exposure, Exposure, Exposure];
-  const first = b.sample_year - a.sample_year,
-    second = c.sample_year - b.sample_year;
+  const first = b.source_year - a.source_year,
+    second = c.source_year - b.source_year;
   if (first > 0 && Math.abs(first - second) <= 0.15 * Math.min(first, second)) return (first + second) / 2;
 }
 

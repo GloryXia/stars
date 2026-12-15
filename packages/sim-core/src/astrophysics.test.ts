@@ -11,12 +11,19 @@ import {
   kardashevFromWatts,
   lorentzGamma,
   mainSequenceEvolution,
+  measuredPeriod,
   orbitalSwarmLedger,
+  payloadMassRatioOf,
   propellantPerLyOf,
+  relaxBatchToColdRuin,
   resolvePropulsionTier,
+  stellarSystemProfile,
   swarmOutput,
+  swarmSignature,
+  HOURS_PER_SIM_YEAR,
   type CrisesRelease,
   type DysonBatch,
+  type Exposure,
   type PhenomenaRelease,
 } from '@stars/contracts';
 import {
@@ -29,11 +36,15 @@ import {
   projectSeat,
   restoreSimulation,
   sampleSectorCatalog,
+  scheduleNodeReport,
+  scheduleWaveSource,
+  screenGalacticStars,
   serializeSimulation,
   triggerCrisisDrill,
   triggerHazardDrill,
+  unrotate,
 } from './index.js';
-import { planetForStar } from './transits.js';
+import { planetForStar, transitDepths } from './transits.js';
 import { commandHabitat, createSpecies } from './species.js';
 import { PHI_REF_B4_J_M2 } from './hazards.js';
 
@@ -168,10 +179,10 @@ describe('Milky Way scientific ground-truth calibration & extended astrophysical
     expect(magView['self.telemetry'].home_grid.main_grid_online).toBe(false);
     expect(magView['hazards.state'].recent_events.some(e => e.kind === 'magnetar_flare')).toBe(true);
 
-    // 4. Snapshot roundtrip preserves all active regimes cleanly and regimes expire after duration
+    // 4. Snapshot roundtrip preserves all active regimes cleanly and regimes expire after 600-yr comet shower / 500-yr cloudlet duration
     const restored = restoreSimulation(serializeSimulation(state));
     expect(projectSeat(restored)['hazards.state'].active_regimes?.length).toBe(2);
-    const afterExpiry = advanceToRealSeconds(restored, 350 * 60);
+    const afterExpiry = advanceToRealSeconds(restored, 650 * 60);
     expect(afterExpiry['hazards.state'].active_regimes).toBeUndefined();
   });
 
@@ -250,10 +261,10 @@ describe('Milky Way scientific ground-truth calibration & extended astrophysical
     const fusion010 = resolvePropulsionTier(0, 0);
     const icf015 = resolvePropulsionTier(20, 15);
     const torch035 = resolvePropulsionTier(80, 60);
-    expect(propellantPerLyOf(icf015)).toBeGreaterThan(propellantPerLyOf(fusion010));
-    expect(propellantPerLyOf(torch035)).toBeGreaterThan(propellantPerLyOf(icf015));
+    expect(payloadMassRatioOf(icf015)).toBeGreaterThan(payloadMassRatioOf(fusion010));
+    expect(payloadMassRatioOf(torch035)).toBeGreaterThan(payloadMassRatioOf(icf015));
 
-    // Without Dyson swarm online, dispatch falls back to onboard icf_fusion (0.15c, 46t consumables for 4 ly)
+    // Without Dyson swarm online, dispatch falls back to onboard icf_fusion (0.15c, 6.5 t/ly transit shield + 1.15x payload mass ratio)
     expect(resolvePropulsionTier(35, 25, undefined, 0).id).toBe('icf_fusion');
     acceptCommand(state, {
       ...fixtureCommand(state.context),
@@ -262,10 +273,10 @@ describe('Milky Way scientific ground-truth calibration & extended astrophysical
       action: { type: 'dispatch_expedition', target_node_id: 'B' },
     });
     expect(state.expeditions.at(-1)!.route.speed_c).toBe(0.15);
-    // Initial 60t stock minus 4t planetary_thermal_overshoot repair parts = 56t; minus 4 ly * 11.5 t/ly = 10t payload!
-    expect(state.expeditions.at(-1)!.route.payload_t).toBeCloseTo(56 - 4 * 11.5, 5);
+    // Initial 60t stock minus 4t planetary_thermal_overshoot repair parts = 56t; minus 4 ly * 6.5 t/ly = 30t divided by (1 + 1.15) Tsiolkovsky ratio!
+    expect(state.expeditions.at(-1)!.route.payload_t).toBeCloseTo((56 - 4 * 6.5) / (1 + 1.15), 5);
 
-    // Once an active Dyson batch is online in orbit, beamed laser_sail (0.22c, 7.5 t/ly) engages
+    // Once an active Dyson batch (>= 1e24 W) is online in orbit, beamed laser_sail (0.22c, 4.5 t/ly + 0.85x destination braking ratio) engages
     // and energy_balance exposes orbital_intercepted_w alongside planetary grid generated_w!
     state.evolution.home_freight.stock = 100;
     state.evolution.swarm.batches.push({
@@ -297,7 +308,7 @@ describe('Milky Way scientific ground-truth calibration & extended astrophysical
       action: { type: 'dispatch_expedition', target_node_id: 'C' },
     });
     expect(state.expeditions.at(-1)!.route.speed_c).toBe(0.22);
-    expect(state.expeditions.at(-1)!.route.payload_t).toBeCloseTo(100 - 4.5 * 7.5, 5);
+    expect(state.expeditions.at(-1)!.route.payload_t).toBeCloseTo((100 - 4.5 * 4.5) / (1 + 0.85), 5);
   });
 
   it('couples GMC habitat_load_mult into live habitat wattage, simulates autonomous branch speciation & radio wavefronts, and enforces Gough MS evolution & crustal reserve limits', () => {
@@ -309,7 +320,7 @@ describe('Milky Way scientific ground-truth calibration & extended astrophysical
     triggerHazardDrill(gmcState, { target: 'molecular_cloud' });
     const gmcReq = projectSeat(gmcState)['self.telemetry'].energy_balance.habitat!.required_w;
     expect(gmcReq).toBeCloseTo(1_250_000, 1);
-    const afterGmc = advanceToRealSeconds(gmcState, 350 * 60);
+    const afterGmc = advanceToRealSeconds(gmcState, 550 * 60);
     expect(afterGmc['self.telemetry'].energy_balance.habitat!.required_w).toBeCloseTo(1_000_000, 1);
 
     // 2. Autonomous detached colony evolves causally, speciates after 40 generations (1,000 yr @ 25 yr/gen), and emits a 1.00c radio wavefront
@@ -355,7 +366,7 @@ describe('Milky Way scientific ground-truth calibration & extended astrophysical
     expect(oldF.temp_shift_k).toBeGreaterThan(15);
     expect(late['self.telemetry'].sector?.stellar_evolution?.ms_lifetime_gyr).toBeCloseTo(10, 1);
 
-    // Crustal depletion activates on single planet once installed_t > 180 t, then clears when n_worlds >= 2
+    // Crustal depletion activates on single planet once installed_t > 180 t, expands on n_worlds = 2 (~459 t), and still depletes at extreme intra-system strip-mining (> 500 t)
     const crustState = createCivilization({
       seed: 'crustal-limit',
       humanReference: true,
@@ -367,5 +378,326 @@ describe('Milky Way scientific ground-truth calibration & extended astrophysical
     crustState.evolution.n_worlds = 2;
     const orbitalView = projectSeat(crustState);
     expect(orbitalView['self.network'].home_freight.resource_efficiency).toBeUndefined();
+    crustState.evolution.home_facilities.workshop.installed_t = 650;
+    expect(projectSeat(crustState)['self.network'].home_freight.resource_efficiency).toBeLessThan(0.95);
+  });
+
+  it('enforces P0–P3 hard physics invariants: zero FTL facility teleport, local launch-origin Dyson check, Dyson k_drop vulnerability, bounded GMC column, SN neutrino precursor, and realistic co-added biosignatures', () => {
+    // 1. P0/P1: Core handover wipes destroyed core facilities & stock (zero FTL teleportation), and wide GRB beam killing both A and B causes extinction rather than handing over to doomed B
+    const handoverState = createCivilization({
+      seed: 'no-ftl-facility-teleport',
+      humanReference: true,
+      instability: true,
+      hazards: true,
+      evolution: { n_worlds: 2, facilities: { observatory: 60, workshop: 80 }, initial_stock_t: 60 },
+    });
+    handoverState.instability!.fatal_remaining = 1000;
+    handoverState.instability!.crisis_remaining = 1000;
+    handoverState.nodes.push({
+      node_id: 'D',
+      last_confirmed_status: 'confirmed',
+      t_source_sim_s: 10 * SIM_SECONDS_PER_YEAR,
+      t_arrive_sim_s: 40 * SIM_SECONDS_PER_YEAR,
+    });
+    handoverState.freight_draws = { D: 40 * SIM_SECONDS_PER_YEAR };
+    handoverState.hazards!.supernovae = [
+      {
+        event_id: 'b4:aimed-at-A',
+        xyz: [-5, 0, 0],
+        emit_sim_ms: 40 * SIM_SECONDS_PER_YEAR * 1000,
+        d_ref_ly: 24,
+        is_beamed: true,
+        jet_dir: [1, 0, 0],
+        resolved_nodes: [],
+      },
+    ];
+    // At T+43.5 yr (1.5 yr before blast hits A at T+45 yr), Tier 3 neutrino observatory detects causal supernova neutrino precursor!
+    const preBlast = advanceToRealSeconds(handoverState, 43.5 * 60);
+    expect(preBlast['lightcone.wavefronts'].some(w => w.event_id === 'precursor:b4:aimed-at-A' && w.messenger_class === 'neutrino')).toBe(true);
+
+    // At T+45.1 yr, A is destroyed; D survives and takes over WITHOUT teleporting A's 60t observatory or 80t workshop!
+    const postHandover = advanceToRealSeconds(handoverState, 45.1 * 60);
+    expect(postHandover['self.telemetry'].core_node_id).toBe('D');
+    expect(postHandover['self.telemetry'].home_facilities.observatory.installed_t).toBe(0);
+    expect(postHandover['self.telemetry'].home_facilities.workshop.installed_t).toBe(0);
+    expect(postHandover['self.network'].home_freight.stock).toBeLessThan(15);
+
+    // 2. P1: Micro-Dyson (< 5t) rejected; Dyson power shares k_drop shock damage; temperate 0W homeworld draws active shielding wattage during GMC
+    const dysonVuln = createCivilization({
+      seed: 'dyson-kdrop-check',
+      humanReference: true,
+      instability: true,
+      hazards: true,
+      evolution: { n_worlds: 2, facilities: { workshop: 200 }, initial_stock_t: 60 },
+    });
+    expect(() =>
+      acceptCommand(dysonVuln, {
+        ...fixtureCommand(dysonVuln.context),
+        command_id: '019a8700-0000-7000-8000-000000000801',
+        base_view_version: dysonVuln.view_version,
+        action: {
+          type: 'build_dyson_batch',
+          plan: {
+            mass_t: 0.5,
+            radius_au: 1,
+            pole_lon: 0,
+            pole_lat: 90,
+            phase_deg: 0,
+            layout: 'ring',
+            radiator_share: 0.35,
+            temperature_k: 300,
+            vent_lon: 0,
+            vent_lat: 0,
+          },
+        },
+      }),
+    ).toThrow('DYSON_BATCH_TOO_SMALL');
+
+    dysonVuln.evolution.swarm.batches.push({
+      host: 'A',
+      spectral_type: 'G',
+      online_year: 0,
+      plan: {
+        mass_t: 40,
+        radius_au: 1,
+        pole_lon: 0,
+        pole_lat: 90,
+        phase_deg: 0,
+        layout: 'ring',
+        radiator_share: 0.38,
+        temperature_k: 300,
+        vent_lon: 0,
+        vent_lat: 0,
+      },
+    });
+    restoreSimulation(serializeSimulation(dysonVuln));
+    dysonVuln.evolution.swarm.power = swarmOutput(dysonVuln.evolution.swarm.batches).power;
+    const kBeforeCrisis = projectSeat(dysonVuln)['self.telemetry'].k_value!;
+    triggerCrisisDrill(dysonVuln, { crisis_id: 'autonomous_alignment_drift' });
+    // Even after grid repair restores main grid, Dyson-fed power suffered real k_drop loss!
+    dysonVuln.evolution.grid_repair = undefined;
+    expect(projectSeat(dysonVuln)['self.telemetry'].k_value!).toBeLessThan(kBeforeCrisis - 0.005);
+
+    // Temperate 0 W baseline homeworld draws active planetary shielding load (> 0 W) during GMC passage
+    const tempHome = createCivilization({ seed: 'temp-gmc-zero', humanReference: true, instability: false, hazards: true });
+    expect(projectSeat(tempHome)['self.telemetry'].energy_balance.habitat?.required_w).toBe(0);
+    triggerHazardDrill(tempHome, { target: 'molecular_cloud' });
+    expect(projectSeat(tempHome)['self.telemetry'].energy_balance.habitat!.required_w).toBeGreaterThan(1e10);
+
+    // 3. P2: Remote colony B without a Dyson array cannot borrow A's Dyson laser for 0.22c laser_sail, and cold M-dwarf ruin conserves optical area & radiates isotropically
+    const remoteRelay = createCivilization({
+      seed: 'local-dyson-origin-only',
+      humanReference: true,
+      instability: false,
+      hazards: false,
+      evolution: { n_worlds: 2, initial_stock_t: 0, capability_points: { space: 40, energy: 30 } },
+    });
+    remoteRelay.evolution.swarm.batches.push({
+      host: 'A',
+      spectral_type: 'G',
+      online_year: 0,
+      plan: {
+        mass_t: 25,
+        radius_au: 1,
+        pole_lon: 0,
+        pole_lat: 90,
+        phase_deg: 0,
+        layout: 'ring',
+        radiator_share: 0.38,
+        temperature_k: 300,
+        vent_lon: 0,
+        vent_lat: 0,
+      },
+    });
+    // Home A has 0t stock while remote synchronized hub B (4 ly from A, 3 ly from D) has 60t stock, forcing launch from B (which has NO Dyson swarm!)
+    remoteRelay.nodes.push({
+      node_id: 'B',
+      last_confirmed_status: 'confirmed',
+      t_source_sim_s: 0,
+      t_arrive_sim_s: 0,
+    });
+    remoteRelay.freight_draws = { B: 0 };
+    remoteRelay.freight_remainders = { B: 60 };
+    acceptCommand(remoteRelay, {
+      ...fixtureCommand(remoteRelay.context),
+      command_id: '019a8700-0000-7000-8000-000000000802',
+      base_view_version: remoteRelay.view_version,
+      action: { type: 'dispatch_expedition', target_node_id: 'D' },
+    });
+    expect(remoteRelay.expeditions.at(-1)!.route.origin_local_pos_vec3).toEqual([4, 0, 0]);
+    expect(remoteRelay.expeditions.at(-1)!.route.speed_c).toBe(0.15); // Falls back to icf_fusion, NOT 0.22c laser_sail!
+
+    const heavyOuterMDwarf: DysonBatch = {
+      host: 'D',
+      spectral_type: 'M',
+      online_year: 0,
+      plan: {
+        mass_t: 750,
+        radius_au: 4,
+        pole_lon: 0,
+        pole_lat: 90,
+        phase_deg: 0,
+        layout: 'ring',
+        radiator_share: 0.2,
+        temperature_k: 450,
+        vent_lon: 0,
+        vent_lat: 90,
+      },
+    };
+    const aliveCapM = swarmOutput([heavyOuterMDwarf]).capture;
+    const coldRuinM = relaxBatchToColdRuin(heavyOuterMDwarf, 5);
+    expect(swarmOutput([coldRuinM]).capture).toBeCloseTo(aliveCapM, 3);
+    // Passive tumbling ruin radiates isotropically (+Z === -Z), unlike active one-sided polar heat-pump!
+    expect(swarmSignature([coldRuinM], [0, 0, 1], 10).far).toBeCloseTo(
+      swarmSignature([coldRuinM], [0, 0, -1], 10).far,
+      10,
+    );
+
+    // 4. P3: Bounded local GMC optical depth (does not wipe out 2,500 ly sources), rare MSP demographics, Roemer-corrected multi-station period, and realistic 40-pt co-added biosignatures
+    const farEmState = createCivilization({
+      seed: 'far-em-gmc-column',
+      humanReference: true,
+      instability: false,
+      hazards: true,
+      evolution: { facilities: { observatory: 120 } },
+    });
+    scheduleWaveSource(
+      farEmState,
+      {
+        source_id: 'em:far:2500ly',
+        band: 'radio',
+        messenger: 'em',
+        local_pos_vec3: [2500, 0, 0],
+        start_sim_s: 0,
+        end_sim_s: 50 * SIM_SECONDS_PER_YEAR,
+        pre_epoch: true,
+        source_strength: 12,
+        extinction_per_ly: 0.00004,
+        em_stealth_at_emission: 1,
+      },
+      true,
+    );
+    const snrClear = projectSeat(farEmState)['lightcone.wavefronts'].find(w => w.event_id === 'em:far:2500ly')!.snr_current;
+    // Finite pre_epoch duration (50 yr) is NOT inflated by +2,500 yr!
+    const testClone = restoreSimulation(serializeSimulation(farEmState));
+    expect(advanceToRealSeconds(testClone, 60 * 60)['lightcone.wavefronts'].some(w => w.event_id === 'em:far:2500ly')).toBe(false);
+    triggerHazardDrill(farEmState, { target: 'molecular_cloud' });
+    const snrCloud = projectSeat(farEmState)['lightcone.wavefronts'].find(w => w.event_id === 'em:far:2500ly')!.snr_current;
+    // Local 35-ly cloudlet dims by exp(-0.004 * 35) ≈ 0.869, NOT exp(-0.004 * 2500) = 4.5e-5!
+    expect(snrCloud / snrClear).toBeCloseTo(Math.exp(-0.004 * 35), 4);
+
+    // Realistic MSP binary rarity (< 0.5% across 400 sampled stars)
+    let mspCount = 0;
+    for (let i = 0; i < 400; i++) {
+      const prof = stellarSystemProfile({
+        catalog_id: `S${i + 1}`,
+        spectral_type: i % 4 === 0 ? 'K' : 'M',
+        local_pos_vec3: [i * 0.13 + 1, -i * 0.07, 2.1],
+      });
+      if (prof.peculiarity === 'millisecond_pulsar_companion') mspCount++;
+    }
+    expect(mspCount).toBeLessThan(4);
+
+    // Roemer light-time correction across multi-station exposures separated by 4 ly
+    const multiStationSamples: Exposure[] = Array.from({ length: 15 }, (_, k) => {
+      const srcYr = k * 0.25;
+      const fromB = k % 2 === 1;
+      const distOffset = fromB ? 14.0 : 10.0; // 4 ly station path difference!
+      const isTrough = k % 4 === 1;
+      return {
+        target: 'T1',
+        station: fromB ? 'B' : 'A',
+        source_year: srcYr,
+        sample_year: srcYr + distOffset,
+        received_year: srcYr + distOffset + (fromB ? 4 : 0),
+        optical: isTrough ? 0.92 : 1.0,
+        sigma: 0.005,
+      };
+    });
+    expect(measuredPeriod(multiStationSamples)).toBeCloseTo(1.0, 6);
+
+    // Realistic gameplay (Observatory Lv.4 + 45 info points, NOT 90,000!) confirms GS-L biosignature via multi-transit stacking, while blind out-of-transit noise guessing is rejected!
+    const realPlayer = createCivilization({
+      seed: 'gal-bio',
+      humanReference: true,
+      instability: false,
+      hazards: false,
+      evolution: { initial_points: 45, facilities: { observatory: 120 } },
+    });
+    acceptCommand(realPlayer, {
+      ...fixtureCommand(realPlayer.context),
+      command_id: '019a8700-0000-7000-8000-000000000810',
+      base_view_version: realPlayer.view_version,
+      action: { type: 'invest_capability', capability: 'information', points: 45 },
+    });
+    const bioTarget = screenGalacticStars(realPlayer.sector_env!, 4, 45, 'gal-bio')!.resolved.find(
+      s => s.nature === 'biosphere_candidate' && s.planet,
+    )!;
+    const bDist = bioTarget.distance_ly;
+    const bSight = unrotate('gal-bio', [
+      -bioTarget.local_pos_vec3[0] / bDist,
+      -bioTarget.local_pos_vec3[1] / bDist,
+      -bioTarget.local_pos_vec3[2] / bDist,
+    ]);
+    const bPeriod = Math.sqrt(
+      bioTarget.planet!.orbit_au ** 3 / ({ O: 25, B: 5, A: 2, F: 1.3, G: 1, K: 0.8, M: 0.4 }[bioTarget.spectral_type]),
+    );
+    let bestSampleYr = 0.1;
+    let maxO2 = 0;
+    for (let step = 0; step < 20_000; step++) {
+      const sy = 0.1 + (step * bPeriod) / 20_000;
+      const td = transitDepths(bioTarget.planet!, bioTarget.spectral_type, bSight, sy - bDist);
+      if (td.oxygen > maxO2) {
+        maxO2 = td.oxygen;
+        bestSampleYr = sy;
+      }
+    }
+    // Blind out-of-transit 3-frame optical campaign (half an orbit away from transit!) cannot brute-force exoplanet_biosphere!
+    const outOfTransitYr = bestSampleYr + 0.5 * bPeriod;
+    acceptCommand(realPlayer, {
+      ...fixtureCommand(realPlayer.context),
+      command_id: '019a8700-0000-7000-8000-000000000811',
+      base_view_version: realPlayer.view_version,
+      action: {
+        type: 'observe_star',
+        station: 'A',
+        target: bioTarget.catalog_id,
+        band: 'optical',
+        first_sample_years: outOfTransitYr,
+        interval_years: 1 / HOURS_PER_SIM_YEAR,
+        count: 3,
+      },
+    });
+    advanceToRealSeconds(realPlayer, (outOfTransitYr + 5 / HOURS_PER_SIM_YEAR) * 60);
+    acceptCommand(realPlayer, {
+      ...fixtureCommand(realPlayer.context),
+      command_id: '019a8700-0000-7000-8000-000000000812',
+      base_view_version: realPlayer.view_version,
+      action: {
+        type: 'classify_photometry_target',
+        target: bioTarget.catalog_id,
+        classification: 'exoplanet_biosphere',
+      },
+    });
+    expect(projectSeat(realPlayer)['self.dyson']!.classifications?.[bioTarget.catalog_id]?.accurate).toBe(false);
+
+    // Now run repeated in-transit spectral observations across consecutive orbits at 45 info points -> confirms biosignature_spectrum!
+    const nextTransitYr = bestSampleYr + Math.ceil((outOfTransitYr + 0.02 - bestSampleYr) / bPeriod) * bPeriod;
+    acceptCommand(realPlayer, {
+      ...fixtureCommand(realPlayer.context),
+      command_id: '019a8700-0000-7000-8000-000000000813',
+      base_view_version: realPlayer.view_version,
+      action: {
+        type: 'observe_star',
+        station: 'A',
+        target: bioTarget.catalog_id,
+        band: 'spectrum',
+        first_sample_years: nextTransitYr - realPlayer.t_sim_ms / (SIM_SECONDS_PER_YEAR * 1000),
+        interval_years: bPeriod,
+        count: 16,
+      },
+    });
+    const afterStack = advanceToRealSeconds(realPlayer, (nextTransitYr + 17 * bPeriod) * 60);
+    expect(afterStack['self.telemetry'].achievements.map(a => a.id)).toContain('biosignature_spectrum');
   });
 });

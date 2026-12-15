@@ -69,14 +69,15 @@ export function commandHabitat(
     node === profile.origin_node_id
       ? profile.habitat_temperature_k
       : minK + Math.floor(uniform(rng) * (maxK - minK + 1));
-  // Late main-sequence brightening (Gough 1981) gradually warms aging F/G/K/M host planets.
+  // Gough (1981) main-sequence luminosity evolution: remote settlements reflect their host star's current MS age,
+  // while the founding homeworld reflects warming once its aging host enters the late main-sequence turnoff regime.
   if (hostAgeGyr !== undefined) {
     const evo = mainSequenceEvolution(spectralType, hostAgeGyr);
-    if (evo.late_ms_warning && evo.temp_shift_k > 0) {
-      ambient += Math.round(evo.temp_shift_k);
+    if (node !== profile.origin_node_id || (evo.late_ms_warning && evo.temp_shift_k > 0)) {
+      ambient = Math.max(40, ambient + Math.round(evo.temp_shift_k));
     }
   }
-  const residents = 10_000;
+  const residents = node === profile.origin_node_id ? 250_000 : 50_000;
   const conductance = 12; // envelope heat loss per resident, W/K
   const heating = Math.max(0, conductance * (profile.comfort_min_k - ambient) - profile.metabolic_power_w);
   const cooling = Math.max(0, conductance * (ambient - profile.comfort_max_k) + profile.metabolic_power_w - 180);

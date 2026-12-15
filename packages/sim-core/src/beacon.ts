@@ -9,7 +9,13 @@ import {
   type PublicCatalog,
 } from '@stars/contracts';
 import { SimError } from './errors.js';
-import { currentObservatoryTier, observationPowerFraction, type EvolutionState } from './evolution.js';
+import {
+  consumeBeaconPulseEnergy,
+  currentObservatoryTier,
+  observationPowerFraction,
+  storedEnergy,
+  type EvolutionState,
+} from './evolution.js';
 import { hashSeed, uniform, YEAR_MS } from './growth.js';
 import { RHO_STAR_LOCAL, type GalacticEnvironment } from './galaxy.js';
 import { waveSourceSchema, type WaveSource } from './observation.js';
@@ -210,15 +216,9 @@ function classifySourceResponse(
     return { outcome: 'silent', independent_civ: false };
   }
 
-  // 7. Generic custom EM test wavefronts active at target arrival time: close-in targets yield passive radar reflection; active far targets echo only if emitting.
+  // 7. Generic custom EM test wavefronts active at target arrival time: active radio/laser beacons echo only while emitting.
+  // Passive radar backscatter (1/R^4) across interstellar light-year distances returns <10^-33 W and is unphysical.
   const activeAtTarget = src.end_sim_s === null || targetArriveSimS <= src.end_sim_s;
-  if (distLy <= 12) {
-    return {
-      outcome: 'radar_reflection',
-      independent_civ: false,
-      reply_payload: `RADAR BACKSCATTER · d=${distLy.toFixed(2)} ly`,
-    };
-  }
   if (activeAtTarget && (src.band === 'radio' || src.band === 'nir_laser')) {
     return {
       outcome: 'transponder_echo',
@@ -247,6 +247,7 @@ export function sendBeaconPing(
   if (currentObservatoryTier(evolution) < 1) throw new SimError('OBSERVATORY_REQUIRED', 409);
   if (observationPowerFraction(evolution) <= 0) throw new SimError('HOME_POWER_UNAVAILABLE', 409);
   if (state.ping_ready_sim_ms > nowMs) throw new SimError('BEACON_ON_COOLDOWN', 409);
+  consumeBeaconPulseEnergy(evolution, nowMs);
 
   const norm = Math.hypot(rawDir[0], rawDir[1], rawDir[2]);
   if (norm === 0) throw new SimError('INVALID_COMMAND', 400);
@@ -296,9 +297,8 @@ export function sendBeaconPing(
     }
   }
 
-  // Check nearby catalog stars (<= 12 ly) for passive megastructure radar reflection or empty-star silence
-  if (extras.catalog) {
-    const seed = extras.seed ?? evolution.growth?.seed ?? 'reference';
+  // Unpowered catalog stars yield causal silence after 2d/c (passive megastructures require 1/R^2 transit/IR photometry, not 1/R^4 radar).
+  if (extras.catalog && !matchedAny) {
     for (const star of extras.catalog) {
       const dx = star.local_pos_vec3[0] - corePos[0];
       const dy = star.local_pos_vec3[1] - corePos[1];
@@ -309,28 +309,16 @@ export function sendBeaconPing(
       if (cosAng < beamCos) continue;
       const echoArrive = nowMs + Math.ceil(2 * dist * YEAR_MS);
       if (!Number.isSafeInteger(echoArrive)) continue;
-      const hasOrbitalMegastructure = dist <= 12 && externalArray(seed, extras.catalog, star).length > 0;
       const key = `star:${star.catalog_id}`;
-      if (hasOrbitalMegastructure) {
-        state.echo_locks[key] = {
-          arrive_sim_ms: echoArrive,
-          sent_sim_ms: nowMs,
-          counted: false,
-          outcome: 'radar_reflection',
-          ...(message ? { message } : {}),
-          reply_payload: `RADAR BACKSCATTER · ${star.label} (${dist.toFixed(2)} ly)`,
-        };
-        matchedAny = true;
-      } else if (!matchedAny) {
-        state.echo_locks[key] = {
-          arrive_sim_ms: echoArrive,
-          sent_sim_ms: nowMs,
-          counted: false,
-          outcome: 'silent',
-          ...(message ? { message } : {}),
-        };
-        matchedAny = true;
-      }
+      state.echo_locks[key] = {
+        arrive_sim_ms: echoArrive,
+        sent_sim_ms: nowMs,
+        counted: false,
+        outcome: 'silent',
+        ...(message ? { message } : {}),
+      };
+      matchedAny = true;
+      break;
     }
   }
 
@@ -399,7 +387,7 @@ export function projectBeacon(state: BeaconState | undefined, evolution: Evoluti
   const eff = evolution.halted_sim_ms ?? nowMs;
   const can_ping =
     currentObservatoryTier(evolution) >= 1 &&
-    observationPowerFraction(evolution) > 0 &&
+    (storedEnergy(evolution, eff) >= 0.05 || observationPowerFraction(evolution) >= 0.15) &&
     (state?.ping_ready_sim_ms ?? 0) <= eff;
 
   const outbound_pings: BeaconOutboundLog[] = state

@@ -115,16 +115,18 @@ export function stellarSystemProfile(star: StellarProfileInput): StellarSystemPr
     const posKey = star.local_pos_vec3
       ? `${star.local_pos_vec3[0].toFixed(2)},${star.local_pos_vec3[1].toFixed(2)},${star.local_pos_vec3[2].toFixed(2)}`
       : '';
-    const roll = (fnv1a(`stellar-peculiarity:${star.catalog_id}:${type}:${posKey}`) % 1000) / 1000;
-    if (roll < 0.07) {
+    // Realistic Milky Way stellar demographics: MSP companions are extreme rarities (~5e-4 of field systems),
+    // evolved white-dwarf companions ~6%, flare-active M/K dwarfs common, and dusty debris belts ~12%.
+    const roll = (fnv1a(`stellar-peculiarity:${star.catalog_id}:${type}:${posKey}`) % 100_000) / 100_000;
+    if (roll < 0.0005) {
       peculiarity = 'millisecond_pulsar_companion';
-    } else if (roll < 0.18) {
+    } else if (roll < 0.065) {
       peculiarity = 'white_dwarf_companion';
-    } else if (type === 'M' && roll < 0.68) {
+    } else if (type === 'M' && roll < 0.56) {
       peculiarity = 'flare_active_dwarf';
-    } else if (type === 'K' && roll < 0.42) {
+    } else if (type === 'K' && roll < 0.28) {
       peculiarity = 'flare_active_dwarf';
-    } else if (roll < 0.52) {
+    } else if (roll < 0.19) {
       peculiarity = 'debris_rich_belt';
     }
   } else if (type === 'M') {

@@ -194,8 +194,12 @@ describe('unified cosmic hazards, autopilot defense, and resilience', () => {
     const winAt44 = advanceToRealSeconds(win.state, 44 * 60);
     const lostAt44 = advanceToRealSeconds(lost.state, 44 * 60);
     expect(winAt44['self.network'].active_expeditions[0]?.blackout_wager?.resolved_outcome).toBe('colony_boosted');
-    expect(winAt44['self.telemetry'].capability_points.organization).toBeCloseTo(2, 5);
-    expect(winAt44['self.network'].freight_remainders?.B).toBe(18);
+    // Zero conjured evolution points and zero FTL cargo teleportation upon 1.00c receipt arrival at T+44
+    expect(winAt44['self.telemetry'].capability_points.organization).toBe(0);
+    expect(winAt44['self.network'].freight_remainders?.B).toBeUndefined();
+    // Sublight cargo pod launched at T+41 (12t gross = 6t propellant + 6t dry cargo) arrives at B at T+81 and confirms at T+85
+    const winAt85 = advanceToRealSeconds(win.state, 85 * 60);
+    expect(winAt85['self.network'].freight_remainders?.B).toBe(6);
     expect(lostAt44['self.network'].active_expeditions[0]?.blackout_wager?.resolved_outcome).toBe(
       'wasted_on_lost_ship',
     );

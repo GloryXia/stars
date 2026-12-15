@@ -259,14 +259,14 @@ describe('directional orbital collectors and stellar photometry', () => {
     };
     const aliveCapture = swarmOutput([activeOuterClump]).capture;
     const earlyRuin = relaxBatchToColdRuin(activeOuterClump, 2);
-    const ancientRuin = relaxBatchToColdRuin(activeOuterClump, 150);
+    const ancientRuin = relaxBatchToColdRuin(activeOuterClump, 900);
 
     // Passive equilibrium at 3 AU around 1 L_sun is ~161 K, well below active 360 K heat-pump temperature
     expect(earlyRuin.plan.temperature_k).toBe(Math.round(orbitalThermalBounds(3, 'G').t_bb_k));
     expect(earlyRuin.plan.layout).toBe('clump');
     // Physical collector cross-section (starlight capture) is conserved right after extinction
     expect(swarmOutput([earlyRuin]).capture).toBeCloseTo(aliveCapture, 3);
-    // After >= 15 unmaintained Keplerian orbits (15 * 3^1.5 ≈ 77.9 yr), differential shear disperses clump -> ring
+    // After >= 150 unmaintained Keplerian orbits (150 * 3^1.5 ≈ 779 yr), differential shear disperses clump -> ring
     expect(ancientRuin.plan.layout).toBe('ring');
   });
 });
